@@ -16,6 +16,8 @@ server.py — Panel HTTP 服务器
 import json
 import logging
 import os
+import re
+import hashlib
 import socket
 import sys
 import time
@@ -621,28 +623,62 @@ def _api_xwebd_version(handler, xwebd, body, query):
     return xwebd._request("GET", "/api/version")
 
 
+def _read_version_header(header_path, macro):
+    try:
+        with open(header_path, "r") as f:
+            m = re.search(rf'{macro}\s+"([^"]+)"', f.read())
+            return m.group(1) if m else ""
+    except OSError:
+        return ""
+
+
+def _local_artifact(module):
+    """描述本地可部署产物：是否可用、版本号、路径、SHA-256。
+
+    版本号取自与二进制同目录的 version.h，保证描述的就是将要上传的文件；
+    产物缺失时 available=False，前端与更新接口统一提示"无可更新版本"。
+    """
+    from adb_manager import _find_sair_binary, _find_xwebd_binary
+    if module == "assistant":
+        finder, macro = _find_sair_binary, "XIAOZHI_VERSION"
+    else:
+        finder, macro = _find_xwebd_binary, "XWEBD_VERSION"
+
+    path = finder()
+    if not path:
+        return {"available": False, "path": "", "version": "", "sha256": ""}
+
+    version = _read_version_header(os.path.join(os.path.dirname(path), "version.h"), macro)
+    if not version:
+        base = os.path.dirname(os.path.abspath(__file__))
+        for sub in ("build", "prebuilt"):
+            version = _read_version_header(
+                os.path.join(base, "..", "device", module, sub, "version.h"), macro)
+            if version:
+                break
+
+    digest = ""
+    try:
+        h = hashlib.sha256()
+        with open(path, "rb") as f:
+            for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                h.update(chunk)
+        digest = h.hexdigest()
+    except OSError:
+        pass
+
+    return {"available": True, "path": path, "version": version, "sha256": digest}
+
+
 @_api_route("GET", "/api/local-versions")
 def _api_local_versions(handler, xwebd, body, query):
-    import re
     result = {}
-    base = os.path.dirname(os.path.abspath(__file__))
-    device_dir = os.path.join(base, "..", "device")
-    xwebd_vh = os.path.join(device_dir, "xwebd", "build", "version.h")
-    if not os.path.exists(xwebd_vh):
-        xwebd_vh = os.path.join(device_dir, "xwebd", "prebuilt", "version.h")
-    if os.path.exists(xwebd_vh):
-        with open(xwebd_vh, "r") as f:
-            m = re.search(r'XWEBD_VERSION\s+"([^"]+)"', f.read())
-            if m:
-                result["xwebd"] = m.group(1)
-    sair_vh = os.path.join(device_dir, "assistant", "build", "version.h")
-    if not os.path.exists(sair_vh):
-        sair_vh = os.path.join(device_dir, "assistant", "prebuilt", "version.h")
-    if os.path.exists(sair_vh):
-        with open(sair_vh, "r") as f:
-            m = re.search(r'XIAOZHI_VERSION\s+"([^"]+)"', f.read())
-            if m:
-                result["assistant"] = m.group(1)
+    for module in ("assistant", "xwebd"):
+        info = _local_artifact(module)
+        result[module] = info["version"]
+        result[module + "_available"] = info["available"]
+        result[module + "_path"] = info["path"]
+        result[module + "_sha256"] = info["sha256"]
     return result
 
 
@@ -743,10 +779,17 @@ def _api_assistant_upgrade(handler, xwebd, body, query):
     from adb_manager import _find_sair_binary
     binary_path = _find_sair_binary()
     if not binary_path:
-        return {"error": "sair 二进制文件不存在，请先编译"}, 404
+        return {"error": "无可更新版本"}, 404
     method = "hot"
     if body and body.get("method") == "cold":
         method = "cold"
+    if method == "hot":
+        local_version = _local_artifact("assistant")["version"]
+        status = xwebd.get_assistant_status() or {}
+        device_version = status.get("version", "") if isinstance(status, dict) else ""
+        if local_version and device_version and local_version == device_version:
+            logger.info("热更新跳过: 本地与设备版本一致 (%s)", local_version)
+            return {"error": "无可更新版本"}, 409
     logger.info("更新助手: binary=%s, method=%s", binary_path, method)
     with open(binary_path, "rb") as f:
         binary_data = f.read()
@@ -897,7 +940,7 @@ def _api_assistant_smart_deploy(handler, xwebd, body, query):
     from adb_manager import _find_sair_binary
     binary_path = _find_sair_binary()
     if not binary_path:
-        return {"error": "sair 二进制文件不存在，请先编译"}, 404
+        return {"error": "无可更新版本"}, 404
     logger.info("智能部署助手: binary=%s", binary_path)
     with open(binary_path, "rb") as f:
         binary_data = f.read()
@@ -937,7 +980,7 @@ def _api_assistant_update(handler, xwebd, body, query):
     from adb_manager import _find_sair_binary
     binary_path = _find_sair_binary()
     if not binary_path:
-        return {"error": "sair 二进制文件不存在，请先编译"}, 404
+        return {"error": "无可更新版本"}, 404
     logger.info("冷更新助手: binary=%s", binary_path)
     with open(binary_path, "rb") as f:
         binary_data = f.read()
@@ -1116,7 +1159,7 @@ def _api_xwebd_wireless_update(handler, xwebd, body, query):
     from adb_manager import _find_xwebd_binary
     binary_path = _find_xwebd_binary()
     if not binary_path:
-        return {"error": "xwebd二进制文件不存在，请先编译"}, 404
+        return {"error": "无可更新版本"}, 404
     with open(binary_path, "rb") as f:
         binary_data = f.read()
     r = xwebd._request("POST", "/api/upload", body=binary_data,

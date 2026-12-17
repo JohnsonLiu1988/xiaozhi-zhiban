@@ -2249,14 +2249,30 @@ async function doHotUpdate() {
     var oldPid = sd.pid;
     var oldVersion = sd.version || '';
     var lv = await api('/api/local-versions');
+    if (lv.error) {
+        toast('无法获取本地版本信息', 'error');
+        return;
+    }
     var newVer = lv.assistant || '';
+    if (!lv.assistant_available) {
+        toast('无可更新版本', 'info');
+        return;
+    }
+    if (oldVersion && newVer && oldVersion === newVer) {
+        toast('无可更新版本', 'info');
+        return;
+    }
     var verInfo = '';
     if (oldVersion || newVer) verInfo = '\n\n当前 v' + oldVersion + ' → v' + newVer;
     if (!await showConfirm('确定进行热更新？' + verInfo + '\n\n热更新不会重启设备，助手进程将自动替换为新版本')) return;
     toast('正在执行热更新...', 'info');
     var r = await api('/api/assistant/upgrade', { method: 'POST', body: JSON.stringify({method: 'hot'}) });
     if (!r.ok && r.error) {
-        toast('热更新失败: ' + r.error, 'error');
+        if (r.error === '无可更新版本') {
+            toast('无可更新版本', 'info');
+        } else {
+            toast('热更新失败: ' + r.error, 'error');
+        }
         return;
     }
     if (r.rebooting) {
@@ -2427,6 +2443,14 @@ async function doUpdate() {
     }
     var oldVersion = sd.version || '';
     var lv = await api('/api/local-versions');
+    if (lv.error) {
+        toast('无法获取本地版本信息', 'error');
+        return;
+    }
+    if (!lv.assistant_available) {
+        toast('无可更新版本', 'info');
+        return;
+    }
     var newVer = lv.assistant || '';
     var verInfo = '';
     if (oldVersion || newVer) verInfo = '\n\n当前 v' + oldVersion + ' → v' + newVer;
@@ -2482,8 +2506,20 @@ async function doXwebdUpdate() {
     S.busy = true;
     try {
     var lv = await api('/api/local-versions');
+    if (lv.error) {
+        toast('无法获取本地版本信息', 'error');
+        return;
+    }
+    if (!lv.xwebd_available) {
+        toast('无可更新版本', 'info');
+        return;
+    }
     var newVer = lv.xwebd || '';
     var curVer = S.xwebdVersion || '';
+    if (curVer && newVer && curVer === newVer) {
+        toast('无可更新版本', 'info');
+        return;
+    }
     var verInfo = '';
     if (curVer || newVer) verInfo = '\n\n当前 v' + curVer + ' → v' + newVer;
     if (!await showConfirm('确定更新xwebd？' + verInfo + '\n\n更新将替换xwebd程序并重启设备')) return;
