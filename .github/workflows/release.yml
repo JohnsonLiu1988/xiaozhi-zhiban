@@ -1,0 +1,95 @@
+name: release
+
+# 推送 assistant-vX.Y.Z / xwebd-vX.Y.Z tag 时触发：
+# 从 tag 检出源码编译 -> 校验 version.h -> 用 CHANGELOG 条目创建 GitHub Release
+on:
+  push:
+    tags:
+      - "assistant-v[0-9]*"
+      - "xwebd-v[0-9]*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检出发布 tag
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: 解析 tag
+        id: tag
+        run: |
+          module="${GITHUB_REF_NAME%%-v*}"
+          version="${GITHUB_REF_NAME#*-v}"
+          echo "module=$module" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "发布 $module v$version"
+
+      - name: 缓存交叉工具链
+        id: toolchain
+        uses: actions/cache@v4
+        with:
+          path: toolchain
+          key: uclibc-toolchain-arm-buildroot-linux-uclibcgnueabi
+
+      - name: 下载并重定位工具链
+        if: steps.toolchain.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p toolchain
+          cd toolchain
+          wget -q https://raw.githubusercontent.com/ChrisTheCoolHut/uClibc-Cross-Compilers/master/arm-buildroot-linux-uclibcgnueabi_sdk-buildroot.tar.xz
+          tar -xf arm-buildroot-linux-uclibcgnueabi_sdk-buildroot.tar.xz
+          cd arm-buildroot-linux-uclibcgnueabi_sdk-buildroot
+          bash ./relocate-sdk.sh
+
+      - name: 编译发布产物
+        run: |
+          if [ "${{ steps.tag.outputs.module }}" = "assistant" ]; then
+            bash device/assistant/build.sh
+          else
+            bash device/xwebd/build.sh
+            bash device/xwebd/build_plugins.sh
+          fi
+
+      # tag 检出后 compute_version 命中 exact-match, 产出的版本必须与 tag 一致
+      - name: 校验版本号
+        run: |
+          expected="${{ steps.tag.outputs.version }}"
+          if [ "${{ steps.tag.outputs.module }}" = "assistant" ]; then
+            header="device/assistant/build/version.h"
+            macro="XIAOZHI_VERSION"
+          else
+            header="device/xwebd/build/version.h"
+            macro="XWEBD_VERSION"
+          fi
+          actual="$(sed -n "s/.*${macro} \"\(.*\)\"/\1/p" "$header")"
+          echo "version.h: $actual, tag: $expected"
+          [ "$actual" = "$expected" ] || { echo "版本号与 tag 不一致"; exit 1; }
+
+      - name: 提取 CHANGELOG 条目
+        run: |
+          heading="## ${{ steps.tag.outputs.module }} v${{ steps.tag.outputs.version }} ("
+          awk -v h="$heading" 'index($0, h) == 1 { found = 1; next } found && /^## / { exit } found { print }' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+          if [ ! -s "$RUNNER_TEMP/notes.md" ]; then
+            echo "详见仓库 CHANGELOG.md" > "$RUNNER_TEMP/notes.md"
+          fi
+
+      - name: 创建 GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [ "${{ steps.tag.outputs.module }}" = "assistant" ]; then
+            files=(device/assistant/build/sair device/assistant/build/version.h)
+          else
+            files=(device/xwebd/build/xwebd device/xwebd/build/version.h)
+            shopt -s nullglob
+            files+=(device/xwebd/build/plugins/*)
+          fi
+          gh release create "$GITHUB_REF_NAME" \
+            --title "${{ steps.tag.outputs.module }} v${{ steps.tag.outputs.version }}" \
+            --notes-file "$RUNNER_TEMP/notes.md" \
+            "${files[@]}"

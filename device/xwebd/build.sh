@@ -15,25 +15,17 @@ COMMON_CFLAGS="-Wall -Os -g0 -mcpu=cortex-a5 -mfloat-abi=soft -no-pie --sysroot=
 
 mkdir -p "$BUILD_DIR"
 
+# 版本号只读：基准版本由 .version 维护（scripts/release.sh 升版），
+# 构建时附加 git 元数据，不修改任何仓库文件，保证同一次提交可复现
 VERSION_FILE="$PROJECT_DIR/.version"
-if [ -f "$VERSION_FILE" ]; then
-    IFS='.' read -r V_MAJOR V_MINOR V_PATCH < "$VERSION_FILE"
-else
-    V_MAJOR=1; V_MINOR=1; V_PATCH=0
-fi
-V_PATCH=$((V_PATCH + 1))
-if [ $V_PATCH -ge 10 ]; then
-    V_PATCH=0
-    V_MINOR=$((V_MINOR + 1))
-    if [ $V_MINOR -ge 10 ]; then
-        V_MINOR=0
-        V_MAJOR=$((V_MAJOR + 1))
-    fi
-fi
-echo "${V_MAJOR}.${V_MINOR}.${V_PATCH}" > "$VERSION_FILE"
-BUILD_VERSION="${V_MAJOR}.${V_MINOR}.${V_PATCH}"
+VERSION_BASE="$(tr -d '[:space:]' < "$VERSION_FILE" 2>/dev/null || true)"
+[ -n "$VERSION_BASE" ] || VERSION_BASE="1.1.0"
+[[ "$VERSION_BASE" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "错误: $VERSION_FILE 不是合法 SemVer: $VERSION_BASE" >&2; exit 1; }
+source "$PROJECT_DIR/../../scripts/version.sh"
+BUILD_VERSION="$(compute_version "$VERSION_BASE" xwebd)"
 echo "#define XWEBD_VERSION \"$BUILD_VERSION\"" > "$BUILD_DIR/version.h"
 COMMON_CFLAGS="$COMMON_CFLAGS -I$BUILD_DIR"
+echo "Version: $BUILD_VERSION"
 
 echo "=== Building xwebd ==="
 echo "CC: $CC"

@@ -338,11 +338,24 @@ adb shell reboot
 
 #### 分支与发布流程（CI 自动化）
 
-- 只开发/推送 **develop** 分支（origin = GitHub）：`git push origin develop` 即完成发布
-- push 自动触发 `build-and-sync` 工作流：编译 sair/xwebd/插件 → 版本号自增提交回 develop → panel 与预编译产物同步到 **main** → develop+main 镜像推送到 **Gitee**
+- 只开发/推送 **develop** 分支（origin = GitHub）
+- push 自动触发 `build-and-sync` 工作流：编译 sair/xwebd/插件 → panel 与预编译产物同步到 **main** → develop+main 镜像推送到 **Gitee**
 - **不要手动推送 main 分支与 Gitee**（main 上的 README 修订等纯文档改动可以直接推，CI 不会触碰 README）
-- CI 会把版本自增提交回 origin/develop，**本地构建前先 `git pull --rebase`**
+- CI 会把预编译产物提交回 origin/develop，**本地构建前先 `git pull --rebase`**
 - 手动触发构建：Actions → build-and-sync → Run workflow（任何分支触发都会构建 develop 源）
+
+#### 版本号与发布
+
+版本采用 [SemVer](https://semver.org/lang/zh-CN/)，各模块独立维护：
+
+| 模块 | 版本文件 | tag 形式 |
+|------|----------|----------|
+| assistant | `device/assistant/.version` | `assistant-vX.Y.Z` |
+| xwebd | `device/xwebd/.version` | `xwebd-vX.Y.Z` |
+
+- **构建只读版本**：`build.sh` 读取 `.version` 并附加 git 元数据，不修改任何仓库文件——日常构建为 `X.Y.Z-dev.<提交数>+<短SHA>`，HEAD 正好在发布 tag 上时为纯 `X.Y.Z`；同一提交重复构建版本一致。
+- **升版只发生在发布**：`scripts/release.sh <assistant|xwebd> <major|minor|patch|x.y.z> [--push]` 会更新 `.version`、追加 `CHANGELOG.md`、提交并打 tag；推送 tag 后 `release` 工作流从 tag 编译、校验版本号并创建附二进制的 GitHub Release。
+- 日常开发无需手动维护版本号，`dev` 后缀 + SHA 足以区分不同构建。
 
 #### assistant 热更新原理
 
@@ -366,9 +379,9 @@ assistant 主循环检测到 g_hot_update_pending:
 
 **为什么不用 kill + restart**：kill 后 PID 变化 → Manager 检测 WIFSIGNALED → reboot；SCHED_RR 调度丢失；kill 到新进程启动有间隙 → 看门狗超时。
 
-> ⚠️ **版本号自动递增**：build.sh 编译时自动生成 `version.h`，通过 `.version` 文件管理版本号，采用进位逻辑（每位到10进位，如 2.1.9 → 2.2.0）。当前版本以各模块 `.version` 文件为准（CI 构建时自动递增并提交回 develop）。
+> ⚠️ **版本号来源**：基准版本存于各模块 `.version`（由 `scripts/release.sh` 升版，构建不修改），编译时由 `scripts/version.sh` 附加 git 元数据生成 `version.h`。详见上文「版本号与发布」。
 >
-> `.version` 文件需提交到仓库，确保不同环境编译时版本号一致。
+> 同一提交重复构建得到相同版本号，版本与 tag/提交可相互追溯。
 
 ---
 
@@ -399,7 +412,7 @@ xiaozhi-zhiban-develop/
 │   │   ├── prebuilt/                 # 预编译二进制（供 main 分支同步）
 │   │   │   ├── sair
 │   │   │   └── version.h
-│   │   └── build.sh                  # 编译脚本（自动生成 version.h）
+│   │   └── build.sh                  # 编译脚本（读取 .version 生成 version.h）
 │   └── xwebd/                        # Web 控制守护进程
 │       ├── src/
 │       │   ├── xwebd.c
@@ -425,9 +438,12 @@ xiaozhi-zhiban-develop/
 │       ├── index.html
 │       ├── app.js
 │       └── style.css
-├── scripts/                          # 测试脚本
+├── scripts/                          # 测试与发布脚本
 │   ├── test_device_side.py          # 设备端测试
-│   └── test_panel_side.py           # 面板端测试
+│   ├── test_panel_side.py           # 面板端测试
+│   ├── version.sh                   # 版本号计算（build.sh 调用）
+│   └── release.sh                   # 升版 / CHANGELOG / 打 tag
+├── CHANGELOG.md                      # 版本变更记录（release.sh 维护）
 ├── project_config.example.json       # 项目参数配置模板
 ├── LICENSE
 └── README.md
@@ -538,7 +554,7 @@ cp project_config.example.json project_config.json
 
 | 宏 | 值 | 说明 |
 |----|-----|------|
-| XIAOZHI_VERSION | 自动生成 | 版本号（由 build.sh 从 version.h 注入，格式 major.minor.patch，如 2.1.1） |
+| XIAOZHI_VERSION | 自动生成 | 版本号（build.sh 读取 `.version` 并附加 git 元数据生成，如 4.1.5-dev.12+abc1234；tag 构建为 4.1.5） |
 | DEFAULT_OTA_URL | https://api.tenclass.net/xiaozhi/ota/ | OTA 激活地址 |
 | DEFAULT_WS_URL | wss://api.tenclass.net/xiaozhi/v1/ | WebSocket 地址 |
 | GOODIX_KEY_HOME | 102 | 触摸屏 HOME 键码 |
