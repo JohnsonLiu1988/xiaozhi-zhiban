@@ -20,6 +20,16 @@
 #include <string.h>
 #include <unistd.h>
 #include <stdlib.h>
+#include <fcntl.h>
+#include <errno.h>
+#include <sys/stat.h>
+
+/* 引擎内部固定读 /tmp/saveprofile.txt(闭源, 不可改); /tmp 是 tmpfs, 开机即空 */
+#define SAVE_PROFILE_DST "/tmp/saveprofile.txt"
+static const char *g_save_profile_srcs[] = {
+    "/usr/local/resource/duilite/saveprofile.txt", /* 原厂档案(固件自带) */
+    "/var/upgrade/saveprofile.txt",                /* 兜底: 手动放置 */
+    NULL};
 
 /* 产品ID，用于DUI平台识别 */
 static char g_product_id[64] = {0};
@@ -51,6 +61,49 @@ static char g_major_config[256] = {0};
 static char g_dcheck_config[256] = {0};
 /* 商城模式标志 */
 static int g_malls_mode = 0;
+
+static int ensure_save_profile(void)
+{
+    struct stat st;
+    int in = -1, out, n, total = 0, i;
+    char buf[512];
+
+    if (stat(SAVE_PROFILE_DST, &st) == 0 && st.st_size > 0)
+        return 0;
+
+    for (i = 0; g_save_profile_srcs[i]; i++)
+        if ((in = open(g_save_profile_srcs[i], O_RDONLY)) >= 0)
+            break;
+    if (in < 0) {
+        PLOG_W("WAKEUP", "授权档案缺失且无可用源文件, 唤醒可能不可用");
+        return -1;
+    }
+
+    out = open(SAVE_PROFILE_DST, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    if (out < 0) {
+        PLOG_E("WAKEUP", "创建授权档案失败: %s (errno=%d)", SAVE_PROFILE_DST, errno);
+        close(in);
+        return -1;
+    }
+
+    while ((n = read(in, buf, sizeof(buf))) > 0) {
+        if (write(out, buf, n) != n) { n = -1; break; }
+        total += n;
+    }
+    close(in);
+    close(out);
+
+    if (n < 0) {
+        PLOG_E("WAKEUP", "写入授权档案失败 (errno=%d)", errno);
+        unlink(SAVE_PROFILE_DST);
+        return -1;
+    }
+
+    chmod(SAVE_PROFILE_DST, 0666);   /* 引擎运行中要能回写 */
+    PLOG_I("WAKEUP", "授权档案已恢复: %s -> %s (%d 字节)",
+           g_save_profile_srcs[i], SAVE_PROFILE_DST, total);
+    return 0;
+}
 
 /* 全局唤醒模块实例指针，供ASR回调使用（volatile防止编译器优化） */
 static volatile wakeup_module_t *g_wakeup_mod = NULL;
@@ -310,6 +363,9 @@ int wakeup_init(wakeup_module_t *mod, audio_dispatcher_t *disp,
     mod->dispatcher = disp;
     mod->on_wakeup = on_wakeup;
     mod->wakeup_user_data = user_data;
+
+    /* 补齐DDS授权档案（缺失会导致 asr_engine_init 返回 NULL） */
+    ensure_save_profile();
 
     /* 加载配置，资源缺失时仅警告不中断 */
     if (load_config() < 0)
