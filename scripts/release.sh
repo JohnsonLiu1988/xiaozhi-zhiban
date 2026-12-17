@@ -4,6 +4,7 @@
 # 用法：
 #   scripts/release.sh <assistant|xwebd> <major|minor|patch> [--push]
 #   scripts/release.sh <assistant|xwebd> <x.y.z>             [--push]
+#   scripts/release.sh --help
 #
 # 示例：
 #   scripts/release.sh assistant patch        # 4.1.5 -> 4.1.6
@@ -20,9 +21,46 @@ cd "$REPO_ROOT"
 die() { echo "错误: $*" >&2; exit 1; }
 
 usage() {
-    sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'
-    exit 1
+    cat <<'EOF'
+发布脚本：升版 → 更新 CHANGELOG → 提交 → 打 tag
+
+用法：
+  scripts/release.sh <module> <bump> [--push]
+  scripts/release.sh --help
+
+参数：
+  module   assistant | xwebd
+  bump     major | minor | patch | x.y.z（显式版本必须大于当前版本）
+  --push   提交后同时推送 develop 与 tag，由 CI 编译并创建 GitHub Release
+
+示例：
+  scripts/release.sh assistant patch          # 4.1.5 -> 4.1.6（问题修复）
+  scripts/release.sh assistant minor          # 4.1.5 -> 4.2.0（兼容性新增功能）
+  scripts/release.sh xwebd major              # 1.6.0 -> 2.0.0（不兼容变更）
+  scripts/release.sh xwebd 1.7.3              # 显式指定版本
+  scripts/release.sh assistant patch --push   # 升版并推送，CI 自动发布
+
+执行前提：
+  - 当前分支为 develop，且工作区干净（无未提交改动）
+  - 目标版本大于 .version 中的当前版本，且该版本 tag 尚未存在
+
+脚本行为：
+  1. 更新 device/<module>/.version
+  2. 将上次 tag 以来的提交生成条目并插入 CHANGELOG.md
+  3. 提交 chore(release): <module> vX.Y.Z
+  4. 创建 annotated tag <module>-vX.Y.Z
+
+后续流程：
+  推送 tag 后，release 工作流从该 tag 编译、校验版本号并创建带二进制的
+  GitHub Release；build-and-sync 工作流会把预编译产物同步到 main。
+EOF
 }
+
+for arg in "$@"; do
+    case "$arg" in
+        -h|--help) usage; exit 0 ;;
+    esac
+done
 
 PUSH=0
 ARGS=()
@@ -34,7 +72,7 @@ for arg in "$@"; do
     fi
 done
 
-[ "${#ARGS[@]}" -eq 2 ] || usage
+[ "${#ARGS[@]}" -eq 2 ] || { usage >&2; exit 1; }
 MODULE="${ARGS[0]}"
 BUMP="${ARGS[1]}"
 

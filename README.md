@@ -357,6 +357,35 @@ adb shell reboot
 - **升版只发生在发布**：`scripts/release.sh <assistant|xwebd> <major|minor|patch|x.y.z> [--push]` 会更新 `.version`、追加 `CHANGELOG.md`、提交并打 tag；推送 tag 后 `release` 工作流从 tag 编译、校验版本号并创建附二进制的 GitHub Release。
 - 日常开发无需手动维护版本号，`dev` 后缀 + SHA 足以区分不同构建。
 
+`release.sh` 用法与示例：
+
+```bash
+# 查看完整帮助（参数、执行前提、脚本行为）
+scripts/release.sh --help
+
+# 1. 切到 develop 并同步 CI 产物提交，确保工作区干净
+git checkout develop && git pull --rebase
+
+# 2. 升版：更新 .version、追加 CHANGELOG、提交并打 tag（暂不推送）
+scripts/release.sh assistant patch
+
+# 3. 确认提交与 tag 无误后推送，触发构建与 Release
+git push origin develop
+git push origin "assistant-v$(cat device/assistant/.version)"
+
+# 也可以一步完成升版与推送
+scripts/release.sh assistant patch --push
+```
+
+升版类型对应关系：
+
+| bump | 适用场景 | 示例 |
+|------|----------|------|
+| `patch` | 问题修复 | 4.1.5 → 4.1.6 |
+| `minor` | 向后兼容的新功能 | 4.1.5 → 4.2.0 |
+| `major` | 不兼容变更 | 4.1.5 → 5.0.0 |
+| `x.y.z` | 精确指定版本 | 4.1.5 → 4.2.3 |
+
 #### assistant 热更新原理
 
 ```
