@@ -2,7 +2,8 @@ name: build-and-sync
 
 # push develop 即自动编译固件(assistant+xwebd+插件), 并把 panel 与预编译产物
 # 同步到 main —— main 分支完全由 CI 维护, 免除本地双分支管理。
-# main 上的 release 提交均为本工作流产出; 版本号自增提交以 [skip ci] 兜底
+# 版本号由 .version + git 元数据在编译时生成(见 scripts/version.sh), CI 不再改写版本;
+# main 上的 release 提交均为本工作流产出; 产物更新提交以 [skip ci] 兜底
 # (GITHUB_TOKEN 触发的 push 本就不会触发新 run, 双保险)。
 on:
   push:
@@ -65,17 +66,17 @@ jobs:
             device/xwebd/build/plugins/
           if-no-files-found: error
 
-      # build.sh 会自增 .version 并把产物拷入 prebuilt/,
-      # 提交回 develop 保持"仓库 .version = 最近一次构建版本"的约定
-      - name: 版本自增与预编译产物提交回 develop
+      # build.sh 只读取 .version 并附加 git 元数据, 不再改写版本号;
+      # 这里仅提交随源码变化的预编译产物, 供 main 分支直接取用
+      - name: 预编译产物提交回 develop
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add device/assistant/.version device/assistant/prebuilt device/xwebd/.version device/xwebd/prebuilt
+          git add device/assistant/prebuilt device/xwebd/prebuilt
           if git diff --cached --quiet; then
-            echo "无版本变化, 跳过提交"
+            echo "无产物变化, 跳过提交"
           else
-            git commit -m "chore(ci): 构建版本号自增 [skip ci]"
+            git commit -m "chore(ci): 更新预编译产物 [skip ci]"
             git push
           fi
           echo "DEVELOP_SHA=$(git rev-parse --short HEAD)" >> "$GITHUB_ENV"
@@ -99,6 +100,7 @@ jobs:
           # 工作流文件同步到 main(默认分支): 让 Actions 页出现 Run workflow 按钮
           mkdir -p main-sync/.github/workflows
           cp -f .github/workflows/build-sync.yml main-sync/.github/workflows/build-sync.yml
+          cp -f .github/workflows/release.yml main-sync/.github/workflows/release.yml
 
       - name: 提交并推送 main
         run: |
