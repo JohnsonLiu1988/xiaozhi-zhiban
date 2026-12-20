@@ -1,0 +1,71 @@
+# 设备运行时基线（原厂 launcher，dump 时采集）
+
+采集时间: 2026-12-20 16:23 +0800
+设备: GS705B (q88_hd) / ACTIONS OWL SoC (Flattened Device Tree)
+连接: adb USB (0123456789ABCDEF)
+固件日期: 系统库/二进制均为 2020-09-07（saveprofile.txt 2020-08-11）
+
+## 内存（free，单位 KB）
+             total         used         free       shared      buffers
+Mem:         57704        54736         2968            0         3512
+-/+ buffers:              51224         6480
+Swap:            0            0            0
+=> 可用内存（含 buffers 回收）≈ 6480 KB ≈ 6.3MB
+=> 注意：比方案预估的 ~1MB 宽裕，ppctr 缓存/缓冲较多
+
+## 关键进程（ps，RSS 列单位 KB）
+  PID  RSS   CMD
+  140  3488  manager
+  156   664  ./xwebd -d
+  157  1060  ./xwebd -d
+  167 13296  launcher    <- /proc/167/status: VmSize=13296kB VmRSS=6896kB Threads=1
+  213 36148  {sair_main} sair
+
+## launcher 内存精确值（/proc/167/smaps，实测）
+- Rss: 6896 kB / Pss: 6033 kB
+- Private_Dirty: 5040 kB / Private_Clean: 904 kB
+- Shared_Dirty: 260 kB / Shared_Clean: 692 kB
+- VmPeak: 38948 kB（历史峰值，远高于当前 VmSize 13296 kB — 运行中曾分配大量内存）
+- VmData: 8092 kB / VmStk: 136 kB / Threads: 1
+
+## 与原方案预估的差异（重要）
+- 方案/1x fork 记录：原厂 launcher RSS ≈ 10.2MB / PSS ≈ 9.34MB
+- 本机实测：launcher RSS = 6896 kB ≈ 6.7MB / PSS = 6033 kB ≈ 5.9MB
+- 差异原因推测：固件版本不同 / 采样时点不同（是否已加载表情大图、屏保照片缓存未命中）
+- 注意 VmPeak 38948 kB：说明峰值分配可达 38MB，稳态采样可能低估真实占用
+- 影响：S1/S2 的"省内存"验收阈值应设为相对值（替换后 launcher 侧下降 ≥ 5MB），
+        不要硬套 8-9MB 绝对值；以 health_stub.log 的 MemFree 上涨为准。
+
+## 背光状态（dump 时）
+/sys/class/backlight/owl_backlight/brightness = 400
+/sys/class/backlight/owl_backlight/bl_power    = 0   (亮屏)
+
+## PATH 注入点验证（rcS，方案核心地基）
+/etc/init.d/rcS:
+  :  export LD_LIBRARY_PATH=/var/upgrade:$LD_LIBRARY_PATH
+  :  export PATH=/var/upgrade:$PATH
+  :  manager &>/dev/ttyprintk &
+运行时 PATH = /var/upgrade:/sbin:/usr/sbin:/bin:/usr/bin
+=> wrapper 注入点确认成立：/var/upgrade 在 PATH 首位，manager 从该路径优先加载
+
+## manager 字符串证据
+manager 内含:
+  "[manager] start launcher"
+  "[manager] MSG_LAUNCHER_HAS_EXITED"
+  "...exited abnormally,so reboot system..."
+  "reboot"
+=> 与逆向结论一致：manager 拉起 launcher，异常退出会 reboot（S2 补丁动机成立）
+
+## Dump 文件 MD5（与设备端逐字节一致，已核对）
+d7912cd1ea4c2611f4a14d807ceab05e  libapplib.so      85092B
+9cc759f1930a3d2273812d447ff23e36  libapconfig.so    19248B
+f1120bb6f82e49e364b0ff2bc4c6cf8b  libconfigpart.so  17072B
+42bdaf8635b7153de34356fb518ad30d  manager.orig      15256B
+53896a492dba21bf0e6471239eb78777  launcher.orig     77564B
+ce17e9cc7ecd2cd72696f179e557d492  saveprofile.txt   252B
+
+## manager 补丁前置校验（真实二进制）
+- 0x34af 起 7 字节 = b'reboot\x00'  ✅ 与补丁脚本预期一致
+- 0x2e04 起 4 字节 = 66f8ffeb      ✅ 非 NOP，bl system 指令保留
+- 已生成 manager_patched (md5=b36778098a58b9319c35a7350f634e69)，
+  verify_patch_bytes.py 校验 2 PASS / 0 FAIL

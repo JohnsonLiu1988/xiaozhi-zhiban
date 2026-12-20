@@ -1,0 +1,20 @@
+#!/bin/sh
+# launcher guard started by patched manager when launcher exits abnormally
+trap '' HUP
+LOG=/var/upgrade/launcher_stub.log
+PIDF=/var/upgrade/.resp.pid
+if [ -f "$PIDF" ]; then
+    old=$(cat "$PIDF" 2>/dev/null)
+    if [ -n "$old" ] && kill -0 "$old" 2>/dev/null; then
+        exit 0
+    fi
+fi
+echo $$ > "$PIDF"
+echo "[$(date +%H:%M:%S)] resp: guard started pid=$$" >> "$LOG"
+while :; do
+    if ! pidof launcher >/dev/null 2>&1; then
+        echo "[$(date +%H:%M:%S)] resp: launcher missing, relaunching" >> "$LOG"
+        launcher >/dev/null 2>&1 &
+    fi
+    sleep 5
+done

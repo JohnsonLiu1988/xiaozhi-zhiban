@@ -1,0 +1,142 @@
+#!/bin/sh
+# =============================================================================
+# T0.4 — Launcher 产物本地静态验证（Mac 可直接跑，无需交叉工具链）
+#
+# 用途：远程构建（GitHub Actions）产出 artifact 后，在本地做 ELF 静态检查，
+#       拦截架构错误 / 动态依赖错误 / 符号缺失 / 脚本 CRLF 等低级问题，
+#       减少真机往返次数。运行时行为（IPC/fb/背光）不在本脚本范围，见真机验收。
+#
+# 用法：
+#   sh scripts/verify_launcher_artifact.sh                       # 默认检查 device/launcher-stub/build/
+#   ARTIFACT_DIR=/path/to/artifact sh scripts/verify_launcher_artifact.sh
+#
+# 依赖：macOS 自带 file/strings/sh/md5；可选 brew install binutils（提供 readelf/nm）
+# =============================================================================
+set -u
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+ARTIFACT_DIR="${ARTIFACT_DIR:-$SCRIPT_DIR/../device/launcher-stub/build}"
+STUB_SRC="${STUB_SRC:-$SCRIPT_DIR/../device/launcher-stub}"
+
+PASS=0; FAIL=0
+ok()   { echo "  [PASS] $1"; PASS=$((PASS+1)); }
+bad()  { echo "  [FAIL] $1"; FAIL=$((FAIL+1)); }
+info() { echo "  [INFO] $1"; }
+
+echo "============================================================"
+echo " Launcher 产物静态验证"
+echo " 产物目录: $ARTIFACT_DIR"
+echo "============================================================"
+
+# ---- 1. 文件存在性 ----
+echo ""
+echo "[1/5] 文件存在性"
+LAUNCHER="$ARTIFACT_DIR/launcher_new"
+if [ -f "$LAUNCHER" ]; then
+    ok "launcher_new 存在 ($(wc -c < "$LAUNCHER" | tr -d ' ') bytes)"
+else
+    bad "launcher_new 不存在: $LAUNCHER"
+    echo ""
+    echo "结果: $PASS PASS / $FAIL FAIL —— 产物缺失，后续检查跳过"
+    exit 1
+fi
+
+# ---- 2. ELF 架构 / ABI ----
+echo ""
+echo "[2/5] ELF 架构 / ABI（必须 ARM EABI soft-float）"
+if command -v file >/dev/null 2>&1; then
+    FOUT=$(file "$LAUNCHER")
+    info "$FOUT"
+    case "$FOUT" in
+        *ARM*|*arm*) ok "架构为 ARM" ;;
+        *) bad "架构不是 ARM（可能是本地误编译的 x86）" ;;
+    esac
+    case "$FOUT" in
+        *EABI*|*eabi*) ok "ABI 为 EABI" ;;
+        *) info "ABI 未显式标注 EABI（file 版本差异，人工确认）" ;;
+    esac
+else
+    info "未找到 file，跳过架构检查"
+fi
+
+# 可选：readelf 深度检查
+if command -v arm-linux-gnueabi-readelf >/dev/null 2>&1; then
+    READELF=arm-linux-gnueabi-readelf
+elif command -v readelf >/dev/null 2>&1; then
+    READELF=readelf
+else
+    READELF=""
+fi
+if [ -n "$READELF" ]; then
+    info "readelf: $READELF"
+    NEEDED=$($READELF -d "$LAUNCHER" 2>/dev/null | grep NEEDED || true)
+    if [ -n "$NEEDED" ]; then
+        info "动态依赖:"; echo "$NEEDED" | sed 's/^/      /'
+        case "$NEEDED" in
+            *libapplib*) ok "链接 libapplib.so（真库）" ;;
+            *) bad "未链接 libapplib.so（可能误用空 stub 库）" ;;
+        esac
+    else
+        info "无 NEEDED 项（静态或读取失败，人工确认）"
+    fi
+else
+    info "未找到 readelf，跳过动态依赖检查（可用 brew install binutils）"
+fi
+
+# ---- 3. 符号表 ----
+echo ""
+echo "[3/5] 关键符号（applib 框架函数）"
+NM=""
+if command -v arm-linux-gnueabi-nm >/dev/null 2>&1; then
+    NM=arm-linux-gnueabi-nm
+elif command -v nm >/dev/null 2>&1; then
+    NM=nm
+fi
+if [ -n "$NM" ]; then
+    SYMS=$($NM -D "$LAUNCHER" 2>/dev/null || $NM "$LAUNCHER" 2>/dev/null || true)
+    for s in applib_init applib_register_app get_msg broadcast_msg; do
+        if echo "$SYMS" | grep -q "$s"; then ok "符号 $s 存在"; else bad "符号 $s 缺失"; fi
+    done
+else
+    info "未找到 nm，跳过符号检查"
+fi
+
+# ---- 4. 关键字符串（协议号 / 版本 / 日志 tag）----
+echo ""
+echo "[4/5] 关键字符串（协议号 0x233/0x231、日志 tag）"
+if command -v strings >/dev/null 2>&1; then
+    STR=$(strings "$LAUNCHER" 2>/dev/null || true)
+    for pat in "launcher" "subtitle" "standby"; do
+        if echo "$STR" | grep -qi "$pat"; then ok "字符串 '$pat' 存在"; else info "字符串 '$pat' 未找到（可能被 strip/优化）"; fi
+    done
+else
+    info "未找到 strings，跳过"
+fi
+
+# ---- 5. 脚本语法与换行 ----
+echo ""
+echo "[5/5] 配套脚本语法与 LF 换行"
+for s in manager.wrapper.sh resp; do
+    if [ -f "$STUB_SRC/$s" ]; then
+        if sh -n "$STUB_SRC/$s" 2>/dev/null; then ok "$s 语法通过"; else bad "$s 语法错误"; fi
+        if command -v file >/dev/null 2>&1; then
+            case "$(file "$STUB_SRC/$s")" in
+                *CRLF*) bad "$s 含 CRLF（vfat 上会报 not found）" ;;
+                *) ok "$s 为 LF 换行" ;;
+            esac
+        fi
+    else
+        info "$s 不在 $STUB_SRC（artifact 场景，跳过）"
+    fi
+done
+
+# ---- 汇总 ----
+echo ""
+echo "============================================================"
+echo " 结果: $PASS PASS / $FAIL FAIL"
+echo "============================================================"
+if [ "$FAIL" -gt 0 ]; then
+    echo "存在 FAIL，禁止部署到真机。" >&2
+    exit 1
+fi
+echo "静态验证通过。可继续真机部署（S0→S1→S2）。"

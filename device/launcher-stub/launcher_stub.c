@@ -1,0 +1,1666 @@
+/* Minimal launcher stub for B plan: fb UI (clock/status/subtitle) + applib keepalive */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdarg.h>
+#include <stdint.h>
+#include <ctype.h>
+#include <unistd.h>
+#include <signal.h>
+#include <fcntl.h>
+#include <time.h>
+#include <errno.h>
+#include <sys/stat.h>
+#include <dirent.h>
+#include <sys/mman.h>
+#include <sys/mount.h>
+#include <sys/ioctl.h>
+#include <pthread.h>
+#include "applib_api.h"
+
+extern int applib_register_app(const char *appname);
+extern int applib_unregister_app(const char *appname);
+
+/* 物理 fb0 为 480x800 竖屏双缓冲；配置 GUI_ROTATE=90，UI 按 800x480 横屏逻辑坐标绘制 */
+#define UI_W 800
+#define UI_H 480
+#define FB_PHYS_W 480
+#define FB_PHYS_H 800
+#define FB_BYTES (FB_PHYS_W * FB_PHYS_H * 2)
+#define FB_REFRESH_IOCTL 0xc0046625
+#define FB_GET_VSCREENINFO_IOCTL 0x4600
+#define FB_PAN_DISPLAY_IOCTL 0x4606
+#define FB_LCD_ENABLE_IOCTL 0x4611 /* 厂商 swc_enable_lcd(1) 用的开屏 ioctl，参数 0=enable */
+#define SUBTITLE_MAX 240
+#define STUB_VERSION "1.1.8" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
+
+static int g_pan_warned = 0;
+
+static volatile sig_atomic_t g_run = 1;
+static void on_term(int sig) { (void)sig; g_run = 0; }
+
+static void logmsg(const char *fmt, ...)
+{
+    char line[512];
+    time_t t = time(NULL);
+    struct tm tmv;
+    localtime_r(&t, &tmv);
+    int n = snprintf(line, sizeof(line), "[%02d:%02d:%02d] ",
+                     tmv.tm_hour, tmv.tm_min, tmv.tm_sec);
+    va_list ap;
+    va_start(ap, fmt);
+    int m = vsnprintf(line + n, sizeof(line) - n - 2, fmt, ap);
+    va_end(ap);
+    if (m < 0) m = 0;
+    n += m;
+    if (n > (int)sizeof(line) - 2) n = (int)sizeof(line) - 2;
+    line[n++] = '\n';
+    /* 长稳防日志无限增长：超过 64KB 把当前日志滚到 .old */
+    struct stat ls;
+    if (stat("/var/upgrade/launcher_stub.log", &ls) == 0 && ls.st_size > 65536)
+        rename("/var/upgrade/launcher_stub.log", "/var/upgrade/launcher_stub.log.old");
+    int fd = open("/var/upgrade/launcher_stub.log", O_WRONLY | O_CREAT | O_APPEND, 0644);
+    if (fd < 0) return;
+    write(fd, line, n);
+    close(fd);
+}
+
+/* ---- 5x7 ASCII font (clock/status/ascii subtitle) ---- */
+struct glyph { char c; uint8_t rows[7]; };
+static const struct glyph g_font[] = {
+    {' ', {0, 0, 0, 0, 0, 0, 0}},
+    {'!', {0x04, 0x04, 0x04, 0x04, 0x04, 0x00, 0x04}},
+    {'%', {0x19, 0x1A, 0x02, 0x04, 0x08, 0x0B, 0x13}},
+    {'-', {0, 0, 0, 0x1F, 0, 0, 0}},
+    {'.', {0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x0C}},
+    {'/', {0x01, 0x01, 0x02, 0x04, 0x08, 0x10, 0x10}},
+    {':', {0x00, 0x04, 0x04, 0x00, 0x04, 0x04, 0x00}},
+    {'?', {0x0E, 0x11, 0x01, 0x02, 0x04, 0x00, 0x04}},
+    {'_', {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x1F}},
+    {'0', {0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E}},
+    {'1', {0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E}},
+    {'2', {0x0E, 0x11, 0x01, 0x02, 0x04, 0x08, 0x1F}},
+    {'3', {0x1F, 0x02, 0x04, 0x02, 0x01, 0x11, 0x0E}},
+    {'4', {0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02}},
+    {'5', {0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E}},
+    {'6', {0x06, 0x08, 0x10, 0x1E, 0x11, 0x11, 0x0E}},
+    {'7', {0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08}},
+    {'8', {0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E}},
+    {'9', {0x0E, 0x11, 0x11, 0x0F, 0x01, 0x02, 0x0C}},
+    {'A', {0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11}},
+    {'B', {0x1E, 0x11, 0x11, 0x1E, 0x11, 0x11, 0x1E}},
+    {'C', {0x0E, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0E}},
+    {'D', {0x1C, 0x12, 0x11, 0x11, 0x11, 0x12, 0x1C}},
+    {'E', {0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x1F}},
+    {'F', {0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x10}},
+    {'G', {0x0E, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0E}},
+    {'H', {0x11, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11}},
+    {'I', {0x0E, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E}},
+    {'J', {0x07, 0x02, 0x02, 0x02, 0x02, 0x12, 0x0C}},
+    {'K', {0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11}},
+    {'L', {0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F}},
+    {'M', {0x11, 0x1B, 0x15, 0x15, 0x11, 0x11, 0x11}},
+    {'N', {0x11, 0x19, 0x15, 0x13, 0x11, 0x11, 0x11}},
+    {'O', {0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E}},
+    {'P', {0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10}},
+    {'Q', {0x0E, 0x11, 0x11, 0x11, 0x15, 0x12, 0x0D}},
+    {'R', {0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11}},
+    {'S', {0x0F, 0x10, 0x10, 0x0E, 0x01, 0x01, 0x1E}},
+    {'T', {0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04}},
+    {'U', {0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E}},
+    {'V', {0x11, 0x11, 0x11, 0x11, 0x11, 0x0A, 0x04}},
+    {'W', {0x11, 0x11, 0x11, 0x15, 0x15, 0x1B, 0x11}},
+    {'X', {0x11, 0x11, 0x0A, 0x04, 0x0A, 0x11, 0x11}},
+    {'Y', {0x11, 0x11, 0x0A, 0x04, 0x04, 0x04, 0x04}},
+    {'Z', {0x1F, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1F}},
+};
+
+/* ---- GB2312 点阵字库：gb2312_<px>.bin
+ * 旧格式 GBF16（16x16 1bpp，索引/位图偏移在 8/12/16）；
+ * 新格式 GBF2（8 字节魔数 + 索引/位图偏移 + u16 px 于 20，行按 8 位对齐 MSB 在前）。 */
+static uint8_t *g_gb = NULL;
+static size_t g_gb_size = 0;
+static uint32_t g_gb_count = 0, g_gb_index = 0, g_gb_bitmap = 0;
+static int g_gb_px = 0;
+static void *g_gb_map = NULL;
+static size_t g_gb_map_size = 0;
+
+static void gb_unload(void)
+{
+    if (g_gb_map) munmap(g_gb_map, g_gb_map_size);
+    g_gb_map = NULL;
+    g_gb_map_size = 0;
+    g_gb = NULL;
+    g_gb_size = 0;
+    g_gb_count = g_gb_index = g_gb_bitmap = 0;
+    g_gb_px = 0;
+}
+
+static int gb_load_file(const char *path, int want_px)
+{
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) return -1;
+    struct stat st;
+    if (fstat(fd, &st) != 0 || st.st_size < 24) { close(fd); return -1; }
+    void *m = mmap(NULL, st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
+    close(fd);
+    if (m == MAP_FAILED) return -1;
+    uint8_t *p = (uint8_t *)m;
+    int px = 0;
+    if (memcmp(p, "GBF16", 5) == 0) px = 16;
+    else if (memcmp(p, "GBF2", 4) == 0) memcpy(&px, p + 20, 2);
+    if (px <= 0 || px > 96 || px != want_px) {
+        munmap(m, (size_t)st.st_size);
+        return -1;
+    }
+    gb_unload();
+    g_gb_map = m;
+    g_gb_map_size = (size_t)st.st_size;
+    g_gb = p;
+    g_gb_size = (size_t)st.st_size;
+    memcpy(&g_gb_count, p + 8, 4);
+    memcpy(&g_gb_index, p + 12, 4);
+    memcpy(&g_gb_bitmap, p + 16, 4);
+    g_gb_px = px;
+    logmsg("gb font loaded px=%d chars=%u size=%u", px, (unsigned)g_gb_count, (unsigned)g_gb_size);
+    return 0;
+}
+
+/* 确保加载目标字号字库：SD 卡 /mnt/card/fonts 优先，其次 /var/upgrade；失败回退 16px */
+static void gb_ensure(int want_px)
+{
+    if (g_gb && g_gb_px == want_px) return;
+    char path[128];
+    snprintf(path, sizeof(path), "/mnt/card/fonts/gb2312_%d.bin", want_px);
+    if (gb_load_file(path, want_px) == 0) return;
+    snprintf(path, sizeof(path), "/var/upgrade/gb2312_%d.bin", want_px);
+    if (gb_load_file(path, want_px) == 0) return;
+    if (want_px != 16 && (!g_gb || g_gb_px != 16)) {
+        if (gb_load_file("/var/upgrade/gb2312_16.bin", 16) != 0)
+            logmsg("gb font unavailable want=%d errno=%d", want_px, errno);
+        else
+            logmsg("gb font fallback px=16 (want=%d)", want_px);
+    }
+}
+
+static const uint8_t *gb_lookup(uint32_t cp)
+{
+    if (!g_gb || !g_gb_px) return NULL; /* ASCII 字形也走字库(新版字库含 0x20-0x7E) */
+    uint32_t lo = 0, hi = g_gb_count;
+    int rb = (g_gb_px + 7) / 8;
+    uint32_t glyph_bytes = (uint32_t)rb * (uint32_t)g_gb_px;
+    while (lo < hi) {
+        uint32_t mid = (lo + hi) / 2;
+        uint8_t *e = g_gb + g_gb_index + mid * 8;
+        uint32_t u;
+        memcpy(&u, e, 4);
+        if (u == cp) {
+            uint32_t off;
+            memcpy(&off, e + 4, 4);
+            if ((uint64_t)g_gb_bitmap + off + glyph_bytes > (uint64_t)g_gb_size) return NULL;
+            return g_gb + g_gb_bitmap + off;
+        }
+        if (u < cp) lo = mid + 1;
+        else hi = mid;
+    }
+    return NULL;
+}
+
+/* ---- framebuffer drawing ---- */
+static uint16_t *g_fb = NULL;
+
+static void fb_fill(uint16_t color)
+{
+    if (!g_fb) return;
+    for (int i = 0; i < FB_PHYS_W * FB_PHYS_H; i++) g_fb[i] = color;
+}
+
+/* 横屏逻辑坐标 (800x480) -> 物理竖屏坐标 (480x800)：按 GUI_ROTATE=90 顺时针旋转 */
+static void fb_px(int x, int y, uint16_t color)
+{
+    if (x < 0 || x >= UI_W || y < 0 || y >= UI_H) return;
+    int px = FB_PHYS_W - 1 - y;
+    int py = x;
+    g_fb[py * FB_PHYS_W + px] = color;
+}
+
+static void fb_rect(int x, int y, int w, int h, uint16_t color)
+{
+    for (int yy = y; yy < y + h; yy++)
+        for (int xx = x; xx < x + w; xx++)
+            fb_px(xx, yy, color);
+}
+
+static int bg_active(void);
+static uint16_t g_shadow_col = 0x0000; /* 当前绘制区域阴影色 */
+static uint16_t g_theme_shadow = 0x0000; /* 全局默认阴影色，可由 SD 卡 theme.txt 配置 */
+static int g_draw_shadow = 0; /* 当前绘制区域是否加阴影（按区域配置） */
+
+static void fb_ascii_glyph(const struct glyph *g, int x, int y, int scale, uint16_t color)
+{
+    for (int row = 0; row < 7; row++) {
+        uint8_t bits = g->rows[row];
+        for (int col = 0; col < 5; col++) {
+            if (bits & (1 << (4 - col))) {
+                int px = x + col * scale, py = y + row * scale;
+                for (int dy = 0; dy < scale; dy++)
+                    for (int dx = 0; dx < scale; dx++)
+                        fb_px(px + dx, py + dy, color);
+            }
+        }
+    }
+}
+
+static void fb_ascii(int x, int y, int scale, uint16_t color, const char *s)
+{
+    if (!g_fb) return;
+    for (; *s; s++) {
+        char ch = *s;
+        if (ch >= 'a' && ch <= 'z') ch -= 32;
+        const struct glyph *g = NULL;
+        for (size_t i = 0; i < sizeof(g_font) / sizeof(g_font[0]); i++) {
+            if (g_font[i].c == ch) { g = &g_font[i]; break; }
+        }
+        if (g) {
+            if (g_draw_shadow) {
+                int so = (scale >= 4) ? 2 : 1;
+                fb_ascii_glyph(g, x + so, y + so, scale, g_shadow_col);
+            }
+            fb_ascii_glyph(g, x, y, scale, color);
+        }
+        x += 6 * scale;
+    }
+}
+
+static uint32_t utf8_next(const unsigned char **pp)
+{
+    const unsigned char *p = *pp;
+    uint32_t cp;
+    if (p[0] < 0x80) { cp = p[0]; *pp = p + 1; return cp; }
+    if ((p[0] & 0xE0) == 0xC0 && (p[1] & 0xC0) == 0x80) {
+        cp = ((p[0] & 0x1F) << 6) | (p[1] & 0x3F); *pp = p + 2; return cp;
+    }
+    if ((p[0] & 0xF0) == 0xE0 && (p[1] & 0xC0) == 0x80 && (p[2] & 0xC0) == 0x80) {
+        cp = ((p[0] & 0x0F) << 12) | ((p[1] & 0x3F) << 6) | (p[2] & 0x3F); *pp = p + 3; return cp;
+    }
+    *pp = p + 1;
+    return '?';
+}
+
+static void fb_glyph_n_draw(int x, int y, uint16_t color, const uint8_t *b, int px)
+{
+    int rb = (px + 7) / 8;
+    for (int row = 0; row < px; row++) {
+        const uint8_t *r = b + row * rb;
+        for (int col = 0; col < px; col++)
+            if (r[col >> 3] & (0x80 >> (col & 7)))
+                fb_px(x + col, y + row, color);
+    }
+}
+
+static void fb_glyph_n(int x, int y, uint16_t color, const uint8_t *b, int px)
+{
+    if (g_draw_shadow) {
+        int so = (px >= 32) ? 2 : 1;
+        fb_glyph_n_draw(x + so, y + so, g_shadow_col, b, px);
+    }
+    fb_glyph_n_draw(x, y, color, b, px);
+}
+
+/* 字幕行高：字号 px + 行间距（随字号增大） */
+static int sub_line_h(int px)
+{
+    return px + (px >= 32 ? px / 4 : (px >= 24 ? 6 : 8));
+}
+
+static int fb_subtitle(int x0, int y0, int max_w, int max_lines, uint16_t color, int px, const char *s)
+{
+    if (!g_fb || !s || !s[0]) return 0;
+    int s_ascii = (px + 3) / 7;
+    if (s_ascii < 1) s_ascii = 1;
+    int line_h = sub_line_h(px);
+    int x = x0, y = y0, line = 1;
+    const unsigned char *p = (const unsigned char *)s;
+    while (*p) {
+        uint32_t cp = utf8_next(&p);
+        if (cp == '\n') {
+            if (line >= max_lines) break;
+            line++; x = x0; y += line_h; continue;
+        }
+        int w = (cp < 0x80) ? 6 * s_ascii : px;
+        if (x + w > x0 + max_w) {
+            if (line >= max_lines) break;
+            line++; x = x0; y += line_h;
+        }
+        if (cp < 0x80) {
+            char tmp[2] = {(char)cp, 0};
+            int asc_off = (px - 7 * s_ascii) / 2;
+            fb_ascii(x, y + (asc_off > 0 ? asc_off : 0), s_ascii, color, tmp);
+        } else {
+            const uint8_t *g = gb_lookup(cp);
+            int gpx = g_gb_px ? g_gb_px : px;
+            if (g) fb_glyph_n(x, y, color, g, gpx);
+            else {
+                char tmp[2] = {'?', 0};
+                fb_ascii(x, y + (px - 7 * s_ascii) / 2, s_ascii, color, tmp);
+            }
+        }
+        x += w;
+    }
+    return line;
+}
+
+/* ---- 字幕折行绘制: 单条字幕超宽按字自动换行 ---- */
+/* 计算字库字形实际墨宽(最右置亮列+1); 无字形或空白返回 0 */
+static int gb_ink_w(const uint8_t *b, int px)
+{
+    if (!b) return 0;
+    int rb = (px + 7) / 8;
+    int maxc = -1;
+    for (int y = 0; y < px; y++)
+        for (int c = maxc + 1; c < px; c++)
+            if (b[y * rb + (c >> 3)] & (0x80 >> (c & 7))) maxc = c;
+    return maxc + 1;
+}
+
+/* 字幕字符推进宽度: 中文=px; ASCII 优先字库字形(与中文同字号, 按墨宽比例排版),
+ * 字库无 ASCII 时回退 5x7 位图放大(6*s_ascii); 空格/空白按 px/4 */
+static int sub_char_w(uint32_t cp, int px, int s_ascii)
+{
+    if (cp >= 0x80) return px;
+    if (cp == ' ') return px / 4 > 1 ? px / 4 : 1;
+    int iw = gb_ink_w(gb_lookup(cp), g_gb_px);
+    if (iw > 0) return iw + 1;
+    return 6 * s_ascii;
+}
+
+static void sub_draw_cp(int x, int y, uint16_t color, int px, int s_ascii, uint32_t cp)
+{
+    const uint8_t *g = gb_lookup(cp);
+    if (g) {
+        int gpx = g_gb_px ? g_gb_px : px;
+        fb_glyph_n(x, y, color, g, gpx);
+    } else if (cp < 0x80) {
+        char tmp[2] = {(char)cp, 0};
+        int asc_off = (px - 7 * s_ascii) / 2;
+        fb_ascii(x, y + (asc_off > 0 ? asc_off : 0), s_ascii, color, tmp);
+    } else {
+        char tmp[2] = {'?', 0};
+        fb_ascii(x, y + (px - 7 * s_ascii) / 2, s_ascii, color, tmp);
+    }
+}
+
+/* 按 max_w 自动折行绘制一条字幕。base=该条字幕首视觉行的全局行号,
+ * top_row=仅绘制全局行号 >= top_row 的行(超出屏幕上限不画)。返回该条占用的视觉行数。 */
+static int sub_flow(int x0, int y0, int max_w, int y_limit, int lh, uint16_t color, int px,
+                    int s_ascii, const char *s, int base, int top_row)
+{
+    int row = 0, x = 0, gx = x0;
+    const unsigned char *p = (const unsigned char *)s;
+    while (*p) {
+        uint32_t cp = utf8_next(&p);
+        if (cp == '\n') { row++; x = 0; gx = x0; continue; }
+        int w = sub_char_w(cp, px, s_ascii);
+        if (x + w > max_w && x > 0) { row++; x = 0; gx = x0; }
+        int g = base + row;
+        if (g >= top_row) {
+            int y = y0 + (g - top_row) * lh;
+            if (y + lh <= y_limit) sub_draw_cp(gx, y, color, px, s_ascii, cp);
+        }
+        x += w;
+        gx += w;
+    }
+    return row + 1;
+}
+
+/* 居中单行中文提示：水平/垂直居中于 [y0,y1) 区域 */
+static void fb_text_center(int y0, int y1, uint16_t color, int px, const char *s)
+{
+    if (!g_fb || !s || !s[0]) return;
+    int s_ascii = (px + 3) / 7;
+    if (s_ascii < 1) s_ascii = 1;
+    int w = 0;
+    const unsigned char *p = (const unsigned char *)s;
+    while (*p) {
+        uint32_t cp = utf8_next(&p);
+        w += (cp < 0x80) ? 6 * s_ascii : px;
+    }
+    int x = (UI_W - w) / 2;
+    if (x < 8) x = 8;
+    int lh = sub_line_h(px);
+    int y = y0 + ((y1 - y0) - lh) / 2;
+    if (y < y0) y = y0;
+    fb_subtitle(x, y, w + 4, 1, color, px, s);
+}
+
+/* ---- system status helpers ---- */
+static int read_trim(const char *path, char *out, int n)
+{
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) return -1;
+    int r = read(fd, out, n - 1);
+    close(fd);
+    if (r <= 0) return -1;
+    out[r] = 0;
+    while (r > 0 && (out[r-1] == '\n' || out[r-1] == '\r' || out[r-1] == ' ')) out[--r] = 0;
+    return r;
+}
+
+static void status_wifi(char *out, int n)
+{
+    char b[32];
+    if (read_trim("/sys/class/net/wlan0/operstate", b, sizeof(b)) > 0 && strcmp(b, "up") == 0)
+        snprintf(out, n, "WIFI:UP");
+    else
+        snprintf(out, n, "WIFI:DOWN");
+}
+
+static void status_battery(char *out, int n)
+{
+    char b[32];
+    if (read_trim("/sys/class/power_supply/battery/capacity", b, sizeof(b)) > 0)
+        snprintf(out, n, "BAT:%s%%", b);
+    else
+        snprintf(out, n, "BAT:--");
+}
+
+static void status_sair(char *out, int n)
+{
+    int fd = open("/var/upgrade/xiaozhi.log", O_RDONLY);
+    out[0] = 0;
+    if (fd < 0) { snprintf(out, n, "STATE:-"); return; }
+    off_t end = lseek(fd, 0, SEEK_END);
+    static char buf[4096];
+    char st[24]; st[0] = 0;
+    off_t pos = end;
+    for (int iter = 0; iter < 64 && pos > 0 && !st[0]; iter++) {
+        off_t start = pos > (off_t)sizeof(buf) - 1 ? pos - ((off_t)sizeof(buf) - 1) : 0;
+        lseek(fd, start, SEEK_SET);
+        int len = read(fd, buf, (size_t)(pos - start));
+        if (len <= 0) break;
+        /* 日志里偶发 NUL 字节(sair 写 ws_token 行时截断), strstr 会在 NUL 处停下,
+         * 导致漏掉比 NUL 更新的 [STATE] 行而卡在旧状态(如 ACTIVATING)。先清理为换行。 */
+        for (int i = 0; i < len; i++) if (buf[i] == '\0') buf[i] = '\n';
+        buf[len] = 0;
+        char *q = buf;
+        while ((q = strstr(q, "[STATE]")) != NULL) {
+            char *s = q + 7;
+            q += 7;
+            while (*s == ' ' || *s == ']') s++;
+            char cand[24]; int k = 0, ascii = 1;
+            while (*s && *s != ':' && *s != '\r' && *s != '\n' && k < (int)sizeof(cand) - 1) {
+                unsigned char c = (unsigned char)*s++;
+                if (c < 32 || c >= 127 || !((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'))) { ascii = 0; break; }
+                cand[k++] = (char)toupper(c);
+            }
+            if (!ascii || k == 0 || *s != ':') continue;
+            cand[k] = 0;
+            /* 只接受状态机状态名，跳过 [STATE] DEBUG: 等诊断行 */
+            if (strcmp(cand, "STARTING") && strcmp(cand, "ACTIVATING") &&
+                strcmp(cand, "IDLE") && strcmp(cand, "CONNECTING") &&
+                strcmp(cand, "LISTENING") && strcmp(cand, "SPEAKING") &&
+                strcmp(cand, "CLEANING")) continue;
+            strcpy(st, cand);
+        }
+        if (start == 0) break;
+        pos = start + 64; /* 重叠 64 字节，防行被块边界截断 */
+    }
+    close(fd);
+    if (!st[0]) snprintf(out, n, "STATE:-");
+    else snprintf(out, n, "STATE:%s", st);
+}
+
+/* ---- subtitle buffer ----
+ * 多行历史: sair 打字机每次推当前句前缀; 同一句的前缀扩展更新最后一行, 新句另起一行,
+ * 保留最近 SUB_HIST 行; 显示时按宽度自动折行取最近若干视觉行, 上一行不立即清除。
+ * 清屏(空文本/0x231)不按定时执行, 而是挂起等待 sair 状态回到 IDLE 才清屏,
+ * 避免 listening/speaking 期间文字还没看完就跳回等待提示。 */
+#define SUB_HIST 8
+static char g_sub[SUBTITLE_MAX + 1];          /* 最新一行(活动检测/等待提示判断用) */
+static char g_sub_lines[SUB_HIST][SUBTITLE_MAX + 1];
+static volatile int g_sub_clear_pending = 0;  /* 待清屏标志(状态到 IDLE 才执行) */
+static volatile int g_sair_idle = 1;          /* sair 当前是否 IDLE(状态轮询更新) */
+static int g_sub_n = 0;
+static uint64_t mono_ms(void);
+static volatile int g_sub_dirty = 0;
+static pthread_mutex_t g_sub_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static int handle_msg(unsigned char *buf, int n)
+{
+    if (n <= 0) return 0;
+    if (n > 2048) n = 2048;
+    for (int off = 0; off + 9 <= n && off <= 0x140; off += 4) {
+        int magic;
+        memcpy(&magic, buf + off, 4);
+        if (magic == 0x233) {
+            int sub;
+            memcpy(&sub, buf + off + 4, 4);
+            if (sub == 5) {
+                char *txt = (char *)(buf + off + 8);
+                int max = n - (off + 8);
+                if (max > SUBTITLE_MAX) max = SUBTITLE_MAX;
+                int l = 0;
+                while (l < max && txt[l]) l++;
+                pthread_mutex_lock(&g_sub_lock);
+                memcpy(g_sub, txt, l);
+                g_sub[l] = 0;
+                if (l == 0) {
+                    /* 空文本清屏: 挂起, 等 sair 状态回 IDLE 才执行 */
+                    if (g_sub_n > 0) g_sub_clear_pending = 1;
+                } else {
+                    int merged = 0;
+                    g_sub_clear_pending = 0; /* 新字幕到达, 取消挂起的清屏 */
+                    if (g_sub_n > 0) {
+                        char *last = g_sub_lines[g_sub_n - 1];
+                        size_t ll = strlen(last);
+                        /* 打字机前缀扩展: 新文本以旧文本开头 → 更新同一行 */
+                        if (ll > 0 && l >= (int)ll && strncmp(txt, last, ll) == 0) {
+                            memcpy(last, txt, (size_t)l);
+                            last[l] = 0;
+                            merged = 1;
+                        }
+                    }
+                    if (!merged) {
+                        if (g_sub_n >= SUB_HIST) {
+                            memmove(g_sub_lines[0], g_sub_lines[1],
+                                    sizeof(g_sub_lines[0]) * (SUB_HIST - 1));
+                            g_sub_n = SUB_HIST - 1;
+                        }
+                        memcpy(g_sub_lines[g_sub_n], txt, (size_t)l);
+                        g_sub_lines[g_sub_n][l] = 0;
+                        g_sub_n++;
+                    }
+                }
+                int nl = g_sub_n;
+                g_sub_dirty = 1;
+                pthread_mutex_unlock(&g_sub_lock);
+                logmsg("subtitle update len=%d lines=%d text=%.80s", l, nl, txt);
+                return 1;
+            }
+        } else if (magic == 0x231) {
+            pthread_mutex_lock(&g_sub_lock);
+            g_sub[0] = 0;
+            if (g_sub_n > 0) g_sub_clear_pending = 1;
+            pthread_mutex_unlock(&g_sub_lock);
+            logmsg("subtitle clear request (wait idle)");
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* ---- volume OSD ---- */
+static int g_osd_vol = -1;
+static int g_osd_active = 0;
+static uint64_t g_osd_until_ms = 0;
+static uint64_t g_vol_last_ts = 0;
+static int g_vol_evt = 0; /* 有新音量事件（区别于 OSD 显隐切换），用于活动检测 */
+
+static uint64_t mono_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000u + ts.tv_nsec / 1000000u;
+}
+
+/* 读取 sair 写入的 /tmp/volume_osd，返回 1 表示需要重绘（新值或显示态切换） */
+static int vol_osd_poll(void)
+{
+    int changed = 0;
+    int fd = open("/tmp/volume_osd", O_RDONLY);
+    if (fd >= 0) {
+        char b[64] = {0};
+        int n = read(fd, b, sizeof(b) - 1);
+        close(fd);
+        int vol = 0;
+        unsigned long long ts = 0;
+        if (n > 0 && sscanf(b, "%d %llu", &vol, &ts) == 2 &&
+            ts != (unsigned long long)g_vol_last_ts) {
+            g_vol_last_ts = (uint64_t)ts;
+            g_osd_vol = vol;
+            g_osd_until_ms = (uint64_t)ts + 2000;
+            g_vol_evt = 1;
+            changed = 1;
+        }
+    }
+    int act = (g_osd_vol >= 0 && mono_ms() < g_osd_until_ms);
+    if (act != g_osd_active) {
+        g_osd_active = act;
+        changed = 1;
+    }
+    return changed;
+}
+
+static void status_volume(char *out, int n)
+{
+    char buf[2048];
+    int fd = open("/tmp/sair_config.json", O_RDONLY);
+    if (fd < 0) { snprintf(out, n, "VOL:--"); return; }
+    int len = read(fd, buf, sizeof(buf) - 1);
+    close(fd);
+    if (len <= 0) { snprintf(out, n, "VOL:--"); return; }
+    buf[len] = 0;
+    char *p = strstr(buf, "\"volume\":");
+    if (!p) { snprintf(out, n, "VOL:--"); return; }
+    int v = atoi(p + 9);
+    if (v < 0 || v > 40) snprintf(out, n, "VOL:--");
+    else snprintf(out, n, "VOL:%d", v);
+}
+
+/* ---- SD background image: /mnt/card/background/bg.bmp (800x480 24/32bpp BMP) ----
+ * mmap 读取避免占堆内存；每秒检查文件 mtime，面板上传/删除后自动切换，
+ * 文件不存在或格式不支持时回退默认深色背景。 */
+#define BG_DIR "/mnt/card/background"
+#define BG_PATH BG_DIR "/bg.bmp"
+/* 屏保照片轮播目录：面板上传 800x480 BMP，launcher 进入屏保时按文件名序轮播 */
+#define SAVER_DIR BG_DIR "/saver"
+#define SAVER_MAX 64
+static void *g_bg_map = NULL;
+static char g_bg_cur[160] = "";
+static char g_saver_names[SAVER_MAX][64];
+static int g_saver_count = 0;
+static int g_saver_idx = 0;
+static int g_saver_sec = 30;
+static int g_saver_rand = 0; /* 0=顺序(按文件名) 1=随机 */
+static time_t g_saver_last = 0;
+static char g_saver_path[160];
+static size_t g_bg_map_size = 0;
+static const uint8_t *g_bg_px = NULL;
+static int g_bg_w = 0, g_bg_h = 0, g_bg_bpp = 0, g_bg_topdown = 0, g_bg_stride = 0;
+static off_t g_bg_mtime = 0;
+static off_t g_bg_size = -1;
+
+static int bg_active(void) { return g_bg_map != NULL; }
+
+static uint32_t rd32le(const uint8_t *p)
+{
+    uint32_t v;
+    memcpy(&v, p, 4);
+    return v;
+}
+
+static int rd16le(const uint8_t *p)
+{
+    return (int)p[0] | ((int)p[1] << 8);
+}
+
+static void bg_unload(void)
+{
+    if (g_bg_map) {
+        munmap(g_bg_map, g_bg_map_size);
+        g_bg_map = NULL;
+    }
+    g_bg_map_size = 0;
+    g_bg_px = NULL;
+    g_bg_cur[0] = 0;
+    g_bg_w = g_bg_h = g_bg_bpp = g_bg_stride = 0;
+}
+
+static void bg_mkdir_if_card(void)
+{
+    if (access("/mnt/card", F_OK) == 0) {
+        mkdir(BG_DIR, 0755);
+        mkdir(SAVER_DIR, 0755);
+        mkdir("/mnt/card/fonts", 0755);
+    }
+}
+
+/* 扫描屏保照片目录（按文件名排序），返回是否有变化 */
+static int saver_cmp(const void *a, const void *b)
+{
+    return strcmp((const char *)a, (const char *)b);
+}
+
+static int saver_has_bmp_ext(const char *n)
+{
+    size_t l = strlen(n);
+    if (l < 5) return 0;
+    const char *e = n + l - 4;
+    return e[0] == '.' && (e[1] | 0x20) == 'b' && (e[2] | 0x20) == 'm' && (e[3] | 0x20) == 'p';
+}
+
+/* 下一张下标：顺序循环；随机时在其余 count-1 张中取，避免连续重复 */
+static int saver_next_idx(int cur)
+{
+    if (g_saver_rand && g_saver_count > 1) {
+        int r = (int)(rand() % (g_saver_count - 1));
+        if (r >= cur) r++;
+        return r;
+    }
+    return (cur + 1) % g_saver_count;
+}
+
+/* 进入屏保时的起始下标 */
+static int saver_start_idx(void)
+{
+    if (g_saver_rand && g_saver_count > 1) return (int)(rand() % g_saver_count);
+    return 0;
+}
+
+static void saver_rescan(void)
+{
+    static char old[SAVER_MAX][64];
+    int oldn = g_saver_count;
+    memcpy(old, g_saver_names, sizeof(g_saver_names));
+    g_saver_count = 0;
+    DIR *d = opendir(SAVER_DIR);
+    if (d) {
+        struct dirent *de;
+        while ((de = readdir(d)) != NULL) {
+            if (de->d_name[0] == '.' || !saver_has_bmp_ext(de->d_name)) continue;
+            if (g_saver_count >= SAVER_MAX) break;
+            snprintf(g_saver_names[g_saver_count], sizeof(g_saver_names[0]), "%s", de->d_name);
+            g_saver_count++;
+        }
+        closedir(d);
+    }
+    if (g_saver_count > 1) qsort(g_saver_names, (size_t)g_saver_count, sizeof(g_saver_names[0]), saver_cmp);
+    int changed = (g_saver_count != oldn);
+    if (!changed) {
+        for (int i = 0; i < g_saver_count; i++) {
+            if (strcmp(g_saver_names[i], old[i]) != 0) { changed = 1; break; }
+        }
+    }
+    if (changed) {
+        if (g_saver_idx >= g_saver_count) g_saver_idx = 0;
+        logmsg("saver rescan count=%d", g_saver_count);
+    }
+}
+
+static void bg_reload_if_changed(const char *path)
+{
+    struct stat st;
+    if (stat(path, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 54) {
+        if (g_bg_map && strcmp(g_bg_cur, path) == 0) {
+            bg_unload();
+            g_bg_size = -1;
+            logmsg("background absent, use default");
+        }
+        return;
+    }
+    if (g_bg_map && strcmp(g_bg_cur, path) == 0 && st.st_mtime == g_bg_mtime && st.st_size == g_bg_size)
+        return;
+    bg_unload();
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) { g_bg_size = -1; return; }
+    void *m = mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
+    close(fd);
+    if (m == MAP_FAILED) { g_bg_size = -1; logmsg("background mmap fail errno=%d", errno); return; }
+    const uint8_t *p = (const uint8_t *)m;
+    if (memcmp(p, "BM", 2) != 0) { munmap(m, (size_t)st.st_size); g_bg_size = -1; return; }
+    uint32_t data_off = rd32le(p + 10);
+    uint32_t dib = rd32le(p + 14);
+    int32_t w = (int32_t)rd32le(p + 18);
+    int32_t h = (int32_t)rd32le(p + 22);
+    int bpp = rd16le(p + 28);
+    uint32_t comp = rd32le(p + 30);
+    int topdown = h < 0;
+    if (h < 0) h = -h;
+    int bytes = bpp / 8;
+    int stride = ((w * bytes + 3) & ~3);
+    if (dib < 40 || w <= 0 || h <= 0 || (bpp != 24 && bpp != 32) || comp != 0 ||
+        data_off < 54 || (uint64_t)data_off + (uint64_t)stride * (uint64_t)h > (uint64_t)st.st_size) {
+        logmsg("background bad bmp w=%d h=%d bpp=%d comp=%u size=%lld", w, h, bpp, comp, (long long)st.st_size);
+        munmap(m, (size_t)st.st_size);
+        g_bg_size = -1;
+        return;
+    }
+    g_bg_map = m;
+    g_bg_map_size = (size_t)st.st_size;
+    g_bg_px = p + data_off;
+    g_bg_w = w; g_bg_h = h; g_bg_bpp = bpp; g_bg_topdown = topdown; g_bg_stride = stride;
+    g_bg_mtime = st.st_mtime;
+    g_bg_size = st.st_size;
+    snprintf(g_bg_cur, sizeof(g_bg_cur), "%s", path);
+    logmsg("background loaded %s w=%d h=%d bpp=%d topdown=%d size=%lld", path, w, h, bpp, topdown, (long long)st.st_size);
+}
+
+/* 整屏绘制背景(横屏逻辑 800x480 -> 物理 fb 旋转)，无背景时填充默认色 */
+static void bg_render(void)
+{
+    if (!g_fb) return;
+    if (!g_bg_map || !g_bg_px) { fb_fill(0x0841); return; }
+    int bytes = g_bg_bpp / 8;
+    for (int y = 0; y < UI_H; y++) {
+        int sy = (g_bg_h == UI_H) ? y : (int)((long long)y * g_bg_h / UI_H);
+        const uint8_t *row = g_bg_px + (off_t)(g_bg_topdown ? sy : (g_bg_h - 1 - sy)) * g_bg_stride;
+        int px = FB_PHYS_W - 1 - y;
+        for (int x = 0; x < UI_W; x++) {
+            int sx = (g_bg_w == UI_W) ? x : (int)((long long)x * g_bg_w / UI_W);
+            const uint8_t *q = row + sx * bytes;
+            uint16_t c = (uint16_t)(((q[2] & 0xF8) << 8) | ((q[1] & 0xFC) << 3) | (q[0] >> 3));
+            g_fb[x * FB_PHYS_W + px] = c;
+        }
+    }
+}
+
+/* ---- 主题配置 /mnt/card/background/theme.txt ----
+ * 每行一条：全局 `shadow R G B`（默认阴影色）；各区域 `key_color R G B`、`key_scale N`（字号）、
+ * `key_shadow 0|1`（是否加阴影）、`key_shadow_color R G B`（该区域阴影色，缺省用全局）。
+ * key ∈ clock/date/status/sub/label/wait/foot/osd。
+ * 兼容旧键：`fg R G B`（未单独配色的区域用它）、`subsize N`（=sub_scale，px）。
+ * 另有分隔线（STATE 上方）：`line_color R G B`、`line_thick N`（1–20）、`line_width N`（40–800）。
+ * 缺失项用内置默认；每秒读内容比对，变化即生效。 */
+#define THEME_PATH BG_DIR "/theme.txt"
+#define SUB_PX_DEFAULT 42
+enum { Z_CLOCK, Z_DATE, Z_STATUS, Z_SUB, Z_LABEL, Z_WAIT, Z_FOOT, Z_OSD, Z_COUNT };
+struct zone_cfg {
+    const char *key;
+    uint16_t def_no_bg, def_bg;
+    int def_scale;
+    uint16_t color;
+    int has_color;
+    int scale;
+    int has_scale;
+    int shadow; /* -1=跟随背景图（有背景图时加阴影） */
+    uint16_t shcol; /* 该区域阴影色 */
+    int has_shcol; /* 0=用全局 shadow */
+};
+static struct zone_cfg g_zone[Z_COUNT] = {
+    {"clock",  0x07FF, 0x07FF, 6},
+    {"date",   0x8C71, 0xD69A, 2},
+    {"status", 0xBDF7, 0xBDF7, 2},
+    {"sub",    0xFFFF, 0xFFFF, 42},
+    {"label",  0x4A69, 0xBDF7, 1},
+    {"wait",   0x4A69, 0xBDF7, 32},
+    {"foot",   0x4208, 0x8C71, 2},
+    {"osd",    0xFFFF, 0xFFFF, 4},
+};
+static int g_theme_fg = -1;
+static uint16_t g_line_color = 0x2945; /* 状态文字上方分隔线：颜色/高度/宽度 */
+static int g_line_thick = 2;
+static int g_line_w = UI_W - 80;
+static char g_theme_raw[1024];
+
+static uint16_t rgb565(int r, int g, int b)
+{
+    return (uint16_t)(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3));
+}
+
+static int parse_rgb(const char *line, const char *key, int *r, int *g, int *b)
+{
+    size_t k = strlen(key);
+    if (strncmp(line, key, k) != 0) return 0;
+    return sscanf(line + k, "%d %d %d", r, g, b) == 3 &&
+           *r >= 0 && *r <= 255 && *g >= 0 && *g <= 255 && *b >= 0 && *b <= 255;
+}
+
+static uint16_t zone_color(int z)
+{
+    if (g_zone[z].has_color) return g_zone[z].color;
+    if (g_theme_fg >= 0) return (uint16_t)g_theme_fg;
+    return bg_active() ? g_zone[z].def_bg : g_zone[z].def_no_bg;
+}
+
+static int zone_scale(int z)
+{
+    return g_zone[z].has_scale ? g_zone[z].scale : g_zone[z].def_scale;
+}
+
+static int zone_shadow(int z)
+{
+    if (g_zone[z].shadow >= 0) return g_zone[z].shadow;
+    if (z == Z_OSD) return 0; /* 音量弹窗自带深色底板，默认无阴影 */
+    return bg_active() ? 1 : 0;
+}
+
+static uint16_t zone_shadow_color(int z)
+{
+    return g_zone[z].has_shcol ? g_zone[z].shcol : g_theme_shadow;
+}
+
+/* 绘制某区域前应用其阴影开关与阴影色 */
+static void zone_apply(int z)
+{
+    g_draw_shadow = zone_shadow(z);
+    g_shadow_col = zone_shadow_color(z);
+}
+
+static void theme_reset(void)
+{
+    g_theme_fg = -1;
+    g_theme_shadow = 0x0000;
+    g_shadow_col = 0x0000;
+    g_line_color = 0x2945;
+    g_line_thick = 2;
+    g_line_w = UI_W - 80;
+    for (int i = 0; i < Z_COUNT; i++) {
+        g_zone[i].has_color = 0;
+        g_zone[i].has_scale = 0;
+        g_zone[i].shadow = -1;
+        g_zone[i].has_shcol = 0;
+    }
+}
+
+static void theme_reload_if_changed(void)
+{
+    char buf[1024];
+    int n = 0;
+    int fd = open(THEME_PATH, O_RDONLY);
+    if (fd >= 0) {
+        n = (int)read(fd, buf, sizeof(buf) - 1);
+        close(fd);
+        if (n < 0) n = 0;
+    }
+    buf[n] = 0;
+    if (strcmp(buf, g_theme_raw) == 0) return;
+    memcpy(g_theme_raw, buf, (size_t)n + 1);
+
+    theme_reset();
+    int sh = -1;
+    char *line = buf;
+    while (line && *line) {
+        char *nl = strchr(line, '\n');
+        if (nl) *nl = 0;
+        if (line[0] && line[0] != '#') {
+            int r, g, b, v;
+            if (parse_rgb(line, "fg ", &r, &g, &b)) g_theme_fg = rgb565(r, g, b);
+            else if (parse_rgb(line, "shadow ", &r, &g, &b)) sh = rgb565(r, g, b);
+            else if (parse_rgb(line, "line_color ", &r, &g, &b)) g_line_color = rgb565(r, g, b);
+            else if (sscanf(line, "line_thick %d", &v) == 1 && v >= 1 && v <= 20) g_line_thick = v;
+            else if (sscanf(line, "line_width %d", &v) == 1 && v >= 40 && v <= UI_W) g_line_w = v;
+            else if (sscanf(line, "subsize %d", &v) == 1 && v >= 16 && v <= 64) {
+                g_zone[Z_SUB].has_scale = 1;
+                g_zone[Z_SUB].scale = v;
+            } else {
+                for (int i = 0; i < Z_COUNT; i++) {
+                    char k[32];
+                    int m;
+                    snprintf(k, sizeof(k), "%s_color", g_zone[i].key);
+                    if (parse_rgb(line, k, &r, &g, &b)) {
+                        g_zone[i].has_color = 1;
+                        g_zone[i].color = rgb565(r, g, b);
+                        break;
+                    }
+                    snprintf(k, sizeof(k), "%s_scale", g_zone[i].key);
+                    m = (int)strlen(k);
+                    if (strncmp(line, k, (size_t)m) == 0 && sscanf(line + m, "%d", &v) == 1) {
+                        int is_px = (i == Z_SUB || i == Z_WAIT);
+                        int lo = is_px ? 16 : 1, hi = is_px ? 64 : 8;
+                        if (v >= lo && v <= hi) {
+                            g_zone[i].has_scale = 1;
+                            g_zone[i].scale = v;
+                        }
+                        break;
+                    }
+                    snprintf(k, sizeof(k), "%s_shadow_color", g_zone[i].key);
+                    m = (int)strlen(k);
+                    if (parse_rgb(line, k, &r, &g, &b)) {
+                        g_zone[i].has_shcol = 1;
+                        g_zone[i].shcol = rgb565(r, g, b);
+                        break;
+                    }
+                    snprintf(k, sizeof(k), "%s_shadow", g_zone[i].key);
+                    m = (int)strlen(k);
+                    if (strncmp(line, k, (size_t)m) == 0 && sscanf(line + m, "%d", &v) == 1) {
+                        g_zone[i].shadow = v ? 1 : 0;
+                        break;
+                    }
+                }
+            }
+        }
+        line = nl ? nl + 1 : NULL;
+    }
+    g_theme_shadow = (uint16_t)(sh >= 0 ? sh : 0x0000);
+    g_shadow_col = g_theme_shadow;
+    logmsg("theme loaded fg=%d sh=%d sub=%d clock=%d/%d", g_theme_fg, sh, zone_scale(Z_SUB), zone_scale(Z_CLOCK), zone_shadow(Z_CLOCK));
+}
+
+/* ---- 待机配置 /mnt/card/background/standby.txt ----
+ * mode N: 0=关闭待机 1=仅屏保 2=先屏保再熄屏(默认) 3=仅熄屏
+ * standby_min N: 无操作进入待机分钟数（默认 1）
+ * screenoff_min N: 屏保后多久熄屏分钟数（默认 5，仅 mode=2 使用）
+ * saver_sec N: 屏保照片轮播间隔秒数（默认 30，5-3600）
+ * saver_order seq|rand: 轮播顺序（默认 seq=按文件名顺序；rand=随机且不连续重复）
+ * 屏保：有 /mnt/card/background/saver/*.bmp 时全屏轮播照片，否则黑底大时钟+日期；
+ * 熄屏：黑屏 + 背光调 0；字幕/状态/音量 OSD 变化即视为操作并唤醒。 */
+#define STANDBY_PATH BG_DIR "/standby.txt"
+#define BL_BRIGHT_PATH "/sys/class/backlight/owl_backlight/brightness"
+static int g_stby_mode = 2;
+static int g_stby_min = 1;
+static int g_soff_min = 5;
+static int g_stby_state = 0; /* 0=亮屏 1=屏保 2=熄屏 */
+static int g_screen_off = 0;
+static char g_stby_raw[256];
+static int g_bl_saved = 200;
+static int g_bl_off = 0;
+
+/* ---- sair 背光归属互斥（方案 §12.2 决策）----
+ * sair 把会话/息屏状态写到 /var/upgrade/.display_owner：
+ *   session=1 会话中 / bl_off=1 sair 已用 bl_power 断电 / manual=1 MCP 主动息屏
+ * 任一为 1 视为"sair 占用屏幕"，stub 暂停待机计时、且不覆盖 brightness
+ * （sair 独占 bl_power，stub 独占 brightness，靠此文件互斥，避免两套背光打架）。
+ * 注意：状态轮询放在 UI 线程（非 get_msg 循环），每 1s 读一次。 */
+#define DISPLAY_OWNER_PATH "/var/upgrade/.display_owner"
+static volatile int g_owner_session = 0;
+static volatile int g_owner_bl_off = 0;
+static volatile int g_owner_manual = 0;
+static time_t g_owner_mtime = 0;
+
+static int owner_is_active(void)
+{
+    return g_owner_session || g_owner_bl_off || g_owner_manual;
+}
+
+static void owner_poll(void)
+{
+    struct stat st;
+    if (stat(DISPLAY_OWNER_PATH, &st) != 0)
+    {
+        /* 文件不存在 = sair 未发布/老版本 sair：视为未占用，退回原行为 */
+        if (g_owner_session || g_owner_bl_off || g_owner_manual)
+        {
+            g_owner_session = g_owner_bl_off = g_owner_manual = 0;
+            logmsg("owner state cleared (no file)");
+        }
+        return;
+    }
+    /* 内容未变则跳过（vfat 上 mtime 精度有限，用 size+mtime 粗判） */
+    if (st.st_mtime == g_owner_mtime && st.st_size > 0)
+        return;
+    g_owner_mtime = st.st_mtime;
+
+    char buf[128];
+    int fd = open(DISPLAY_OWNER_PATH, O_RDONLY);
+    if (fd < 0) return;
+    int n = read(fd, buf, sizeof(buf) - 1);
+    close(fd);
+    if (n <= 0) return;
+    buf[n] = 0;
+
+    int s = 0, b = 0, m = 0;
+    /* 格式: "session=%d bl_off=%d manual=%d\n" */
+    if (sscanf(buf, "session=%d bl_off=%d manual=%d", &s, &b, &m) >= 1)
+    {
+        int changed = (s != g_owner_session) || (b != g_owner_bl_off) || (m != g_owner_manual);
+        g_owner_session = s ? 1 : 0;
+        g_owner_bl_off = b ? 1 : 0;
+        g_owner_manual = m ? 1 : 0;
+        if (changed)
+            logmsg("owner state: session=%d bl_off=%d manual=%d", s, b, m);
+    }
+}
+
+static int bl_get(void)
+{
+    char b[16] = {0};
+    int fd = open(BL_BRIGHT_PATH, O_RDONLY);
+    if (fd < 0) return -1;
+    int n = read(fd, b, sizeof(b) - 1);
+    close(fd);
+    return n > 0 ? atoi(b) : -1;
+}
+
+static void bl_set(int v)
+{
+    char b[16];
+    int fd = open(BL_BRIGHT_PATH, O_WRONLY);
+    if (fd < 0) return;
+    int n = snprintf(b, sizeof(b), "%d", v);
+    if (n > 0) {
+        ssize_t w = write(fd, b, (size_t)n);
+        (void)w;
+    }
+    close(fd);
+}
+
+/* ---- 内存水位监控（每分钟采样）----
+ * 写 /var/upgrade/health_stub.log（>16KB 截断，只保留最近若干行），最后一行格式：
+ *   YYYY-MM-DD HH:MM:SS free=<KB> cached=<KB> sunrec=<KB> sair_rss=<KB> self_rss=<KB> alert=0|1 reasons=<...>
+ * 阈值：MemFree<2048KB / sair RSS>15360KB / launcher RSS>4096KB；告警状态变化时另打一条 MEM 日志。 */
+#define HEALTH_PATH "/var/upgrade/health_stub.log"
+#define HEALTH_MAX_SIZE 16384
+#define HEALTH_FREE_WARN 2048
+#define HEALTH_SAIR_WARN 15360
+#define HEALTH_SELF_WARN 4096
+static time_t g_last_health = 0;
+static int g_last_alert = -1;
+
+static int meminfo_kb(const char *key)
+{
+    FILE *f = fopen("/proc/meminfo", "r");
+    char line[160];
+    int v = -1;
+    size_t klen;
+    if (!f) return -1;
+    klen = strlen(key);
+    while (fgets(line, sizeof(line), f)) {
+        if (strncmp(line, key, klen) == 0 && line[klen] == ':') {
+            sscanf(line + klen + 1, " %d", &v);
+            break;
+        }
+    }
+    fclose(f);
+    return v;
+}
+
+/* 读 /proc/<pid>/status 的 VmRSS（KB） */
+static int status_rss_kb(const char *status_path)
+{
+    FILE *f = fopen(status_path, "r");
+    char line[160];
+    int rss = -1;
+    if (!f) return -1;
+    while (fgets(line, sizeof(line), f)) {
+        if (strncmp(line, "VmRSS:", 6) == 0) {
+            sscanf(line + 6, "%d", &rss);
+            break;
+        }
+    }
+    fclose(f);
+    return rss;
+}
+
+/* 按 /proc/<pid>/comm 名查某进程 RSS（sair 的 comm 为 sair_main） */
+static int comm_rss_kb(const char *want)
+{
+    DIR *d = opendir("/proc");
+    struct dirent *e;
+    int rss = -1;
+    if (!d) return -1;
+    while ((e = readdir(d))) {
+        const char *p = e->d_name;
+        char path[64], buf[64];
+        FILE *f;
+        size_t l;
+        if (*p < '0' || *p > '9') continue;
+        snprintf(path, sizeof(path), "/proc/%s/comm", p);
+        f = fopen(path, "r");
+        if (!f) continue;
+        if (!fgets(buf, sizeof(buf), f)) { fclose(f); continue; }
+        fclose(f);
+        l = strlen(buf);
+        while (l > 0 && (buf[l - 1] == '\n' || buf[l - 1] == '\r')) buf[--l] = 0;
+        if (strcmp(buf, want) != 0) continue;
+        snprintf(path, sizeof(path), "/proc/%s/status", p);
+        rss = status_rss_kb(path);
+        if (rss >= 0) break;
+    }
+    closedir(d);
+    return rss;
+}
+
+static void health_tick(void)
+{
+    time_t now = time(NULL);
+    if (g_last_health && now - g_last_health < 60) return;
+    g_last_health = now;
+    int free_kb = meminfo_kb("MemFree");
+    int cached_kb = meminfo_kb("Cached");
+    int sunrec_kb = meminfo_kb("SUnreclaim");
+    int sair_kb = comm_rss_kb("sair_main");
+    int self_kb = status_rss_kb("/proc/self/status");
+    char reasons[96] = "";
+    int alert = 0;
+    if (free_kb >= 0 && free_kb < HEALTH_FREE_WARN) { strcat(reasons, "low_free"); alert = 1; }
+    if (sair_kb > HEALTH_SAIR_WARN) { if (reasons[0]) strcat(reasons, ","); strcat(reasons, "high_sair"); alert = 1; }
+    if (self_kb > HEALTH_SELF_WARN) { if (reasons[0]) strcat(reasons, ","); strcat(reasons, "high_self"); alert = 1; }
+    if (!reasons[0]) strcpy(reasons, "-");
+
+    char ts[24];
+    struct tm tmv;
+    localtime_r(&now, &tmv);
+    strftime(ts, sizeof(ts), "%Y-%m-%d %H:%M:%S", &tmv);
+    char line[256];
+    int n = snprintf(line, sizeof(line),
+                     "%s free=%d cached=%d sunrec=%d sair_rss=%d self_rss=%d alert=%d reasons=%s\n",
+                     ts, free_kb, cached_kb, sunrec_kb, sair_kb, self_kb, alert, reasons);
+    if (n <= 0) return;
+    struct stat hs;
+    int trunc = (stat(HEALTH_PATH, &hs) == 0 && hs.st_size > HEALTH_MAX_SIZE);
+    int fd = open(HEALTH_PATH, O_WRONLY | O_CREAT | O_APPEND | (trunc ? O_TRUNC : 0), 0644);
+    if (fd >= 0) {
+        write(fd, line, (size_t)n);
+        close(fd);
+    }
+    if (alert != g_last_alert) {
+        logmsg("MEM %s free=%d cached=%d sunrec=%d sair_rss=%d self_rss=%d reasons=%s",
+               alert ? "ALERT" : "OK", free_kb, cached_kb, sunrec_kb, sair_kb, self_kb, reasons);
+        g_last_alert = alert;
+    }
+}
+
+static void standby_reload_if_changed(void)
+{
+    char buf[256];
+    int n = 0;
+    int fd = open(STANDBY_PATH, O_RDONLY);
+    if (fd >= 0) {
+        n = (int)read(fd, buf, sizeof(buf) - 1);
+        close(fd);
+        if (n < 0) n = 0;
+    }
+    buf[n] = 0;
+    if (strcmp(buf, g_stby_raw) == 0) return;
+    memcpy(g_stby_raw, buf, (size_t)n + 1);
+    g_stby_mode = 2;
+    g_stby_min = 1;
+    g_soff_min = 5;
+    g_saver_sec = 30;
+    g_saver_rand = 0;
+    int v;
+    char ord[16];
+    char *line = buf;
+    while (line && *line) {
+        char *nl = strchr(line, '\n');
+        if (nl) *nl = 0;
+        if (sscanf(line, "mode %d", &v) == 1 && v >= 0 && v <= 3) g_stby_mode = v;
+        else if (sscanf(line, "standby_min %d", &v) == 1 && v >= 1 && v <= 120) g_stby_min = v;
+        else if (sscanf(line, "screenoff_min %d", &v) == 1 && v >= 1 && v <= 120) g_soff_min = v;
+        else if (sscanf(line, "saver_sec %d", &v) == 1 && v >= 5 && v <= 3600) g_saver_sec = v;
+        else if (sscanf(line, "saver_order %15s", ord) == 1) g_saver_rand = (strcmp(ord, "rand") == 0);
+        line = nl ? nl + 1 : NULL;
+    }
+    logmsg("standby loaded mode=%d min=%d off=%d saver_sec=%d saver_order=%s", g_stby_mode, g_stby_min, g_soff_min, g_saver_sec, g_saver_rand ? "rand" : "seq");
+}
+
+/* 屏保：黑底大时钟 + 日期 + 底部唤醒提示（横屏居中） */
+static void draw_saver(void)
+{
+    if (!g_fb) return;
+    /* 有屏保照片时直接全屏显示照片（由 bg_reload/ bg_render 负责）；否则退回黑底大时钟。
+     * 注意：主背景 bg.bmp 在屏保态也会被 bg_reload 加载，需用 g_saver_count 区分，
+     * 否则空目录时屏保会显示无时钟的主背景图。 */
+    if (g_saver_count > 0 && g_bg_map && g_bg_px) {
+        bg_render();
+        return;
+    }
+    memset(g_fb, 0, FB_BYTES);
+    time_t now = time(NULL);
+    struct tm tmv;
+    localtime_r(&now, &tmv);
+    char hm[16], dt[32];
+    snprintf(hm, sizeof(hm), "%02d:%02d", tmv.tm_hour, tmv.tm_min);
+    int sc = 12;
+    int w = (int)strlen(hm) * 6 * sc - sc;
+    g_draw_shadow = 0;
+    fb_ascii((UI_W - w) / 2, 172, sc, 0x8C71, hm);
+    snprintf(dt, sizeof(dt), "%04d-%02d-%02d", tmv.tm_year + 1900, tmv.tm_mon + 1, tmv.tm_mday);
+    int ds = 2;
+    int dw = (int)strlen(dt) * 6 * ds - ds;
+    fb_ascii((UI_W - dw) / 2, 300, ds, 0x630C, dt);
+    const char *hint = "TOUCH OR VOICE TO WAKE";
+    int hs = 1;
+    int hw = (int)strlen(hint) * 6 * hs - hs;
+    fb_ascii((UI_W - hw) / 2, 420, hs, 0x4208, hint);
+}
+
+/* 双页清黑（熄屏用） */
+static void fb_black_all(int fd)
+{
+    void *m = mmap(NULL, FB_BYTES * 2, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (m == MAP_FAILED) return;
+    memset(m, 0, FB_BYTES * 2);
+    munmap(m, FB_BYTES * 2);
+}
+
+static void draw_ui(void)
+{
+    static int lcd_on = 0;
+    int fd = open("/dev/fb0", O_RDWR);
+    if (fd < 0) return;
+    if (g_stby_state == 2) {
+        if (!g_screen_off) {
+            g_screen_off = 1;
+            fb_black_all(fd);
+            int cur = bl_get();
+            if (cur > 0) g_bl_saved = cur;
+            /* owner 占用时 sair 独占 bl_power，stub 不写 brightness，
+             * 也不置 g_bl_off（避免 owner 释放后误恢复覆盖 sair 的亮度） */
+            if (!owner_is_active()) {
+                bl_set(0);
+                g_bl_off = 1;
+            }
+            lcd_on = 0;
+            logmsg("screen off (bl saved=%d owner=%d)", g_bl_saved, owner_is_active());
+        }
+        close(fd);
+        return;
+    }
+    if (g_screen_off) {
+        g_screen_off = 0;
+        if (g_bl_off && !owner_is_active()) {
+            /* 仅当确实是 stub 自己熄的屏且 sair 未占用时，才恢复亮度 */
+            bl_set(g_bl_saved > 0 ? g_bl_saved : 200);
+        }
+        g_bl_off = 0;
+        logmsg("screen wake (owner=%d)", owner_is_active());
+    }
+    if (!lcd_on) {
+        ioctl(fd, FB_LCD_ENABLE_IOCTL, 0);
+        lcd_on = 1;
+    }
+    /* fb0 双缓冲：virtual_size=480x1600，整幅映射两页，避免只映射一页 */
+    void *m = mmap(NULL, FB_BYTES * 2, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (m == MAP_FAILED) { close(fd); return; }
+
+    /* 读当前显示页，画到不可见的另一页，画完整体 pan 切换，避免边画边扫出造成撕裂/闪烁 */
+    unsigned int vi[40];
+    memset(vi, 0, sizeof(vi));
+    int cur_page = 0;
+    if (ioctl(fd, FB_GET_VSCREENINFO_IOCTL, vi) == 0 && vi[5] >= (unsigned int)FB_PHYS_H)
+        cur_page = 1;
+    int next_page = 1 - cur_page;
+    g_fb = (uint16_t *)((char *)m + next_page * FB_BYTES);
+
+    char sub_lines[SUB_HIST][SUBTITLE_MAX + 1];
+    int sub_n;
+    pthread_mutex_lock(&g_sub_lock);
+    memcpy(sub_lines, g_sub_lines, sizeof(sub_lines));
+    sub_n = g_sub_n;
+    g_sub_dirty = 0;
+    pthread_mutex_unlock(&g_sub_lock);
+
+    const char *bg_target = BG_PATH;
+    if (g_stby_state == 1 && g_saver_count > 0) {
+        snprintf(g_saver_path, sizeof(g_saver_path), "%s/%s", SAVER_DIR, g_saver_names[g_saver_idx]);
+        bg_target = g_saver_path;
+    }
+    bg_reload_if_changed(bg_target);
+    theme_reload_if_changed();
+    if (g_stby_state == 1) {
+        draw_saver();
+        goto present;
+    }
+    gb_ensure(zone_scale(sub_n > 0 ? Z_SUB : Z_WAIT));
+    bg_render();
+
+    time_t now = time(NULL);
+    struct tm tmv;
+    localtime_r(&now, &tmv);
+    char line[128];
+    int sc = zone_scale(Z_CLOCK);
+    snprintf(line, sizeof(line), "%02d:%02d:%02d", tmv.tm_hour, tmv.tm_min, tmv.tm_sec);
+    int tw = (int)strlen(line) * 6 * sc - sc;
+    zone_apply(Z_CLOCK);
+    fb_ascii((UI_W - tw) / 2, 36, sc, zone_color(Z_CLOCK), line);
+
+    int ds = zone_scale(Z_DATE);
+    snprintf(line, sizeof(line), "%04d-%02d-%02d", tmv.tm_year + 1900, tmv.tm_mon + 1, tmv.tm_mday);
+    int dw = (int)strlen(line) * 6 * ds - ds;
+    zone_apply(Z_DATE);
+    fb_ascii((UI_W - dw) / 2, 100, ds, zone_color(Z_DATE), line);
+
+    char wifi[24], bat[24], vlab[16], st[36];
+    status_wifi(wifi, sizeof(wifi));
+    status_battery(bat, sizeof(bat));
+    status_volume(vlab, sizeof(vlab));
+    status_sair(st, sizeof(st));
+    int ss = zone_scale(Z_STATUS);
+    snprintf(line, sizeof(line), "%s  %s  %s", wifi, bat, vlab);
+    int sw = (int)strlen(line) * 6 * ss - ss;
+    zone_apply(Z_STATUS);
+    fb_ascii((UI_W - sw) / 2, 128, ss, zone_color(Z_STATUS), line);
+
+    fb_rect((UI_W - g_line_w) / 2, 164 + (2 - g_line_thick) / 2, g_line_w, g_line_thick, g_line_color);
+
+    const char *lab = st; /* 原 DIALOGUE 位置显示 STATE:xxx */
+    int ls = zone_scale(Z_LABEL);
+    int lw = (int)strlen(lab) * 6 * ls - ls;
+    zone_apply(Z_LABEL);
+    fb_ascii((UI_W - lw) / 2, 180, ls, zone_color(Z_LABEL), lab);
+
+    if (sub_n > 0) {
+        int px = zone_scale(Z_SUB);
+        int s_ascii = (px + 3) / 7;
+        if (s_ascii < 1) s_ascii = 1;
+        int lh = sub_line_h(px);
+        int max_lines = (440 - 216) / lh;
+        if (max_lines < 1) max_lines = 1;
+        zone_apply(Z_SUB);
+        uint16_t c = zone_color(Z_SUB);
+        int total = 0;
+        for (int i = 0; i < sub_n; i++)
+            total += sub_flow(40, 216, UI_W - 80, 440, lh, c, px, s_ascii, sub_lines[i], 0, 1 << 30);
+        int top_row = total > max_lines ? total - max_lines : 0;
+        int base = 0;
+        for (int i = 0; i < sub_n; i++)
+            base += sub_flow(40, 216, UI_W - 80, 440, lh, c, px, s_ascii, sub_lines[i], base, top_row);
+    } else {
+        const char *hint = "点按顶部触摸或智伴智伴语音唤醒";
+        zone_apply(Z_WAIT);
+        fb_text_center(216, 440, zone_color(Z_WAIT), zone_scale(Z_WAIT), hint);
+    }
+
+    const char *foot = "ZHIBAN 1X";
+    int fs = zone_scale(Z_FOOT);
+    int fw = (int)strlen(foot) * 6 * fs - fs;
+    zone_apply(Z_FOOT);
+    fb_ascii((UI_W - fw) / 2, 446, fs, zone_color(Z_FOOT), foot);
+
+    /* 音量 OSD（物理音量键/面板/语音调音量后显示约 2 秒） */
+    if (g_osd_active && g_osd_vol >= 0) {
+        int bx = 300, by = 152, bw = 200, bh = 132;
+        fb_rect(bx, by, bw, bh, 0x10A2);
+        fb_rect(bx, by, bw, 2, 0x5AEB);
+        fb_rect(bx, by + bh - 2, bw, 2, 0x5AEB);
+        fb_rect(bx, by, 2, bh, 0x5AEB);
+        fb_rect(bx + bw - 2, by, 2, bh, 0x5AEB);
+
+        int os = zone_scale(Z_OSD);
+        uint16_t oc = zone_color(Z_OSD);
+        int ls = os / 3;
+        if (ls < 1) ls = 1;
+        if (ls > 2) ls = 2;
+        zone_apply(Z_OSD);
+        const char *vl = "VOLUME";
+        int vlw = (int)strlen(vl) * 6 * ls - ls;
+        fb_ascii(bx + (bw - vlw) / 2, by + 8, ls, oc, vl);
+
+        snprintf(line, sizeof(line), "%d", g_osd_vol);
+        int vw = (int)strlen(line) * 6 * os - os;
+        int ny = by + 28 + (56 - 7 * os) / 2;
+        fb_ascii(bx + (bw - vw) / 2, ny, os, oc, line);
+
+        int bar_x = bx + 24, bar_w = bw - 48, bar_y = by + 102, bar_h = 8;
+        fb_rect(bar_x, bar_y, bar_w, bar_h, 0x2945);
+        int fill_w = g_osd_vol * bar_w / 40;
+        if (fill_w > 0) fb_rect(bar_x, bar_y, fill_w, bar_h, 0x07FF);
+    }
+
+present:
+    munmap(m, FB_BYTES * 2);
+    g_fb = NULL;
+    ioctl(fd, FB_GET_VSCREENINFO_IOCTL, vi);
+    vi[4] = 0; /* xoffset */
+    vi[5] = next_page * FB_PHYS_H; /* 切到刚画好的页 */
+    int pr = ioctl(fd, FB_PAN_DISPLAY_IOCTL, vi);
+    if (pr < 0 && !g_pan_warned) {
+        g_pan_warned = 1;
+        logmsg("FBIOPAN_DISPLAY failed errno=%d", errno);
+    }
+    ioctl(fd, FB_REFRESH_IOCTL, 0);
+    close(fd);
+}
+
+/* sair 状态回到 IDLE 后执行挂起的清屏(回到等待提示) */
+static void sub_clear_tick(void)
+{
+    int due = 0;
+    if (!g_sair_idle) return;
+    pthread_mutex_lock(&g_sub_lock);
+    if (g_sub_clear_pending) {
+        g_sub_clear_pending = 0;
+        g_sub_n = 0;
+        g_sub_lines[0][0] = 0;
+        g_sub[0] = 0;
+        g_sub_dirty = 1;
+        due = 1;
+    }
+    pthread_mutex_unlock(&g_sub_lock);
+    if (due) logmsg("subtitle cleared (state idle)");
+}
+
+static void *ui_thread(void *arg)
+{
+    (void)arg;
+    time_t last_sec = 0;
+    int ticks = 0;
+    time_t last_act = 0;
+    char prev_state[36] = "";
+    char prev_sub[SUBTITLE_MAX + 1] = "";
+    while (g_run) {
+        if ((ticks++ % 25) == 0) { bg_mkdir_if_card(); saver_rescan(); }
+        standby_reload_if_changed();
+        if ((ticks % 5) == 0) owner_poll();   /* ~1s 轮询 sair 背光归属 */
+        health_tick();
+        sub_clear_tick();
+        int vchg = vol_osd_poll();
+        int vol_evt = g_vol_evt; /* 仅新音量事件算操作，OSD 到期不算 */
+        g_vol_evt = 0;
+        time_t now = time(NULL);
+        if (!last_act) last_act = now;
+        int active = vol_evt;
+        int need = vchg;   /* 音量 OSD 变化需重绘 */
+        if ((ticks % 5) == 0) {
+            char curst[36];
+            status_sair(curst, sizeof(curst));
+            g_sair_idle = (strcmp(curst, "STATE:IDLE") == 0 || strcmp(curst, "STATE:-") == 0);
+            if (strcmp(curst, prev_state) != 0) {
+                snprintf(prev_state, sizeof(prev_state), "%s", curst);
+                active = 1;
+            }
+            /* 非空闲状态视为正在交互，不进入待机 */
+            if (!g_sair_idle) active = 1;
+            char cs[SUBTITLE_MAX + 1];
+            int sub_pending;
+            pthread_mutex_lock(&g_sub_lock);
+            memcpy(cs, g_sub, sizeof(cs));
+            pthread_mutex_unlock(&g_sub_lock);
+            sub_pending = (g_sub_clear_pending != 0);
+            if (strcmp(cs, prev_sub) != 0) {
+                memcpy(prev_sub, cs, sizeof(cs));
+                active = 1;
+            }
+            if (cs[0] || sub_pending) active = 1; /* 有字幕显示中不进入待机 */
+        }
+        /* sair 占用屏幕时（会话中 / 已 bl_power 断电 / MCP 主动息屏）：
+         *  1) 视为活动，重置待机计时，不进入待机；
+         *  2) 若 stub 已在待机态，退出到亮屏态（但 bl_off=1 时 draw_ui 不得写 brightness）；
+         *  3) 绝不在这段时间用 stub 的 brightness 覆盖 sair 的背光管理。 */
+        int owner = owner_is_active();
+        if (owner) active = 1;
+        if (active) {
+            last_act = now;
+            if (g_stby_state != 0) {
+                g_stby_state = 0;
+                need = 1;
+                logmsg("standby wake (activity%s)", owner ? "/owner" : "");
+            }
+        }
+        /* owner 占用期间强制不进入待机（即使 idle 超时） */
+        if (g_stby_mode == 0 || owner) {
+            if (g_stby_state != 0 && owner) { g_stby_state = 0; need = 1; }
+        } else {
+            int idle = (int)(now - last_act);
+            if (g_stby_state == 0) {
+                if (idle >= g_stby_min * 60) {
+                    g_stby_state = (g_stby_mode == 3) ? 2 : 1;
+                    if (g_stby_state == 1) { saver_rescan(); g_saver_idx = saver_start_idx(); g_saver_last = now; }
+                    logmsg("standby enter state=%d idle=%d", g_stby_state, idle);
+                    need = 1;
+                }
+            } else if (g_stby_state == 1) {
+                if (g_stby_mode == 3) { g_stby_state = 2; need = 1; }
+                else if (g_stby_mode == 2 && idle >= (g_stby_min + g_soff_min) * 60) {
+                    g_stby_state = 2;
+                    logmsg("standby screen off idle=%d", idle);
+                    need = 1;
+                }
+            } else if (g_stby_state == 2 && g_stby_mode == 1) {
+                g_stby_state = 1; /* 模式改回仅屏保时从熄屏恢复屏保 */
+                saver_rescan();
+                g_saver_idx = saver_start_idx();
+                g_saver_last = now;
+                need = 1;
+            }
+        }
+        /* 屏保照片轮播：每 saver_sec 秒切下一张 */
+        if (g_stby_state == 1 && g_saver_count > 0 && now - g_saver_last >= g_saver_sec) {
+            g_saver_last = now;
+            g_saver_idx = saver_next_idx(g_saver_idx);
+            logmsg("saver next idx=%d/%d order=%s", g_saver_idx, g_saver_count, g_saver_rand ? "rand" : "seq");
+            need = 1;
+        }
+        if (now != last_sec || g_sub_dirty || need) {
+            last_sec = now;
+            draw_ui();
+        }
+        usleep(200000);
+    }
+    return NULL;
+}
+
+int main(int argc, char **argv)
+{
+    const char *name = getenv("STUB_NAME");
+    if (!name || !name[0]) name = "launcher";
+
+    /* 固定版本标记：供面板展示与部署后校验（老版本无此文件，回滚后显示未知） */
+    {
+        int vfd = open("/var/upgrade/.launcher_version", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (vfd >= 0) {
+            write(vfd, STUB_VERSION "\n", (size_t)strlen(STUB_VERSION) + 1);
+            close(vfd);
+        }
+    }
+    srand((unsigned)time(NULL) ^ ((unsigned)getpid() << 8));
+    logmsg("boot pid=%d ver=%s argc=%d name=%s argv0=%s", (int)getpid(), STUB_VERSION, argc, name, argc > 0 ? argv[0] : "(null)");
+    mkdir("/dev/mqueue", 0755);
+    mount("none", "/dev/mqueue", "mqueue", 0, NULL);
+
+    signal(SIGTERM, on_term);
+    signal(SIGINT, on_term);
+    signal(SIGHUP, SIG_IGN);
+    signal(SIGPIPE, SIG_IGN);
+
+    bg_mkdir_if_card();
+    if (bl_get() == 0) bl_set(200); /* 上次熄屏未恢复时兜底点亮 */
+    gb_ensure(zone_scale(Z_WAIT));
+    g_sub[0] = 0;
+    vol_osd_poll();
+    draw_ui();
+    logmsg("ui drawn");
+
+    pthread_t th;
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, 64 * 1024);
+    int tr = pthread_create(&th, &attr, ui_thread, NULL);
+    pthread_attr_destroy(&attr);
+    logmsg("ui thread create=%d", tr);
+
+    int ur = applib_unregister_app(name);
+    logmsg("pre applib_unregister_app(%s)=%d errno=%d", name, ur, errno);
+    int reg = applib_register_app(name);
+    logmsg("pre applib_register_app(%s)=%d errno=%d", name, reg, errno);
+
+    int ret = applib_init(argc, argv);
+    logmsg("applib_init(argc=%d argv0=%s)=%d errno=%d", argc, argc > 0 ? argv[0] : "(null)", ret, errno);
+    if (!ret) {
+        logmsg("applib_init failed, stay alive without applib");
+        while (g_run) sleep(1);
+        return 0;
+    }
+
+    unsigned char buf[2048];
+    while (g_run) {
+        int n = get_msg(buf);
+        if (n > 0) {
+            /* get_msg 返回 1=收到消息（非长度），buf 有效载荷 1032 字节 */
+            handle_msg(buf, MSG_SIZE - 0x48);
+            dispatch_msg(buf);
+        } else {
+            usleep(100000);
+        }
+    }
+
+    if (g_bl_off) { /* 异常退出兜底：恢复背光 */
+        bl_set(g_bl_saved > 0 ? g_bl_saved : 200);
+        g_bl_off = 0;
+    }
+    applib_unregister_app(name);
+    applib_quit();
+    logmsg("exit clean");
+    return 0;
+}

@@ -20,6 +20,12 @@
 #define BL_POWER      BL_BASE "bl_power"
 #define BL_BRIGHTNESS BL_BASE "brightness"
 
+/* 与 launcher stub 的背光职责互斥（方案 §12.2 决策）：
+ *  sair 独占 bl_power（会话域息屏），stub 独占 brightness（系统待机）。
+ *  本文件把会话/手动息屏状态写到状态文件，stub 轮询它避免两套背光打架。
+ *  vfat 上状态文件用"每次全量重写 + O_TRUNC"，避免半行读到。 */
+#define DISPLAY_OWNER_PATH "/var/upgrade/.display_owner"
+
 #define POLL_INTERVAL_MS 500
 
 typedef struct {
@@ -89,6 +95,27 @@ static int read_bl_power(void)
     return (c == '0') ? 0 : 1;
 }
 
+/* 写入背光归属状态供 launcher stub 轮询（§12.2 互斥）。
+ * 格式: "session=<0|1> bl_off=<0|1> manual=<0|1>\n"
+ *   session=1 会话中        → stub 暂停待机计时
+ *   bl_off=1  sair 已断电   → stub 不写 brightness（避免与 bl_power 打架）
+ *   manual=1  MCP 主动息屏  → stub 待机唤醒时不要覆盖亮度
+ * 非致命：写失败仅告警，不影响 sair 自身背光控制。 */
+static void write_display_owner(void)
+{
+    int fd = open(DISPLAY_OWNER_PATH, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0)
+        return;
+    char buf[80];
+    int n = snprintf(buf, sizeof(buf), "session=%d bl_off=%d manual=%d\n",
+                     g_dc.session_active ? 1 : 0,
+                     g_dc.screen_off ? 1 : 0,
+                     g_dc.manual_off ? 1 : 0);
+    if (n > 0)
+        (void)write(fd, buf, (size_t)n);
+    close(fd);
+}
+
 static void screen_off_apply(void)
 {
     if (g_dc.screen_off)
@@ -97,6 +124,7 @@ static void screen_off_apply(void)
     if (write_sysfs(BL_POWER, "1") == 0)
     {
         g_dc.screen_off = 1;
+        write_display_owner();
         PLOG_I("DISP", "息屏 (saved brightness=%d)", g_dc.saved_brightness);
     }
 }
@@ -110,6 +138,7 @@ static void screen_on_restore(const char *reason)
     write_sysfs(BL_POWER, "0");
     write_sysfs(BL_BRIGHTNESS, buf);
     g_dc.screen_off = 0;
+    write_display_owner();
     PLOG_I("DISP", "亮屏 (%s, brightness=%s)", reason, buf);
 }
 
@@ -150,6 +179,8 @@ void display_ctrl_start(void)
         g_dc.saved_brightness = read_brightness(200);
         PLOG_I("DISP", "启动同步: 硬件为息屏态(热更新残留), screen_off=1");
     }
+    /* 启动即发布初始归属状态，stub 可据此决定待机策略 */
+    write_display_owner();
 
     g_dc.running = 1;
     pthread_attr_t attr;
@@ -181,7 +212,8 @@ void display_ctrl_set_session(int active)
     if (active)
         g_dc.last_activity_ms = now_ms();
     else if (g_dc.screen_off && !g_dc.manual_off)
-        screen_on_restore("session-end");
+        screen_on_restore("session-end");  /* 内部写 owner（含 session=0） */
+    write_display_owner();  /* 覆盖所有分支，确保 stub 看到最新 session/bl_off/manual */
 }
 
 int display_ctrl_manual_off(void)
@@ -194,6 +226,7 @@ int display_ctrl_manual_off(void)
         if (g_dc.screen_off)
         {
             g_dc.manual_off = 1;
+            write_display_owner();
             PLOG_I("DISP", "手动息屏(MCP), 触摸可唤醒");
             return 0;
         }
@@ -201,6 +234,7 @@ int display_ctrl_manual_off(void)
     }
     /* 已是息屏(自动/手动)态: 升级为手动标志(会话结束不亮) */
     g_dc.manual_off = 1;
+    write_display_owner();
     return 0;
 }
 
@@ -215,7 +249,8 @@ int display_ctrl_manual_on(void)
     if (g_dc.screen_off)
     {
         g_dc.manual_off = 0;
-        screen_on_restore("mcp-screen-on");
+        screen_on_restore("mcp-screen-on");  /* 内部写 owner */
+        write_display_owner();
         return 0;
     }
     return 1; /* 本来就亮着 */
@@ -226,7 +261,8 @@ int display_ctrl_notify_input(void)
     if (g_dc.screen_off)
     {
         g_dc.manual_off = 0;
-        screen_on_restore("input");
+        screen_on_restore("input");  /* 内部写 owner */
+        write_display_owner();
         g_dc.last_activity_ms = now_ms();  /* 只点亮，计数重置，吞掉该次输入 */
         return 1;
     }

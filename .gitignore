@@ -6,6 +6,8 @@ __pycache__/
 *.tar.bz2
 *.tar.xz
 toolchain/
+.workbuddy/
+.venv/
 .DS_Store
 Thumbs.db
 .env

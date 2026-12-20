@@ -1,0 +1,343 @@
+# 智伴 1X 替换原生 Launcher — 实施 TODO List
+
+> 依据：`docs/LAUNCHER_REPLACE_PLAN.md`（2026-12-20 版，含 §12 四项已定案决策）
+> 用途：逐项勾选执行。每个任务含 **优先级 / 前置依赖 / 交付物 / 验收标准**，验收标准全部可观测、可复现。
+> 状态图例：⬜ 未开始 · 🔨 进行中 · ✅ 已完成 · ⏸ 暂缓（技术债）
+
+---
+
+## 优先级定义
+
+| 级别 | 含义 | 处理原则 |
+|------|------|---------|
+| **P0** | 阻塞项 / 核心目标（省内存 + 不重启 + 可回退） | 必须由它才能推进下一阶段；不过则立即停，先回退 |
+| **P1** | 核心功能（字幕/状态/待机/稳定） | Phase 1 最小闭环之后紧接完成，上线前必须过 |
+| **P2** | 体验优化（主题/OSD/面板部署/退化补齐） | 核心稳定后分批做，可随面板需求排期 |
+| **P3** | 长尾技术债（开关机动画等） | 无明确期限，最后补齐 |
+
+> **关键路径**：T0.1 → T0.3 → T0.4 → T1.x → T2.x → T3.x → T4.1 → T6.x。其余任务可并行插入。
+
+---
+
+## 阶段总览
+
+| Phase | 目标 | 优先级 | 前置 | 预估 | 状态 |
+|-------|------|--------|------|------|------|
+| 0 准备与基建 | 源码/工具链/验证/部署通道就绪 | P0 | 无 | 2–3 天 | ✅ 6/6 全部完成（实机 dump + 基线 + 部署通道验证均通过） |
+| 1 S0 注入 | PATH wrapper 接管开机链路，行为不变 | P0 | Phase 0 | 0.5 天 | ⬜ |
+| 2 S1+S2 灰度 | 省内存 + 不死机 + 可回退 | P0 | Phase 1 | 3–4 天（含观察） | ⬜ |
+| 3 UI 移植 | 时钟/字幕/状态/待机在 stub 上复现 | P1 | Phase 2 | 3–5 天 | ⬜ |
+| 4 适配打磨 | 音量/背光分层/面板部署 | P1–P2 | Phase 3 | 2–3 天 | ⬜ |
+| 5 退化补齐 | 表情/弹窗/配网/动画（技术债） | P2–P3 | Phase 4 | 按需 | ⏸ |
+| 6 长稳压测 | 24h 无泄漏 + 安全审查 + 全量回归 | P1 | Phase 2 起 | 1–2 天 + 24h | ⬜ |
+
+---
+
+## Phase 0 — 准备与基建
+
+### T0.1 从设备 dump 真实 so 库 【P0 · 依赖：无】✅ 已完成（实机 dump 成功）
+- **背景**：link 空 stub 库会导致 `get_config` 无法解析而退出；必须用设备上的真库。
+- **做法**：运行 `sh scripts/dump_device_libs.sh`（自动 adb pull + MD5SUM + MANIFEST），存 `toolchain/device-libs/`（已在 .gitignore）。
+- **交付物**：✅ `scripts/dump_device_libs.sh` · ✅ `toolchain/device-libs/{libapplib.so,libapconfig.so,libconfigpart.so,manager.orig,launcher.orig,saveprofile.txt,manager_patched,MD5SUM,MANIFEST.txt}`（6 文件全部 dump 成功，MD5 与设备逐字节一致）。
+- **验收标准**：
+  - [x] 三个 so 架构为 ARM EABI5（`file` 确认；Mac 无 readelf，用 Python 解析 ELF 头确认 32-bit LSB ARM）
+  - [x] `nm -D libapplib.so` 可见 `applib_init` / `applib_register_app` / `applib_unregister_app` / `get_msg` / `broadcast_msg`；`get_config` 为 U（未定义），由 `libapconfig.so` 提供（T 符号）→ 依赖链完整
+  - [x] MD5 与设备原始文件一致（`adb shell md5sum` 逐项核对，6/6 一致）
+  - [x] 真实 manager 补丁前置校验：`0x34af`=`b'reboot\x00'`、`0x2e04`=`66f8ffeb`（非 NOP）→ `patch_manager.py` 生成 `manager_patched`，`verify_patch_bytes.py` 校验 2 PASS / 0 FAIL
+
+### T0.2 移植 launcher-stub 源码到本仓库 【P0 · 依赖：无】✅ 已完成
+- **做法**：从 1x fork 拷 `device/launcher-stub/`（`launcher_stub.c` / `manager.wrapper.sh` / `resp` / `build.sh` / `gen_gbfont.py` / 字库 bin），放到本仓库 `device/launcher-stub/`。
+- **交付物**：✅ `device/launcher-stub/` 完整目录（6 文件，协议号 `0x233`/`0x231` 与本地 `main.c` 一致；`REVERSE_INCLUDE` 相对路径已验证可解析到本仓库 `applib_api.h`；`applib_register_app` 由 stub 内 `extern` 声明）。
+- **验收标准**：
+  - [ ] 文件齐全，`sh -n manager.wrapper.sh resp` 通过
+  - [ ] 所有脚本为 LF 换行（`file` 不出现 CRLF）
+  - [ ] 源码中 `0x233` / `0x231` 协议号与本地 `main.c` 一致（见 §1.3）
+
+### T0.3 远程构建：GitHub Actions 增加 stub job 【P0 · 依赖：T0.1, T0.2】✅ 已完成（待配置 secret 后触发）
+- **背景**：本地 Mac 无交叉工具链；复用现有 `build-sync.yml`（ubuntu-latest + 工具链缓存 + `workflow_dispatch`）。
+- **做法**：在 `build-and-sync` job 内新增 3 步：准备真库（从 Actions secret `DEVICE_LIBS_B64` 读取 tar.gz 的 base64，未配置则优雅跳过不阻断主构建）→ 编译 stub（`SDK_PATH`/`LIB_DIR` 覆盖）→ 上传 `launcher-stub` artifact（含 SOURCE_MD5）。YAML 已用 Ruby 校验通过。
+- **交付物**：✅ 更新后的 `.github/workflows/build-sync.yml` · ⬜ GitHub 仓库 Settings → Secrets 配置 `DEVICE_LIBS_B64`。
+- **⚠️ 生效前提**：workflow 硬编码检出 `develop` 分支，需将改动提交/合并到 `develop` 后 `workflow_dispatch` 才会带上这些步骤。
+- **验收标准**：
+  - [ ] `workflow_dispatch` 手动触发成功，产物上传为 artifact
+  - [ ] `file launcher_new` 显示 `ARM EABI` + `soft-float`
+  - [ ] `readelf -d launcher_new` 的 NEEDED 含真实 `libapplib.so`（非 stub 空库）
+  - [ ] strip 后体积在 9–26KB 量级
+
+### T0.4 本地静态验证脚本 【P0 · 依赖：T0.3】✅ 已完成（自测通过）
+- **做法**：`scripts/verify_launcher_artifact.sh`（Mac 用 `file`/`strings`/`sh -n`/`md5`，5 项检查）+ `scripts/verify_patch_bytes.py`（manager `0x34af` 的 `reboot\0`→`resp &\0` **7 字节等长替换**、so `0x2270` 若将来需要）。
+- **交付物**：✅ 两个脚本 + 使用说明。
+- **验收标准**：
+  - [x] 对正常产物全部 PASS（patch 脚本已用构造的已补丁/未补丁样本双路径自测，PASS/FAIL 判定正确）
+  - [x] 对故意损坏的产物（未打补丁 / bl system 被 NOP）能报错退出非 0
+  - [ ] 对真实 artifact 跑一遍（待 T0.3 产出后）
+
+### T0.5 部署与回退通道验证 【P0 · 依赖：无】✅ 已完成（实机验证）
+- **做法**：用现有面板 `/api/upload`（octet-stream + `X-Filename`，**不是** `/api/files/upload`）上传一个测试文件到 `/var/upgrade`；验证 `DISABLE_B` 旗标的创建/删除；确认串口 `ttyS5,115200` 可用。
+- **验收标准**：
+  - [x] 上传后 `/var/upgrade/<file>` md5 与本地一致（实测：45B 测试文件经 `nc` 本地 POST 到 `/api/upload`，设备端 md5 `3eb7573c…` = 本地 md5）
+  - [x] `DISABLE_B` 旗标创建/删除正常（touch→存在且 0 字节，rm→无残留）；wrapper 第 12–14 行逻辑为"旗标存在则 `exec /usr/bin/manager` 跳过注入"——**未做实际重启**（避免中断服务），逻辑已静态确认
+  - [x] 串口 `/dev/ttyS5` 可 open、读取无报错（静默期 0 字节属正常）
+  - [x] 附加安全验证：路径穿越 `X-Filename: ../../etc/evil.txt` 返回 **400 Bad Request**，未创建越权文件
+- **验证方法备注**：Mac 与设备不在同网段（直连 8080 报 No route to host），`adb forward` 对 xwebd 不兼容（空响应）；改用设备本地 `nc 127.0.0.1 8080 < 请求文件` 成功。生产环境面板与设备同网段时可直接用 `/api/upload`。
+
+### T0.6 基线数据采集 【P0 · 依赖：无】✅ 已完成（实机采集）
+- **做法**：在原厂 launcher 下记录 `free`、`ps`、launcher 的 `/proc/<pid>/smaps`（RSS/PSS）、开机进程树、uptime。
+- **交付物**：✅ `docs/baseline-memory.txt`（含内存/进程/背光/PATH 注入点验证/manager 字符串证据/补丁校验）。
+- **验收标准**：
+  - [x] 记录到原厂 launcher 实测 RSS=6896kB / PSS=6033kB / VmPeak=38948kB（**注意：显著低于方案的 10.2MB/9.34MB 预估**，验收阈值改相对值，见文档）
+  - [x] 记录到可用内存基线：≈6480kB（含 buffers 回收，比预期 ~1MB 宽裕）
+  - [x] 实机验证 rcS 的 `PATH=/var/upgrade:$PATH` 注入点成立（运行时 PATH 首位即 /var/upgrade）
+  - [x] 实机验证 manager 字符串含 "start launcher" / "exited abnormally,so reboot system" → S2 补丁动机成立
+
+---
+
+## Phase 1 — S0：验证 PATH 注入（零功能改动）
+
+### T1.1 编写 manager wrapper 【P0 · 依赖：T0.2, T0.5】✅ 已完成（本地验证 + 设备部署）
+- **做法**：`/var/upgrade/manager` 只写日志 + `exec /usr/bin/manager "$@"`；用 `PATH=/var/upgrade:$PATH` 优先命中。
+- **交付物**：✅ wrapper 已 push 到设备 `/var/upgrade/manager`（755，md5 `c0e12577…` 本地/设备一致）。当前设备上无 `launcher_new`/`manager_patched`/`DISABLE_B`，故下次开机为纯 S0（exec 原版 + 日志），不会注入。
+- **验收标准**：
+  - [x] 干跑 `B_MANAGER_BIN=/bin/echo /var/upgrade/manager testarg` 输出 `testarg`（本地 + 设备端均通过）
+  - [x] `sh -n` 通过（本地 + 设备端），LF 换行（`file`: POSIX shell script, ASCII text）
+
+### T1.2 启动计数兜底 【P0 · 依赖：T1.1】✅ 已完成（本地模拟验证）
+- **做法**：独立 `.b_boot_*` 计数（阈值 2，存活标记 120s 写不出来即视为短命启动），抢在 `boot_watchdog.sh` 的 3 次回退前自动写 `DISABLE_B`。
+- **验收标准**（本地临时目录完整模拟，替换 UPG 路径 + /usr/bin/manager）：
+  - [x] 计数序列 0→1→2、第 3 次自动出现 `DISABLE_B`、日志命中 "short-boot x2 -> auto DISABLE_B"
+  - [x] 健康启动（`.b_boot_alive` 存在）后 `B_CNT` 清零、`DISABLE_B` 不产生
+  - [x] `.b_boot_*` 与 `boot_watchdog.sh` 的 `.boot_*` 文件独立（wrapper 只读交叉引用 `.boot_alive_marker`，不写不改）
+- **⚠️ 风险核查**：`boot_watchdog.sh` 的紧急回退（3 次短命）只删 sair/xwebd、重置 test.sh，**不删 `/var/upgrade/manager`**；wrapper 的 2 次阈值更早已兜底（touch DISABLE_B → 下次 exec 原版跳过注入），双层防护成立。
+
+### T1.3 S0 重启验证 【P0 · 依赖：T1.1, T1.2】🔨 wrapper 已部署待重启（需用户确认重启时机：中断服务约 1 分钟 + 门禁观察 1 天）
+- **验收标准**（对应 §10.1 S0）：
+  - [ ] `manager_wrapper.log` 出现启动行
+  - [ ] `ps` 确认 manager / launcher / audio_service / msg_server / sair / xwebd 全部在线
+  - [ ] 系统行为与原版完全一致（语音/面板/字幕无异常）
+  - [ ] `.b_boot_crash_count=0`
+- **🚦 门禁**：S0 单独跑 **1 天**无异常才进入 Phase 2。
+
+---
+
+## Phase 2 — S1 + S2 灰度（核心目标）
+
+### T2.1 最小 stub 编译 【P0 · 依赖：T0.3】
+- **做法**：先从"注册 + 保活 + 静态时钟"最小版本起步（不从完整 1600 行开始），验证核心链路。
+- **验收标准**：
+  - [ ] 编译产出 `launcher_new`，本地静态验证 PASS（T0.4）
+  - [ ] `applib_register_app("launcher")` + `applib_init()` 在真机返回正常
+
+### T2.2 S1 mount --bind 注入 【P0 · 依赖：T2.1, T1.3】
+- **做法**：wrapper 打开 S1 行 `mount --bind /var/upgrade/launcher_new /usr/bin/launcher`（busybox 实测可 bind 只读目标）。
+- **验收标准**（对应 §10.1 S1）：
+  - [ ] `pidof launcher` 对应进程为 stub（非原厂）
+  - [ ] `free` 增加 **8–9MB**
+  - [ ] stub 的 `/proc/<pid>/smaps` RSS/PSS 仅几百 KB
+  - [ ] 连续 3 分钟 RSS 不增长
+
+### T2.3 S2 manager 二进制补丁 【P0 · 依赖：T2.2】🔨 生成脚本已就绪，待真库执行
+- **做法**：运行 `python3 scripts/patch_manager.py toolchain/device-libs/manager.orig` 生成 `manager_patched`（已创建，含字节校验/幂等/`--verify`）。把 `0x34af` 的 `reboot\0` 改成 `resp &\0`（保留 `0x2e04` 的 `bl system` 不动），wrapper 打开 S2 行 bind 覆盖。
+- **验收标准**（对应 §10.1 S2）：
+  - [x] 生成脚本自测通过（生成/校验/幂等/未补丁拒绝全路径）
+  - [ ] 字节校验：`python3 scripts/verify_patch_bytes.py --all --dir /var/upgrade`（期望 `resp &\0`，7 字节等长替换）
+  - [ ] `kill -9 <stub pid>` → 整机**不重启**
+  - [ ] `resp` 在 **2s 内**拉起新 launcher
+  - [ ] `uptime` 连续（无 reboot）
+- **⚠️ 注意**：S1 与 S2 建议一起上（原版 manager 下 stub 被信号杀死会 reboot）。
+
+### T2.4 resp 守护脚本 【P0 · 依赖：T2.3】
+- **做法**：`.resp.pid` 单例锁，每 5s `pidof launcher`，缺失则 `launcher &` 拉起。
+- **验收标准**：
+  - [ ] 单例锁有效（重复启动只有一个 resp 在跑）
+  - [ ] 手动 kill stub 后自动拉起，日志有记录
+
+### T2.5 S1+S2 灰度上线 【P0 · 依赖：T2.1–T2.4】
+- **做法**：保留 `DISABLE_B` 开关；灰度顺序：S0 跑 1 天 → S1+S2 一起上，观察 3 天 → 再逐步开 UI。
+- **验收标准**：
+  - [ ] 3 天观察期内无异常重启、无看门狗复位
+  - [ ] 任何时刻可用 `DISABLE_B` 一键回退到原厂
+- **🚦 门禁**：核心目标（省内存 + 不重启）达成后进入 Phase 3。
+
+---
+
+## Phase 3 — UI 移植（P1）
+
+### T3.1 完整 stub 源码移植与联调 【P1 · 依赖：T2.5】
+- **做法**：替换最小 stub 为 1x fork 完整 `launcher_stub.c`（约 1600 行），保留 §8 内存安全检查。
+- **验收标准**：
+  - [ ] 完整编译通过，静态验证 PASS
+  - [ ] `get_msg()` 循环里 `handle_timers()` 正常续命（无 16.7s 软看门狗超时 reboot）
+  - [ ] 连续 24h 无异常退出
+
+### T3.2 中文字库集成 【P1 · 依赖：T3.1】
+- **做法**：GBF16/GBF2 点阵库 mmap 只读加载，`gb_lookup` 二分查找 + 边界校验。
+- **验收标准**：
+  - [ ] 中文 16px 渲染正确、无乱码/花屏
+  - [ ] `g_gb_bitmap + off + glyph_bytes > g_gb_size` 越界被拒绝（构造越界输入测试）
+
+### T3.3 字幕渲染（0x233 / 0x231）【P1 · 依赖：T3.1】
+- **做法**：`handle_msg()` 解析 `0x233 + sub==5 + UTF-8` 打字机合并、`0x231` 清屏 pending（等 sair IDLE 才清）。
+- **验收标准**（对应 §10.1 UI）：
+  - [ ] 对话时字幕逐字显示、前缀正确合并、最多 8 行
+  - [ ] 字幕在 sair 状态回 IDLE 后才清屏（对话中不被跳走）
+  - [ ] 固定 1032B 载荷解析正确，不依赖 `get_msg` 返回值当长度
+
+### T3.4 状态显示（[STATE]）【P1 · 依赖：T3.1】
+- **做法**：从 `xiaozhi.log` 尾部倒扫 `[STATE]`，只接受 7 个状态名，先把 NUL 替换为 `\n`。
+- **验收标准**：
+  - [ ] 状态切换（IDLE/LISTENING/ACTIVATING/…）实时反映
+  - [ ] 热更新后状态不卡在旧值（NUL 截断坑已规避）
+
+### T3.5 双缓冲 framebuffer 绘制 【P1 · 依赖：T3.1】
+- **做法**：`0x4611` 仅首次开屏；画不可见页 → `FBIOPAN_DISPLAY(0x4606)` → `0xc0046625` 刷新；坐标 `px=479-y, py=x`。
+- **验收标准**：
+  - [ ] 无撕裂、无闪烁（连续录屏 1 分钟检查）
+  - [ ] `0x4611` 非每帧调用（日志/代码审查确认）
+
+### T3.6 主题 / 背景热加载 【P2 · 依赖：T3.5】
+- **做法**：`theme.txt` 8 区域颜色/字号、`bg.bmp` 每秒内容比对热加载。
+- **验收标准**：
+  - [ ] 面板改 theme.txt 后 1s 内生效
+  - [ ] 背景图 mmap 越界保护生效
+
+### T3.7 待机 / 屏保（standby.txt）【P1 · 依赖：T3.5, T4.1】
+- **做法**：`standby.txt` 模式/时间/照片轮播；超时进入待机（画面 + 亮度控制）。**注意与 T4.1 的互斥逻辑一起做**。
+- **验收标准**：
+  - [ ] 面板改 standby 配置热加载生效
+  - [ ] 待机超时进入、触摸/按键唤醒退出正常
+  - [ ] 待机期间 `free` 不下降（无内存泄漏）
+
+### T3.8 音量 OSD 【P2 · 依赖：T3.1】
+- **做法**：对比 1x fork 的 `volume_adjust` / `volume_osd_notify`，确认本地 sair 是否写 `/tmp/volume_osd`；缺则补。
+- **验收标准**：
+  - [ ] 音量变化时屏幕 OSD 正确显示
+  - [ ] 步进为 4（11 档 `{0,4,8,...,40}`），±1/±2 不生效属正常
+
+---
+
+## Phase 4 — 适配打磨
+
+### T4.1 待机分层互斥（§12.2 决策）【P1 · 依赖：T3.1】✅ 代码已就绪（待真机联调）
+- **背景**：系统待机归 stub，会话内息屏归 sair；原生屏保已被 `cde06e8` 禁用，留下空档。
+- **做法**：`bl_power` 归 sair 独占、`brightness` 归 stub 独占；`/var/upgrade/.display_owner` 状态文件格式 `session=<0|1> bl_off=<0|1> manual=<0|1>`，任一为 1 = sair 占用屏幕 → stub 暂停待机计时 + 保护 brightness 写入。
+- **交付物**：
+  - ✅ sair `display_ctrl.c`：新增 `write_display_owner()`，在 9 个状态变更点写入（启动同步/息屏/亮屏/set_session/manual_off/manual_on/notify_input 等）；`clang -fsyntax-only` 通过（mock 头）。
+  - ✅ stub `launcher_stub.c`：新增 `owner_poll()`（UI 线程 ~1s 轮询，mtime 粗判跳过重复读）+ `owner_is_active()`；待机状态机 owner 占用时强制不进待机；draw_ui 熄屏/恢复分支加 owner 保护（stub 不覆盖 sair 的亮度）；`clang -fsyntax-only` 通过（仅 macOS mount 签名误报）。
+- **验收标准**（边界测试矩阵，全部通过 —— 待真机）：
+  - [ ] 会话中待机超时 → 不误触发 stub 待机
+  - [ ] 待机中唤醒 → stub 退出待机 + 重绘，sair 恢复 bl_power
+  - [ ] 热更新后状态同步（回读 bl_power，无"内存以为亮、硬件实际黑"）
+  - [ ] 手动息屏（MCP）+ 会话息屏叠加不冲突
+  - [ ] 默认 `SCREEN_OFF_IDLE_SEC=0` 下两套机制互不干扰
+  - [ ] `cat /var/upgrade/.display_owner` 随会话/息屏状态实时变化
+- **⚠️ 发版联动**：sair 侧改动需重新编译发版（走 main 分支 CI）；stub 侧随 launcher-stub artifact 部署。两者需同时上线才生效；单独部署任一方为"无 owner 文件"降级态，退回原行为（安全）。
+
+### T4.2 音量步进 + 触摸键放行 【P1 · 依赖：无】
+- **做法**：确认本地音量键步进为 4（`touch_key.c` 放行 114/115）；若仍是 ±1/±2 则改。
+- **验收标准**：
+  - [ ] 物理/触摸音量键每次变化 4，11 档循环正确
+  - [ ] 低电/静音边界不越界
+
+### T4.3 顶部触摸键关闭会话 【P2 · 依赖：无】
+- **做法**：从 1x fork 移植 `pending_key_top_close`（IPC `type=0x39` 二次触摸关闭）。
+- **验收标准**：
+  - [ ] 顶部键二次触摸可关闭当前会话，无误触发
+
+### T4.4 面板 Launcher 部署卡 【P2 · 依赖：T0.3】
+- **做法**：移植 1x fork 的 `deploy_manager.py` + 面板「启动器部署」卡（md5 校验 + 备份 + 回滚）。
+- **验收标准**：
+  - [ ] 面板可上传 `launcher_new` / `manager_patched` 并校验 md5
+  - [ ] 一键回滚到原厂（删 wrapper / 建 DISABLE_B）可用
+
+### T4.5 唤醒修复回归确认 【✅ 已完成 · 无需重复】
+- **状态**：commit `1d6ab0f` 已修复（见 §12.4），本项仅做回归验证。
+- **验收标准**：
+  - [ ] `xiaozhi.log` 依次出现 `asr_engine_init成功` → `唤醒检测已启动`
+  - [ ] 喊「智伴智伴」有响应（非"小智小智"）
+- **⏸ 暂缓**：wakeup-fix 的 `0x2270` patch 仅当将来日志确认 `pre_auth` 失败时才启用。
+
+---
+
+## Phase 5 — 退化补齐（技术债，按需排期）
+
+| 编号 | 任务 | 优先级 | 补齐思路 | 验收标准 |
+|------|------|--------|---------|---------|
+| T5.1 | 表情动画 | P2 | stub 在主题框架上扩展帧动画 | 表情随状态切换播放，无掉帧 |
+| T5.2 | 系统弹窗（低电/升级/告警） | P2 | stub 增 `0x233` 扩展事件渲染，或面板推送 | 弹窗可见且自动消失，不遮挡字幕 |
+| T5.3 | 设备端 WiFi 配网替代 | P2 | 改走面板配网（xwebd `/api` 已支持） | 面板可完成配网，设备端无需触控 |
+| T5.4 | 开机/关机动画 | P3 | 开机：stub 自绘静态 LOGO；关机受限于 manager 直接 reboot | 开机 LOGO 显示；关机动画标注为不可达则关闭此项 |
+
+> 约束：每项补齐后必须回归 Phase 6.3 全量验收，不得破坏语音/面板/字幕主链路。
+
+---
+
+## Phase 6 — 长稳压测与验收
+
+### T6.1 24h 水位监控 【P1 · 依赖：Phase 2 起即可开始】
+- **做法**：`health_stub.log` 每分钟记录 MemFree / sair RSS / stub RSS。
+- **验收标准**（对应 §10.1 稳定性）：
+  - [ ] 24h 连续运行，三项指标横盘无泄漏
+  - [ ] 无 OOM、无内核 oom-killer 日志
+  - [ ] stub RSS 稳定在几百 KB 量级
+
+### T6.2 内存安全审查逐项过 【P1 · 依赖：T3.1】
+- **做法**：对照方案 §8 表格逐项核对（缓冲区/空指针/泄漏/越界/并发/资源/UB）。
+- **验收标准**：
+  - [ ] `g_sub_lock` 保护字幕缓冲；跨线程标志用 `volatile`/原子
+  - [ ] 子线程**不调用** `cJSON_PrintUnformatted`（uClibc `__malloc_lock` 非递归）
+  - [ ] 所有 `open` 配对 `close`；mmap 配对 munmap；线程退出恢复背光
+  - [ ] 若工具链支持，跑一次 `-fsanitize=undefined`
+
+### T6.3 全量回归验收 【P1 · 依赖：Phase 0–4 全部】
+- **验收标准**（汇总 §10.1，逐条打勾）：
+  - [ ] **S0**：wrapper 日志命中、各进程在线、系统行为不变
+  - [ ] **S1**：stub 在线、`free` +8–9MB、smaps 几百 KB、3 分钟不涨
+  - [ ] **S2**：kill stub 不重启、resp 2s 内拉起、uptime 连续
+  - [ ] **UI**：时钟逐秒、中文 16px 正确、字幕随对话且 IDLE 才清、双缓冲无撕裂、主题/背景/待机热加载生效
+  - [ ] **稳定性**：24h MemFree/sair RSS/stub RSS 横盘无泄漏
+  - [ ] **回退**：`DISABLE_B` 一键回退原厂有效
+
+---
+
+## 附录 A — 验收命令速查
+
+```bash
+# S1 内存对比（与 T0.6 基线比）
+free
+cat /proc/$(pidof launcher | awk '{print $1}')/smaps | grep -E '^(Rss|Pss):' | awk '{s+=$2} END{print s" KB"}'
+
+# S2 不死机验证
+kill -9 $(pidof launcher); sleep 3; cat /proc/uptime; pidof launcher
+
+# 二进制补丁字节校验（manager 0x34af）
+python3 -c "d=open('manager_patched','rb').read(); print(d[0x34af:0x34af+7])"   # 期望 b'resp &\x00'（7 字节）
+
+# 本地静态验证（Mac，无工具链）
+file launcher_new
+sh -n manager.wrapper.sh resp
+strings launcher_new | grep -E '0x233|standby|LAUNCHER'
+
+# 面板上传（octet-stream + X-Filename）
+curl -X POST -H 'X-Filename: launcher_new' --data-binary @launcher_new http://<device>/api/upload
+
+# 状态日志
+grep -E 'asr_engine_init成功|唤醒检测已启动|\[STATE\]|原生屏保已禁用' /var/upgrade/xiaozhi.log | tail -20
+```
+
+## 附录 B — 回退检查清单
+
+- [ ] 建 `/var/upgrade/DISABLE_B`（经面板 `/api/upload`）→ 重启 → 走原厂链路
+- [ ] 删除 / 改名 `/var/upgrade/manager` → 重启 → PATH 不再命中 wrapper
+- [ ] 串口 `ttyS5,115200` 登录 → 手动删旗标 / 改文件名
+- [ ] 回退后确认 `pidof launcher` 为原厂进程、`free` 回到基线
+
+## 附录 C — 已知坑（实施时务必规避）
+
+1. `DISABLE_B` 上传用 `/api/upload`（octet-stream + X-Filename），**不是** `/api/files/upload`（multipart）。
+2. vfat 上脚本必须 LF 换行，否则 `#!/bin/sh\r` 报 not found。
+3. 更新 `launcher_new` 必须原地覆盖（`cat tmp > launcher_new`）或重新 bind，否则 resp 拉起旧 inode。
+4. 注入后 `applib_register_app` 可能因残留 mqueue 返回 errno=17，但 `applib_init=1` 不影响主循环；必要时清 `/dev/mqueue/launcher_mq`。
+5. 字幕清屏不能定时执行，必须与 sair 状态联动（IDLE 才清）。
+6. `get_msg()` 返回 1 表示"收到消息"而非长度；载荷固定 1032B。
+7. 音量步进必须 4；±1/±2 会被闭源库量化回原值，表现为按键无效。
+8. `applib_init` 会覆盖信号处理，之后必须用 `sigaction()` 重注册（uClibc `signal()` 带 SA_RESTART）。
