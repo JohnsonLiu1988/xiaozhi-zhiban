@@ -94,7 +94,9 @@ elif command -v nm >/dev/null 2>&1; then
 fi
 if [ -n "$NM" ]; then
     SYMS=$($NM -D "$LAUNCHER" 2>/dev/null || $NM "$LAUNCHER" 2>/dev/null || true)
-    for s in applib_init applib_register_app get_msg broadcast_msg; do
+    # stub 是消息【接收方】：get_msg 取消息 + dispatch_msg 分发，不调用 broadcast_msg
+    # （broadcast_msg 是 sair 侧发消息用的，见 device/assistant/src/main.c，不应在此检查）
+    for s in applib_init applib_register_app get_msg dispatch_msg; do
         if echo "$SYMS" | grep -q "$s"; then ok "符号 $s 存在"; else bad "符号 $s 缺失"; fi
     done
 else

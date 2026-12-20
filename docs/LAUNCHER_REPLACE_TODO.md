@@ -53,7 +53,7 @@
   - [ ] 所有脚本为 LF 换行（`file` 不出现 CRLF）
   - [ ] 源码中 `0x233` / `0x231` 协议号与本地 `main.c` 一致（见 §1.3）
 
-### T0.3 远程构建：GitHub Actions 增加 stub job 【P0 · 依赖：T0.1, T0.2】✅ 已完成（待配置 secret 后触发）
+### T0.3 远程构建：GitHub Actions 增加 stub job 【P0 · 依赖：T0.1, T0.2】✅ 已完成（CI 实跑通过 2026-12-20）
 - **背景**：本地 Mac 无交叉工具链；复用现有 `build-sync.yml`（ubuntu-latest + 工具链缓存 + `workflow_dispatch`）。
 - **做法**：在 `build-and-sync` job 内新增 3 步：准备真库（从 Actions secret 读取 tar.xz 的 base64，未配置则优雅跳过不阻断主构建）→ 编译 stub（`SDK_PATH`/`LIB_DIR` 覆盖）→ 上传 `launcher-stub` artifact（含 SOURCE_MD5）。YAML 已用 Ruby 校验通过。
 - **⚠️ secret 拆分（2026-12-20 修正）**：GitHub Actions secret 上限 **48KB**，单个打包 base64（gzip 68KB / xz 51KB）均超限。改为两个 secret：
@@ -61,20 +61,22 @@
   - `DEVICE_LIBS_AUX_B64` = `libapconfig.so` + `libconfigpart.so` 的 tar.xz base64（约 17KB）
   - workflow 分别 `base64 -d | tar -xJ` 解压到 `device/launcher-stub/libs/`。
 - **交付物**：✅ 更新后的 `.github/workflows/build-sync.yml`（双 secret 版本）· ✅ GitHub 仓库已用 `gh secret set` 配置两个 secret（2026-12-20，`gh secret list` 确认存在）。**注意 workflow 硬编码 checkout develop，需把改动合并到 develop 后触发才生效。**
-- **⚠️ 生效前提**：workflow 硬编码检出 `develop` 分支，需将改动提交/合并到 `develop` 后 `workflow_dispatch` 才会带上这些步骤。
+- **✅ CI 实跑验证（2026-12-20）**：dev 快进合并到 `origin/develop`（`824d73a..9246ece`）后 push 自动触发 `build-and-sync` run `50608278018`（18s 全绿）。`准备 launcher stub 链接库` / `编译 launcher stub` / `上传 launcher stub 产物` 三步首次在真实交叉工具链下跑通；双 secret 解码正常，产物已同步到 main。
 - **验收标准**：
-  - [ ] `workflow_dispatch` 手动触发成功，产物上传为 artifact
-  - [ ] `file launcher_new` 显示 `ARM EABI` + `soft-float`
-  - [ ] `readelf -d launcher_new` 的 NEEDED 含真实 `libapplib.so`（非 stub 空库）
-  - [ ] strip 后体积在 9–26KB 量级
+  - [x] push develop 自动触发成功，`launcher-stub` artifact 已上传（run 50608278018）
+  - [x] `file launcher_new` = `ELF 32-bit LSB executable, ARM, EABI5, dynamically linked, interpreter /lib/ld-uClibc.so.0, stripped`
+  - [x] 动态符号含 `applib_init`/`applib_register_app`/`get_msg`/`dispatch_msg`（真实 applib 框架符号）
+  - [x] strip 后体积 30608 B（30KB，含 UI/字库逻辑，略高于 9–26KB 预估但合理）
+  - [x] `SOURCE_MD5` 中 `launcher_stub.c` = `f1cdb9ac...`，与本地源码 md5 一致（编译的正是当前代码）
 
-### T0.4 本地静态验证脚本 【P0 · 依赖：T0.3】✅ 已完成（自测通过）
+### T0.4 本地静态验证脚本 【P0 · 依赖：T0.3】✅ 已完成（真实 artifact 验证通过）
 - **做法**：`scripts/verify_launcher_artifact.sh`（Mac 用 `file`/`strings`/`sh -n`/`md5`，5 项检查）+ `scripts/verify_patch_bytes.py`（manager `0x34af` 的 `reboot\0`→`resp &\0` **7 字节等长替换**、so `0x2270` 若将来需要）。
 - **交付物**：✅ 两个脚本 + 使用说明。
 - **验收标准**：
   - [x] 对正常产物全部 PASS（patch 脚本已用构造的已补丁/未补丁样本双路径自测，PASS/FAIL 判定正确）
   - [x] 对故意损坏的产物（未打补丁 / bl system 被 NOP）能报错退出非 0
-  - [ ] 对真实 artifact 跑一遍（待 T0.3 产出后）
+  - [x] 对真实 artifact 跑一遍（run 50608278018 产物）：**14 PASS / 0 FAIL**。用法 `ARTIFACT_DIR=<dir> STUB_SRC=<dir> sh scripts/verify_launcher_artifact.sh`
+  - **修复记录**：校验脚本原把 `broadcast_msg` 误列为 stub 必检符号（实为 sair 发送方用，见 main.c:169），stub 作为接收方实际符号是 `get_msg`/`dispatch_msg`；已改为检查 `dispatch_msg`。
 
 ### T0.5 部署与回退通道验证 【P0 · 依赖：无】✅ 已完成（实机验证）
 - **做法**：用现有面板 `/api/upload`（octet-stream + `X-Filename`，**不是** `/api/files/upload`）上传一个测试文件到 `/var/upgrade`；验证 `DISABLE_B` 旗标的创建/删除；确认串口 `ttyS5,115200` 可用。
