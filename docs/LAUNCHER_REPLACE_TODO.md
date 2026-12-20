@@ -65,6 +65,10 @@
 - **验收标准**：
   - [x] push develop 自动触发成功，`launcher-stub` artifact 已上传（run 50608278018）
   - [x] `file launcher_new` = `ELF 32-bit LSB executable, ARM, EABI5, dynamically linked, interpreter /lib/ld-uClibc.so.0, stripped`
+  - [x] **soft-float 未被覆盖（2026-12-20 核验）**：Mac 无 readelf，用 Python 解析 ELF 两处权威字段——
+    - `e_flags` = `0x05000200`（EABI v5 + `EF_ARM_ABI_FLOAT_SOFT` 位置位），与 sair(CI) / sair(prebuilt) 基线**完全一致**
+    - `.ARM.attributes`（vendor=aeabi）：`Tag_ABI_VFP_args(28)` 缺省 → 按 AAPCS 默认 0 = base AAPCS(soft)；`Tag_FP_arch(10)` 缺省 → 未启用 VFP 硬件浮点；CPU=Cortex-A5 / arch=v7-A / profile=A，三文件逐项一致
+    - 编译参数链：`build.sh:16` 硬编码 `-mcpu=cortex-a5 -mfloat-abi=soft`，workflow 仅 `bash build.sh` 未传覆盖参数 → 无覆盖路径
   - [x] 动态符号含 `applib_init`/`applib_register_app`/`get_msg`/`dispatch_msg`（真实 applib 框架符号）
   - [x] strip 后体积 30608 B（30KB，含 UI/字库逻辑，略高于 9–26KB 预估但合理）
   - [x] `SOURCE_MD5` 中 `launcher_stub.c` = `f1cdb9ac...`，与本地源码 md5 一致（编译的正是当前代码）
