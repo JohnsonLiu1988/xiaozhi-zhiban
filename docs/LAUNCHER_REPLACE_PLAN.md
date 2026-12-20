@@ -164,14 +164,14 @@ send_async_msg("launcher", buf);
 ### S1：替换 launcher 为 stub（不改 manager）
 
 - 移植 1x fork 的 `launcher_stub.c`（或从最小"注册+保活"版起步），用同一 arm-uclibc-softfloat 工具链编译。
-- wrapper 打开 S1 行：`mount --bind /var/upgrade/launcher_new /usr/bin/launcher`。
+- wrapper 的 S1 段为**文件存在即自动注入**：上传 `launcher_new`（755）到 `/var/upgrade` 后，下次开机 wrapper 执行 `mount --bind /var/upgrade/launcher_new /usr/bin/launcher`；删除该文件即回退（无需改 wrapper 脚本）。
 - 验证：`pidof launcher` 是 stub，`free` 增加 ~8–9MB，`/proc/<pid>/smaps` 仅几百 KB。
 - **风险**：此阶段 manager 仍是原版，stub 被信号杀死会 reboot。建议 S1 与 S2 一起上，或先在 S2 补丁到位后长稳跑 S1。
 
 ### S2：manager 补丁（防复位 + 自动拉起）
 
 - 生成 `manager_patched`：把 `0x34af` 的 `reboot\0` 改成 `resp &\0`（保留 `bl system`），其余字节不变。
-- wrapper 打开 S2 行后 exec 真 manager。
+- 上传 `manager_patched` 到 `/var/upgrade` 后，下次开机 wrapper 的 S2 段（文件存在即自动注入）执行 `mount --bind /var/upgrade/manager_patched /usr/bin/manager`，随后 exec 真 manager；删除该文件即回退。
 - 验证：`kill -9 <stub pid>` → 整机不重启，manager 触发 `resp` 在 2s 内拉起新 launcher，uptime 连续。
 
 ### 灰度顺序建议（稳妥版）

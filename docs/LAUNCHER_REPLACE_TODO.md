@@ -363,4 +363,45 @@ grep -E 'asr_engine_init成功|唤醒检测已启动|\[STATE\]|原生屏保已�
 5. 字幕清屏不能定时执行，必须与 sair 状态联动（IDLE 才清）。
 6. `get_msg()` 返回 1 表示"收到消息"而非长度；载荷固定 1032B。
 7. 音量步进必须 4；±1/±2 会被闭源库量化回原值，表现为按键无效。
-8. `applib_init` 会覆盖信号处理，之后必须用 `sigaction()` 重注册（uClibc `signal()` 带 SA_RESTART）。
+8. `applib_init` 会覆盖信号处理并加 `SA_RESTART`（uClibc `signal()` 带 SA_RESTART）——本地 sair `main.c` 因此在 `applib_init` 后调 `re_register_signals()` 兜底。**launcher stub 例外（2026-12-20 判定不改）**：stub 忠实继承 1x fork 原版（4 个 `signal()` 全在 `applib_init` 前、无重注册），S2 核心验收用 `kill -9`（SIGKILL 不可捕获、不受 SA_RESTART 影响）、stub 无 SIGUSR1 热更新需求，`on_term` 仅置 `g_run=0`；1x fork 已 46 轮验证稳定。列为长尾观察项，真机若发现 SIGTERM 无法优雅退出再补 `sigaction`。
+
+---
+
+## 附录 D — S0 门禁通过后的 S1+S2 部署执行卡（照做即可）
+
+> 前置：S0 已单独稳定跑满 1 天（截至 2026-12-21 17:50 后判定），期间无异常重启、唤醒/面板可用、`.b_boot_crash_count=0`。
+> 原则：S1+S2 **一起上**（原版 manager 下 stub 被信号杀死会 reboot）；全程保留 `DISABLE_B` 一键回退能力。
+
+**第 0 步 · 物料就绪（本地，Mac）**
+- 从最新 CI run 下载 `launcher-stub` artifact，`SOURCE_MD5` 的 `launcher_stub.c` 与当前源码 md5 一致（本次复核 `f1cdb9ac…`）。
+- 跑 `ARTIFACT_DIR=<dir> STUB_SRC=device/launcher-stub sh scripts/verify_launcher_artifact.sh` → 17 PASS/0 FAIL。
+- 本地真库已 dump 于 `toolchain/device-libs/`，`manager_patched` 已生成并校验（`verify_patch_bytes.py` 2 PASS）。
+
+**第 1 步 · 上传注入文件到 `/var/upgrade`**
+- `launcher_new` → `/var/upgrade/launcher_new`，权限 755（wrapper 用 `-x` 判断）。
+- `manager_patched` → `/var/upgrade/manager_patched`（wrapper 用 `-f` 判断）。
+- 上传走设备本地 `nc` 构造的 `/api/upload`（八位组流 + `X-Filename`），见 T0.5 验证方法备注；Mac 与设备不同网段时不要直连。
+- 上传后逐项 `md5sum` 与本地核对。
+
+**第 2 步 · 重启生效**
+- `adb reboot`；重连后查 `manager_wrapper.log` 命中 `S1 bind launcher OK` + `S2 bind manager OK`。
+- 若命中 `S1 bind launcher FAILED` / `S2 bind manager FAILED` → 立即走回退（第 5 步）。
+
+**第 3 步 · S1 验收（内存）**
+- `pidof launcher` 对应进程为 stub（非原厂）。
+- `free`：可用内存相对基线 ≈6480kB 上涨 ≥4MB（或 launcher 侧下降 ≥5MB，见 T0.6 修正阈值）。
+- `cat /proc/$(pidof launcher)/smaps | grep -E '^(Rss|Pss):'`：几百 KB 量级。
+- 连续 3 分钟 RSS 不增长。
+- 查 `launcher_stub.log` 的 `pre applib_register_app` / `applib_init` 行返回正常（T2.1 待验项）。
+
+**第 4 步 · S2 验收（不死机 + 自动拉起）**
+- 记录 `cat /proc/uptime` → `kill -9 $(pidof launcher)` → `sleep 3` → 再查 uptime 连续（未 reboot）、`pidof launcher` 已重新出现（resp 2s 内拉起）。
+- 查 `launcher_stub.log` 命中 `resp: launcher missing, relaunching`；`.resp.pid` 单例有效。
+
+**第 5 步 · 回退（任一异常立即执行）**
+- 建 `/var/upgrade/DISABLE_B`（wrapper 检测到即 `exec /usr/bin/manager` 跳过注入）或删 `launcher_new`/`manager_patched` → 重启 → 回到原厂链路。
+- 回退后确认 `pidof launcher` 为原厂、`free` 回到基线。
+
+**第 6 步 · 灰度观察**
+- S1+S2 观察 3 天：无异常重启、无看门狗复位、唤醒/面板/字幕/待机可用。
+- 通过后进入 Phase 3 逐步开启 UI 精细化；期间 T6.1 起 24h 水位监控（`health_stub.log` 每分钟记 MemFree/sair RSS/stub RSS）。
