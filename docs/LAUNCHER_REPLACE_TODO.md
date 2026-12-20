@@ -81,6 +81,7 @@
   - [x] 对故意损坏的产物（未打补丁 / bl system 被 NOP）能报错退出非 0
   - [x] 对真实 artifact 跑一遍（run 50608278018 产物）：**14 PASS / 0 FAIL**。用法 `ARTIFACT_DIR=<dir> STUB_SRC=<dir> sh scripts/verify_launcher_artifact.sh`
   - **修复记录**：校验脚本原把 `broadcast_msg` 误列为 stub 必检符号（实为 sair 发送方用，见 main.c:169），stub 作为接收方实际符号是 `get_msg`/`dispatch_msg`；已改为检查 `dispatch_msg`。
+  - **binutils 评估（2026-12-20，用户问）**：binutils 提供 `greadelf`/`gnm`，功能上**可替代 readelf**（`readelf -h/-A/-d` 全套），但**当前沙箱环境装不上**：`brew install binutils` 卡在 `sandbox-exec: Operation not permitted`（`HOMEBREW_NO_SANDBOX=1` 无效）；从缓存 bottle 手动解压出 greadelf 后，因改了 install_name 破坏签名被 SIGKILL（exit 137）。**采用替代方案**：`python3 -m pip install --user pyelftools`（纯 Python 无沙箱问题，0.33 已装）→ 已把 pyelftools 深度检查（ELF 头 flags / EM_ARM / soft-float 位 / DT_NEEDED）集成进 `verify_launcher_artifact.sh`，无 readelf 时自动启用。验证脚本从 14 PASS 升到 **17 PASS / 0 FAIL**。pyelftools 权威确认：launcher_new `e_flags=0x5000200`(soft)、`NEEDED=libapplib.so,libapconfig.so,libconfigpart.so,libc.so.0`（真库链）。
 
 ### T0.5 部署与回退通道验证 【P0 · 依赖：无】✅ 已完成（实机验证）
 - **做法**：用现有面板 `/api/upload`（octet-stream + `X-Filename`，**不是** `/api/files/upload`）上传一个测试文件到 `/var/upgrade`；验证 `DISABLE_B` 旗标的创建/删除；确认串口 `ttyS5,115200` 可用。
@@ -119,14 +120,16 @@
   - [x] `.b_boot_*` 与 `boot_watchdog.sh` 的 `.boot_*` 文件独立（wrapper 只读交叉引用 `.boot_alive_marker`，不写不改）
 - **⚠️ 风险核查**：`boot_watchdog.sh` 的紧急回退（3 次短命）只删 sair/xwebd、重置 test.sh，**不删 `/var/upgrade/manager`**；wrapper 的 2 次阈值更早已兜底（touch DISABLE_B → 下次 exec 原版跳过注入），双层防护成立。
 
-### T1.3 S0 重启验证 【P0 · 依赖：T1.1, T1.2】🔨 wrapper 已部署待重启（需用户确认重启时机：中断服务约 1 分钟 + 门禁观察 1 天）
+### T1.3 S0 重启验证 【P0 · 依赖：T1.1, T1.2】✅ 重启验证通过（2026-12-20 17:50，门禁观察中）
+- **实机重启**：`adb reboot` 于 17:50:12，17:50:25 重连（uptime 5.7s），启动采样 9s→35s launcher/sair 稳定在线。
 - **验收标准**（对应 §10.1 S0）：
-  - [ ] `manager_wrapper.log` 出现启动行
-  - [ ] `ps` 确认 manager / launcher / audio_service / msg_server / sair / xwebd 全部在线
-  - [ ] 系统行为与原版完全一致（语音/面板/字幕无异常）
-  - [ ] `.b_boot_crash_count=0`
-  - [ ] **识字应用基线（PLAN §12.5）**：S0 阶段实测"娱乐→识字"入口仍可用（设备 `/var/upgrade/apps/amuse/`，`Name[zh_CN]=识字`），记录现象供 S1/S2 替换后对比；这是替换前确认它正常的唯一时机
-- **🚦 门禁**：S0 单独跑 **1 天**无异常才进入 Phase 2。
+  - [x] `manager_wrapper.log` 出现启动行：新增 `wrapper start uptime=4.04 args=`（本次干净重启），无 short-boot 告警
+  - [x] `ps` 确认全部在线：manager(140/149) / launcher(172) / audio_service(173) / msg_server(174) / sair(224) / xwebd(161/162) / boot_watchdog(168)；`poweron` 正常
+  - [x] 系统行为与原版一致：sair 走完 `Activating→Idle→唤醒检测已启动`；录音器(16kHz,2mic+1ref)/消息线程/OTA 就绪；`ASR未认证初始化完成,直接启动`（唤醒修复路径正常）；面板 `/api/ping`=`{"ok":true}`
+  - [x] `.b_boot_crash_count=0`，注入文件全无（launcher_new/manager_patched/DISABLE_B 均 absent）= 纯 S0
+  - [x] **识字应用基线（PLAN §12.5）**：`amuse.desktop` 仍为 `Name[zh_CN]=识字 / Exec=amuse`；`litic_install.sh` 已完成 2 处 bind mount（`/usr/local/resource/amuse` + `/usr/lib/amuse.so`）；识字 app 按需启动（当前无 litic 进程属正常，入口装载机制就绪）。S1/S2 后 stub 无 parser_load_apps，此入口预计不可从屏幕启动 → 作为已知退化对比基线。
+- **观察记录**：重启前 ~17:47 曾有一次异常开机（launcher/sair 未起、仅 poweron 在跑，uptime 99s），本次干净重启后恢复 → 偶发，非 wrapper 引入（wrapper 日志连续、无 short-boot）。
+- **🚦 门禁**：S0 需单独跑 **1 天**无异常才进入 Phase 2（截至 2026-12-21 17:50 后判定）。期间关注：唤醒可用、面板可用、无异常重启、`.b_boot_crash_count` 保持 0。
 
 ---
 

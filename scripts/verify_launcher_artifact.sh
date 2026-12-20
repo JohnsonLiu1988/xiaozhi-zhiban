@@ -80,7 +80,40 @@ if [ -n "$READELF" ]; then
         info "无 NEEDED 项（静态或读取失败，人工确认）"
     fi
 else
-    info "未找到 readelf，跳过动态依赖检查（可用 brew install binutils）"
+    # Mac 无 readelf（brew binutils 在受限沙箱下装不上），用 pyelftools 做等价深度检查
+    # 安装：python3 -m pip install --user pyelftools
+    if python3 -c "import elftools" 2>/dev/null; then
+        info "readelf 不可用，改用 pyelftools 深度检查 ELF 头/动态段"
+        PYELF=$(python3 - "$LAUNCHER" <<'PYEOF'
+import sys
+from elftools.elf.elffile import ELFFile
+p=sys.argv[1]
+with open(p,'rb') as f:
+    e=ELFFile(f)
+    h=e.header
+    flags=h['e_flags']
+    machine=h['e_machine']
+    soft = bool(flags & 0x200)   # EF_ARM_ABI_FLOAT_SOFT
+    hard = bool(flags & 0x400)   # EF_ARM_ABI_FLOAT_HARD
+    needed=[]
+    dyn=e.get_section_by_name('.dynamic')
+    if dyn:
+        for tag in dyn.iter_tags():
+            if tag.entry.d_tag=='DT_NEEDED':
+                needed.append(tag.needed)
+    print('MACHINE=%s' % machine)
+    print('FLAGS=0x%08x' % flags)
+    print('SOFT=%s' % ('1' if soft and not hard else '0'))
+    print('NEEDED=%s' % ','.join(needed))
+PYEOF
+        )
+        echo "$PYELF" | sed 's/^/      /'
+        echo "$PYELF" | grep -q "MACHINE=EM_ARM" && ok "pyelftools: 架构 EM_ARM" || bad "pyelftools: 架构非 ARM"
+        echo "$PYELF" | grep -q "SOFT=1" && ok "pyelftools: e_flags 软浮点位(0x200)置位" || bad "pyelftools: 未标记 soft-float（留意 hard-float 覆盖）"
+        echo "$PYELF" | grep "NEEDED=" | grep -q "libapplib.so" && ok "pyelftools: 链接 libapplib.so（真库）" || bad "pyelftools: 未链接 libapplib.so"
+    else
+        info "未找到 readelf/pyelftools，跳过动态依赖检查（建议 python3 -m pip install --user pyelftools）"
+    fi
 fi
 
 # ---- 3. 符号表 ----
