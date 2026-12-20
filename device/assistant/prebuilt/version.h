@@ -1,1 +1,1 @@
-#define XIAOZHI_VERSION "4.1.6-dev.12+28df964"
+#define XIAOZHI_VERSION "4.1.6-dev.14+3588163"
