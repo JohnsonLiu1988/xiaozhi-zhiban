@@ -340,6 +340,7 @@ applib_init(argc,argv) → while(g_run){ get_msg(buf); handle_msg(buf,1032); dis
 | 设备端 WiFi 设置界面 | 原厂 launcher 的配网 UI | 走面板端配网（xwebd `/api` 已提供网络配置），设备端不再需要触控配网界面 | P2 |
 | 系统弹窗（低电/升级/告警） | 原厂 launcher 绘制 | stub 增加 `0x233` 扩展事件渲染弹窗，或面板推送 | P2 |
 | 表情动画 | 原厂 launcher 表情序列 | stub 自绘（1x fork 已有主题/背景图框架，扩展帧动画即可） | P2 |
+| 识字应用（娱乐入口） | 原厂 launcher 扫描 `/var/upgrade/apps/` 加载 `.desktop` 应用 | 见 §12.5 干扰因素专项分析 | P1（因已指向半成品，优先评估） |
 
 **约束**：补齐期间保持"退化项不影响语音/面板/字幕主链路"的底线；每次补齐需回归 §10.1 验收标准。
 
@@ -452,6 +453,32 @@ md5 -q launcher_new
 **保留的兜底预案**（不现在做，仅记录）：若将来设备固件升级或更换后 `asr_engine_init` 再次失败，且日志确认是 `pre_auth` 失败（而非 saveprofile 缺失），再套用 wakeup-fix 的 0x2270 patch；届时按 `tools/wakeup-fix/patch_libsair_asr.py` 的字节校验流程操作。
 
 **验证建议**（确认当前修复真实有效，非必需）：查看 `xiaozhi.log` 是否依次出现 `asr_engine_init成功` → `唤醒检测已启动` → 喊「智伴智伴」（非"小智小智"，唤醒词不可自定义）有响应。
+
+---
+
+### 12.5 干扰因素：dev 分支半成品识字应用（娱乐入口已指向）
+
+**背景**：用户告知 dev 分支上有一个半成品的识字应用，且"娱乐"入口已经指向它。这是 launcher 替换的**额外干扰因素**，须在灰度前评估清楚，避免替换后行为不一致或误判为 bug。
+
+**实机证据（2026-12-20 从设备 dump 确认）**：
+- 设备 `/var/upgrade/apps/` 下只有一个应用 `amuse/`（amuse = 娱乐插槽）：
+  - `amuse.desktop`：`Name=shizi`、`Name[zh_CN]=识字`、`Exec=amuse`、`Path=/system/bin` —— 即娱乐入口已指向识字应用（用户所述属实）。
+  - 资源：`amuse.so`(9028B) + `s800480_style_1/`（`amuse.res` 379525B、`.sty`、多语言 `.str`）。
+  - 注意：这个 `.desktop` 是 UTF-8 BOM 开头（`\xEF\xBB\xBF`），且多语言 Name 有一处 `Name[se_FI]`（疑似笔误，应为 `fi_FI`）——半成品特征明显。
+- **加载方是原厂 launcher**：`strings /usr/bin/launcher` 命中 `parser_load_apps` / `_parser_read_desktop` / `%s/%s/%s.desktop` / `applib_run_module` / `launcher_scene_desktop` —— 原厂 launcher 负责扫描 apps 目录、解析 `.desktop`、提供桌面入口并启动应用。
+- **stub 无应用加载逻辑**：`launcher_stub.c` 只有 `applib_register_app/unregister_app`（注册/注销自身），**没有** `parser_load_apps` / `applib_run_module` / desktop scene 逻辑（grep 确认）。
+
+**干扰机制与影响**：
+1. **S0（wrapper 阶段）**：不替换 launcher，识字应用行为不变，无干扰。可放心做 S0。
+2. **S1/S2（stub 替换 launcher 后）**：原厂桌面与应用启动器被 stub 取代 → **娱乐入口的识字应用将无法从屏幕启动**（与开关机动画同属"屏幕功能退化"）。这不是 bug，是预期退化。
+3. **潜在风险点**：识字应用 `amuse.so` 若通过 `applib_register_app("amuse")` 参与消息总线，stub 的 `applib_register_app("launcher")` 与 sair 的 `("sair")` 并存——需确认 1x fork 的消息分发是否按 appname 过滤，避免识字应用的残留注册干扰 `0x233` 消息分发。
+4. **无关性确认**：识字应用在**用户工作区仓库里搜不到**（全分支/全历史无"识字/shizi"字样，`.desktop` 与 `amuse.so` 只存在于设备 `/var/upgrade/apps/`），说明它是设备侧部署的资产，不随本仓库发版——stub 替换不会影响它的文件本身，只影响"从屏幕启动"的能力。
+
+**处置建议**：
+- **灰度前**：S0 阶段实测一次"娱乐→识字"入口仍可用（作为基线），确认替换前功能正常，便于替换后对比。
+- **S1/S2 验收**：明确把"识字应用不可从屏幕启动"列为**已知退化**，不计入 bug；若要保留，走下方补齐路径。
+- **补齐路径（技术债 T5.5，P1）**：三选一——① stub 内实现 `parser_load_apps` + `.desktop` 解析 + `applib_run_module("amuse")` 的最小启动器（工作量最大但最接近原厂）；② 把识字入口改到面板端（xwebd 提供启动 API，通过 MCP 拉起）；③ 专用物理按键/语音指令直接 `exec amuse`（绕过桌面）。
+- **注意半成品风险**：补齐前先确认识字应用本身是否可用（`.desktop` 的 BOM、`Name[se_FI]` 笔误、`amuse.so` 是否为可运行成品）；若它本身是半成品，不宜在此时投入补齐，保持"已知退化"即可。
 
 ---
 

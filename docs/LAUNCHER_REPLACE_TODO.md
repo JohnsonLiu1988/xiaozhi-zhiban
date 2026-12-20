@@ -119,6 +119,7 @@
   - [ ] `ps` 确认 manager / launcher / audio_service / msg_server / sair / xwebd 全部在线
   - [ ] 系统行为与原版完全一致（语音/面板/字幕无异常）
   - [ ] `.b_boot_crash_count=0`
+  - [ ] **识字应用基线（PLAN §12.5）**：S0 阶段实测"娱乐→识字"入口仍可用（设备 `/var/upgrade/apps/amuse/`，`Name[zh_CN]=识字`），记录现象供 S1/S2 替换后对比；这是替换前确认它正常的唯一时机
 - **🚦 门禁**：S0 单独跑 **1 天**无异常才进入 Phase 2。
 
 ---
@@ -270,8 +271,10 @@
 | T5.2 | 系统弹窗（低电/升级/告警） | P2 | stub 增 `0x233` 扩展事件渲染，或面板推送 | 弹窗可见且自动消失，不遮挡字幕 |
 | T5.3 | 设备端 WiFi 配网替代 | P2 | 改走面板配网（xwebd `/api` 已支持） | 面板可完成配网，设备端无需触控 |
 | T5.4 | 开机/关机动画 | P3 | 开机：stub 自绘静态 LOGO；关机受限于 manager 直接 reboot | 开机 LOGO 显示；关机动画标注为不可达则关闭此项 |
+| T5.5 | 识字应用（娱乐入口） | P1 | 见 PLAN §12.5：①stub 实现最小 `.desktop` 启动器；②面板端启动 API；③按键/语音直拉 `exec amuse`。先确认识字应用本身是否可用（半成品） | 替换前 S0 基线记录"娱乐→识字"可用；补齐后可从屏幕/面板启动识字应用 |
 
 > 约束：每项补齐后必须回归 Phase 6.3 全量验收，不得破坏语音/面板/字幕主链路。
+> **识字应用干扰因素（PLAN §12.5）**：设备在 `/var/upgrade/apps/amuse/` 部署了识字应用（`amuse.desktop` 的 `Name[zh_CN]=识字`、`Exec=amuse`），由原厂 launcher 的 `parser_load_apps` 加载；stub 无此逻辑，故 S1/S2 后"从屏幕启动识字"成为已知退化，不计入 bug。S0 前先实测基线。
 
 ---
 
