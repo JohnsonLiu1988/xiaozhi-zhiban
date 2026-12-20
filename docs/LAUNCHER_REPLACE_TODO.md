@@ -55,8 +55,12 @@
 
 ### T0.3 远程构建：GitHub Actions 增加 stub job 【P0 · 依赖：T0.1, T0.2】✅ 已完成（待配置 secret 后触发）
 - **背景**：本地 Mac 无交叉工具链；复用现有 `build-sync.yml`（ubuntu-latest + 工具链缓存 + `workflow_dispatch`）。
-- **做法**：在 `build-and-sync` job 内新增 3 步：准备真库（从 Actions secret `DEVICE_LIBS_B64` 读取 tar.gz 的 base64，未配置则优雅跳过不阻断主构建）→ 编译 stub（`SDK_PATH`/`LIB_DIR` 覆盖）→ 上传 `launcher-stub` artifact（含 SOURCE_MD5）。YAML 已用 Ruby 校验通过。
-- **交付物**：✅ 更新后的 `.github/workflows/build-sync.yml` · ⬜ GitHub 仓库 Settings → Secrets 配置 `DEVICE_LIBS_B64`。
+- **做法**：在 `build-and-sync` job 内新增 3 步：准备真库（从 Actions secret 读取 tar.xz 的 base64，未配置则优雅跳过不阻断主构建）→ 编译 stub（`SDK_PATH`/`LIB_DIR` 覆盖）→ 上传 `launcher-stub` artifact（含 SOURCE_MD5）。YAML 已用 Ruby 校验通过。
+- **⚠️ secret 拆分（2026-12-20 修正）**：GitHub Actions secret 上限 **48KB**，单个打包 base64（gzip 68KB / xz 51KB）均超限。改为两个 secret：
+  - `DEVICE_LIBS_MAIN_B64` = `libapplib.so` 单独 tar.xz 的 base64（约 35KB）
+  - `DEVICE_LIBS_AUX_B64` = `libapconfig.so` + `libconfigpart.so` 的 tar.xz base64（约 17KB）
+  - workflow 分别 `base64 -d | tar -xJ` 解压到 `device/launcher-stub/libs/`。
+- **交付物**：✅ 更新后的 `.github/workflows/build-sync.yml`（双 secret 版本）· ✅ GitHub 仓库已用 `gh secret set` 配置两个 secret（2026-12-20，`gh secret list` 确认存在）。**注意 workflow 硬编码 checkout develop，需把改动合并到 develop 后触发才生效。**
 - **⚠️ 生效前提**：workflow 硬编码检出 `develop` 分支，需将改动提交/合并到 `develop` 后 `workflow_dispatch` 才会带上这些步骤。
 - **验收标准**：
   - [ ] `workflow_dispatch` 手动触发成功，产物上传为 artifact

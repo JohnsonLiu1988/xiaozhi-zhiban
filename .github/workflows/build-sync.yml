@@ -68,23 +68,28 @@ jobs:
 
       # ---- launcher stub 构建（T0.3）----
       # 依赖从设备 dump 的真实 so（libapplib/libapconfig/libconfigpart），
-      # 厂商资产不可公开提交：用 Actions secret DEVICE_LIBS_B64 提供 tar.gz 的 base64。
-      # secret 未配置时优雅跳过，不阻断 sair/xwebd 主构建。
+      # 厂商资产不可公开提交。GitHub Actions secret 上限 48KB，单个打包 base64 会超限，
+      # 故拆为两个 secret（各自 tar.xz 的 base64，均 < 48KB）：
+      #   DEVICE_LIBS_MAIN_B64 = libapplib.so（约 35KB）
+      #   DEVICE_LIBS_AUX_B64  = libapconfig.so + libconfigpart.so（约 17KB）
+      # 未配置时优雅跳过，不阻断 sair/xwebd 主构建。
       - name: 准备 launcher stub 链接库
         id: stub_libs
         env:
-          DEVICE_LIBS_B64: ${{ secrets.DEVICE_LIBS_B64 }}
+          DEVICE_LIBS_MAIN_B64: ${{ secrets.DEVICE_LIBS_MAIN_B64 }}
+          DEVICE_LIBS_AUX_B64: ${{ secrets.DEVICE_LIBS_AUX_B64 }}
         run: |
-          if [ -z "$DEVICE_LIBS_B64" ]; then
+          if [ -z "$DEVICE_LIBS_MAIN_B64" ] || [ -z "$DEVICE_LIBS_AUX_B64" ]; then
             echo "configured=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::DEVICE_LIBS_B64 未配置，跳过 launcher stub 构建。如需构建，请从设备 dump so 后打包为 tar.gz 的 base64 存入该 secret。"
+            echo "::notice::DEVICE_LIBS_MAIN_B64 / DEVICE_LIBS_AUX_B64 未全部配置，跳过 launcher stub 构建。"
             exit 0
           fi
           mkdir -p device/launcher-stub/libs
-          printf '%s' "$DEVICE_LIBS_B64" | base64 -d | tar -xz -C device/launcher-stub/libs
+          printf '%s' "$DEVICE_LIBS_MAIN_B64" | base64 -d | tar -xJ -C device/launcher-stub/libs
+          printf '%s' "$DEVICE_LIBS_AUX_B64"  | base64 -d | tar -xJ -C device/launcher-stub/libs
           for lib in libapplib.so libapconfig.so libconfigpart.so; do
             if [ ! -f "device/launcher-stub/libs/$lib" ]; then
-              echo "::error::DEVICE_LIBS_B64 解压后缺少 $lib"
+              echo "::error::解压后缺少 $lib，请检查 secret 内容是否为 tar.xz 的 base64"
               exit 1
             fi
           done
