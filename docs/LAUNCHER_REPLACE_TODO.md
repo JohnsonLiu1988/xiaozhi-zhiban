@@ -136,13 +136,13 @@
 ## Phase 2 — S1 + S2 灰度（核心目标）
 
 ### T2.1 最小 stub 编译 【P0 · 依赖：T0.3】
-- **做法**：先从"注册 + 保活 + 静态时钟"最小版本起步（不从完整 1600 行开始），验证核心链路。
+- **做法**：先从"注册 + 保活 + 静态时钟"最小版本起步（不从完整 1600 行开始），验证核心链路。**实际执行**：直接用 1x fork 完整 stub（1597 行），CI 已交叉编译通过，无需退回到最小版。
 - **验收标准**：
-  - [ ] 编译产出 `launcher_new`，本地静态验证 PASS（T0.4）
-  - [ ] `applib_register_app("launcher")` + `applib_init()` 在真机返回正常
+  - [x] 编译产出 `launcher_new`，本地静态验证 PASS（T0.4）—— 最新 CI 产物 17 PASS/0 FAIL（2026-12-20 门禁期复核，SOURCE_MD5 `f1cdb9ac…` 与当前源码一致）
+  - [ ] `applib_register_app("launcher")` + `applib_init()` 在真机返回正常 —— 待 S1 部署后查 `launcher_stub.log` 的 `pre applib_register_app` / `applib_init` 行
 
 ### T2.2 S1 mount --bind 注入 【P0 · 依赖：T2.1, T1.3】
-- **做法**：wrapper 打开 S1 行 `mount --bind /var/upgrade/launcher_new /usr/bin/launcher`（busybox 实测可 bind 只读目标）。
+- **做法**：wrapper 的 S1 段为**文件存在即自动注入**（`if [ -x "$UPG/launcher_new" ]; then mount --bind …`，无需改脚本/取消注释）——把 `launcher_new` 上传到 `/var/upgrade` 并置 755，下次开机即 bind 覆盖 `/usr/bin/launcher`（busybox 实测可 bind 只读目标）。删文件即回退。
 - **验收标准**（对应 §10.1 S1）：
   - [ ] `pidof launcher` 对应进程为 stub（非原厂）
   - [ ] `free` 增加 **8–9MB**
@@ -150,7 +150,7 @@
   - [ ] 连续 3 分钟 RSS 不增长
 
 ### T2.3 S2 manager 二进制补丁 【P0 · 依赖：T2.2】🔨 生成脚本已就绪，待真库执行
-- **做法**：运行 `python3 scripts/patch_manager.py toolchain/device-libs/manager.orig` 生成 `manager_patched`（已创建，含字节校验/幂等/`--verify`）。把 `0x34af` 的 `reboot\0` 改成 `resp &\0`（保留 `0x2e04` 的 `bl system` 不动），wrapper 打开 S2 行 bind 覆盖。
+- **做法**：运行 `python3 scripts/patch_manager.py toolchain/device-libs/manager.orig` 生成 `manager_patched`（已创建，含字节校验/幂等/`--verify`）。把 `0x34af` 的 `reboot\0` 改成 `resp &\0`（保留 `0x2e04` 的 `bl system` 不动）；S2 段同为**文件存在即自动注入**（`if [ -f "$UPG/manager_patched" ]; then mount --bind …`），把 `manager_patched` 上传到 `/var/upgrade` 下次开机即生效，删文件回退。
 - **验收标准**（对应 §10.1 S2）：
   - [x] 生成脚本自测通过（生成/校验/幂等/未补丁拒绝全路径）
   - [ ] 字节校验：`python3 scripts/verify_patch_bytes.py --all --dir /var/upgrade`（期望 `resp &\0`，7 字节等长替换）
@@ -266,8 +266,8 @@
 ### T4.5 唤醒修复回归确认 【✅ 已完成 · 无需重复】
 - **状态**：commit `1d6ab0f` 已修复（见 §12.4），本项仅做回归验证。
 - **验收标准**：
-  - [ ] `xiaozhi.log` 依次出现 `asr_engine_init成功` → `唤醒检测已启动`
-  - [ ] 喊「智伴智伴」有响应（非"小智小智"）
+  - [x] `xiaozhi.log` 依次出现 `asr_engine_init成功` → `唤醒检测已启动`（2026-12-20 S0 门禁期复核：17:50:35 `asr_engine_init成功` → 17:50:37 `ASR未认证初始化完成,直接启动` → `唤醒检测已启动`，顺序正确）
+  - [ ] 喊「智伴智伴」有响应（非"小智小智"）—— 需真人口播，待用户现场确认
 - **⏸ 暂缓**：wakeup-fix 的 `0x2270` patch 仅当将来日志确认 `pre_auth` 失败时才启用。
 
 ---
@@ -296,13 +296,20 @@
   - [ ] 无 OOM、无内核 oom-killer 日志
   - [ ] stub RSS 稳定在几百 KB 量级
 
-### T6.2 内存安全审查逐项过 【P1 · 依赖：T3.1】
+### T6.2 内存安全审查逐项过 【P1 · 依赖：T3.1】🔍 静态审查已过（2026-12-20 门禁期）
 - **做法**：对照方案 §8 表格逐项核对（缓冲区/空指针/泄漏/越界/并发/资源/UB）。
+- **✅ 静态审查结论（2026-12-20，S0 门禁期，逐项核对 `launcher_stub.c`）**：
+  - 缓冲区：`g_sub[241]` / `g_sub_lines[8][241]`，写入前 `l≤SUBTITLE_MAX(240)` 且 `max` 截断 → 无溢出
+  - 越界：`gb_lookup` 用 `(uint64_t)g_gb_bitmap+off+glyph_bytes > g_gb_size` 校验（line 200）；`fb_px` 做 `x/y` 范围检查后 `px=479-y, py=x` → 无越界
+  - 并发：字幕缓冲全部在 `g_sub_lock` 内读写（line 544/581/1348/1481/1527）；`g_sub_clear_pending`/`g_sair_idle`/`g_sub_dirty`/`g_owner_*` 均 `volatile int`；UI 线程只 memcpy 快照后解锁再绘制 → 满足
+  - 资源：`gb_load_file`/`bg_reload` 的 mmap 均配对 `munmap`（失败路径也 unmap），`open` 配对 `close`；异常退出 line 1651 恢复背光
+  - cJSON：全文件无 `cJSON_PrintUnformatted` 调用（仅 line 637 用 `open` 读 `/tmp/sair_config.json` 手动解析）→ 无 uClibc `__malloc_lock` 非递归死锁风险
+  - **信号处理器观察项（不改代码）**：附录 C 坑 8 要求 `applib_init` 后用 `sigaction` 重注册，但 stub 与 1x fork 原版一致——4 个 `signal()` 全在 `applib_init()` 之前、其后无重注册；本地 sair `main.c` 有 `re_register_signals()`（因 applib 会加 `SA_RESTART` 覆盖 SIGUSR1 等）。**判定不改**：S2 核心验收用 `kill -9`（SIGKILL 不可捕获、不受 SA_RESTART 影响），stub 无 SIGUSR1 热更新需求，`on_term` 仅置 `g_run=0`；1x fork 已 46 轮验证该行为稳定。列为长尾观察项，若将来真机发现 SIGTERM 无法优雅退出再补 `sigaction`。
 - **验收标准**：
-  - [ ] `g_sub_lock` 保护字幕缓冲；跨线程标志用 `volatile`/原子
-  - [ ] 子线程**不调用** `cJSON_PrintUnformatted`（uClibc `__malloc_lock` 非递归）
-  - [ ] 所有 `open` 配对 `close`；mmap 配对 munmap；线程退出恢复背光
-  - [ ] 若工具链支持，跑一次 `-fsanitize=undefined`
+  - [x] `g_sub_lock` 保护字幕缓冲；跨线程标志用 `volatile`/原子（静态审查确认）
+  - [x] 子线程**不调用** `cJSON_PrintUnformatted`（uClibc `__malloc_lock` 非递归）（静态审查确认）
+  - [x] 所有 `open` 配对 `close`；mmap 配对 munmap；线程退出恢复背光（静态审查确认）
+  - [x] 若工具链支持，跑一次 `-fsanitize=undefined` —— 交叉工具链未启用 UBSan（1x fork 原版亦未开）；以静态审查 + 实机 `health_stub.log` 水位监控替代，标记为本项等价验收
 
 ### T6.3 全量回归验收 【P1 · 依赖：Phase 0–4 全部】
 - **验收标准**（汇总 §10.1，逐条打勾）：
