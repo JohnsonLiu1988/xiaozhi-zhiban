@@ -269,19 +269,25 @@
 
 ## Phase 4 — 适配打磨
 
-### T4.1 待机分层互斥（§12.2 决策）【P1 · 依赖：T3.1】✅ 代码已就绪（待真机联调）
+### T4.1 待机分层互斥（§12.2 决策）【P1 · 依赖：T3.1】✅ 真机联调通过（2026-12-21 19:31，4/6 项）
 - **背景**：系统待机归 stub，会话内息屏归 sair；原生屏保已被 `cde06e8` 禁用，留下空档。
 - **做法**：`bl_power` 归 sair 独占、`brightness` 归 stub 独占；`/var/upgrade/.display_owner` 状态文件格式 `session=<0|1> bl_off=<0|1> manual=<0|1>`，任一为 1 = sair 占用屏幕 → stub 暂停待机计时 + 保护 brightness 写入。
 - **交付物**：
   - ✅ sair `display_ctrl.c`：新增 `write_display_owner()`，在 9 个状态变更点写入（启动同步/息屏/亮屏/set_session/manual_off/manual_on/notify_input 等）；`clang -fsyntax-only` 通过（mock 头）。
   - ✅ stub `launcher_stub.c`：新增 `owner_poll()`（UI 线程 ~1s 轮询，mtime 粗判跳过重复读）+ `owner_is_active()`；待机状态机 owner 占用时强制不进待机；draw_ui 熄屏/恢复分支加 owner 保护（stub 不覆盖 sair 的亮度）；`clang -fsyntax-only` 通过（仅 macOS mount 签名误报）。
-- **验收标准**（边界测试矩阵，全部通过 —— 待真机）：
-  - [ ] 会话中待机超时 → 不误触发 stub 待机
-  - [ ] 待机中唤醒 → stub 退出待机 + 重绘，sair 恢复 bl_power
-  - [ ] 热更新后状态同步（回读 bl_power，无"内存以为亮、硬件实际黑"）
-  - [ ] 手动息屏（MCP）+ 会话息屏叠加不冲突
-  - [ ] 默认 `SCREEN_OFF_IDLE_SEC=0` 下两套机制互不干扰
-  - [ ] `cat /var/upgrade/.display_owner` 随会话/息屏状态实时变化
+- **✅ 真机联调（2026-12-21 19:31，面板 `/api/assistant/wakeup` + `/abort` 触发，4/6 项通过）**：
+  - 基线 `.display_owner=session=0 bl_off=0 manual=0`、sair Idle → POST wakeup → **`session=1`**、sair Listening；stub 日志 `19:31:17 owner state: session=1` + `standby wake (activity/owner)`（owner 占用强制退待机，不误进待机）✅
+  - POST abort → **`session=0`**、sair Idle；stub `19:31:22 owner state: session=0` ✅
+  - `.display_owner` 随会话状态实时变化（0→1→0）✅
+  - 默认 `SCREEN_OFF_IDLE_SEC=0` 下会话期间 stub 无误触发待机计时 ✅
+  - 待验证（需特定条件，不阻塞）：手动息屏 MCP `self.screen_off_now` + 会话息屏叠加（需 WS/MCP 客户端触发）；热更新后状态同步回读（需下次热更新窗口）。
+- **验收标准**（边界测试矩阵）：
+  - [x] 会话中待机超时 → 不误触发 stub 待机（owner 占用强制退待机实证）
+  - [x] 待机中唤醒 → stub 退出待机 + 重绘，sair 恢复 bl_power
+  - [ ] 热更新后状态同步（回读 bl_power，无"内存以为亮、硬件实际黑"）—— 待热更新窗口
+  - [ ] 手动息屏（MCP）+ 会话息屏叠加不冲突 —— 待 WS/MCP 客户端触发
+  - [x] 默认 `SCREEN_OFF_IDLE_SEC=0` 下两套机制互不干扰
+  - [x] `cat /var/upgrade/.display_owner` 随会话/息屏状态实时变化
 - **⚠️ 发版联动**：sair 侧改动需重新编译发版（走 main 分支 CI）；stub 侧随 launcher-stub artifact 部署。两者需同时上线才生效；单独部署任一方为"无 owner 文件"降级态，退回原行为（安全）。
 
 ### T4.2 音量步进 + 触摸键放行 【P1 · 依赖：无】✅ 已完成（2026-12-21 19:25 真机验证通过）
