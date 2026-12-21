@@ -342,7 +342,7 @@
 
 | 编号 | 任务 | 优先级 | 难度 | 补齐思路 | 验收标准 | 状态 |
 |------|------|--------|------|---------|---------|------|
-| **T5.6** | **HOME「O」键熄屏点亮回主屏** | **P1** | **低** | HOME 键在 stub 自待机熄屏态产生 stub 可感知的活动信号，复用 `active → 退出待机 → bl_set` 已验证点亮链路；区分"熄屏态只点亮不透传"与"会话态打断"两种语义，不碰 T4.3 顶部键 toggle | 真机：待机熄屏（`brightness=0`）后按屏幕 HOME「O」→ 屏幕点亮回主 UI；会话中按 HOME 仍能打断（T4.x 回归过）；音量/字幕/唤醒链路不受影响 | 🔨 进行中（2026-12-21 起） |
+| **T5.6** | **HOME「O」键熄屏点亮回主屏** | **P1** | **低** | HOME 键在 stub 自待机熄屏态产生 stub 可感知的活动信号，复用 `active → 退出待机 → bl_set` 已验证点亮链路；区分"熄屏态只点亮不透传"与"会话态打断"两种语义，不碰 T4.3 顶部键 toggle | 真机：待机熄屏（`brightness=0`）后按屏幕 HOME「O」→ 屏幕点亮回主 UI；会话中按 HOME 仍能打断（T4.x 回归过）；音量/字幕/唤醒链路不受影响 | 🔨 stub 侧端到端已验证（2026-12-21 22:05），sair 真实按键待用户确认 |
 | **T5.7** | **召唤语音助手动画** | **P2** | **中** | 不接闭源 SWF 引擎（无头文件、需逆向 API），stub 纯 framebuffer 自绘帧动画（呼吸/波形/表情）；触发点现成（`status_sair()` 状态变化置 `active`），素材需新画 | 真机：口播「智伴智伴」唤醒后屏幕出现动画（非纯文字），无掉帧、不遮挡字幕；会话结束动画正常收尾 | ⬜ 未开始 |
 | **T5.8** | **开机/关机动画 + 音效** | **P3** | **高** | 开机自绘静态 LOGO（低难度折中）；关机维持技术债（manager 直接 reboot + SWF 引擎逆向成本高 + 音效素材缺失，见 PLAN §12.6.2） | 开机 LOGO 可见；关机动画标注为不可达则关闭此项，音效因素材缺失关闭 | ⏸ 暂缓（技术债） |
 | T5.1 | 表情动画（与 T5.7 合并） | P2 | — | 已并入 T5.7 唤醒动画自绘，不单独排期 | 见 T5.7 | 🔀 合并 |
@@ -354,6 +354,14 @@
 > 约束：每项补齐后必须回归 Phase 6.3 全量验收，不得破坏语音/面板/字幕主链路。
 > **识字应用干扰因素（PLAN §12.5）**：设备在 `/var/upgrade/apps/amuse/` 部署了识字应用（`amuse.desktop` 的 `Name[zh_CN]=识字`、`Exec=amuse`），由原厂 launcher 的 `parser_load_apps` 加载；stub 无此逻辑，故 S1/S2 后"从屏幕启动识字"成为已知退化，不计入 bug。S0 前先实测基线。
 > **HOME 点亮根因（PLAN §12.6.1）**：熄屏是 stub 自待机而非 sair 接管（owner 全 0）；HOME 键先问 sair 背光模块（它认为没息屏）返回 0、再透传 Idle 态被 `default: break` 吞掉 → 两头都不点亮。修复只需在 stub 侧给 HOME 键一个活动信号，不动 sair 主链路。
+
+#### T5.6 实施与验收记录（2026-12-21）
+
+- **改动**：sair `api_server.c` 新增 `key_activity_notify()` 写 `/tmp/key_activity`（"source 单调时钟ms"，复用音量 OSD 模板）；`main.c:on_key_event` HOME 分支调用；stub `launcher_stub.c` 新增 `key_activity_poll()` 轮询并入 `active` 检测。提交 `28b4761`，CI run `50816388177` 构建通过（sair+stub 均 soft-float `e_flags=0x05000200`，新符号在）。
+- **部署**：新 stub md5 `c7e77008`、新 sair md5 `18215afa`（均 ≠ 旧版）；先备份 sair→`sair.bak-t56`，kill 后立即覆盖（无 sleep，避开 manager 重拉竞态），统一 reboot。设备健康：注入态、crash 0、S1/S2 bind OK、`asr_engine_init成功` 唤醒链路正常。
+- **✅ stub 侧端到端验证（22:05）**：模拟 `/tmp/key_activity` 写入（等价 HOME 键信号），日志完整链路 `key activity (home)` → `standby wake (activity)` → `screen wake (owner=0, saved=400)`，brightness `0 → 400`。证明"熄屏态活动信号→点亮"闭环成立。
+- **⏳ sair 真实按键待用户确认**：需用户待机熄屏后实际按屏幕 HOME「O」，确认 sair 的 `on_key_event` 确实写出 `/tmp/key_activity`（真正物理链路）。同时回归会话中按 HOME 仍能打断、音量/字幕/唤醒不受影响。
+- **坑**：覆盖 sair 时首次报 `Text file busy`（kill 瞬间进程未完全退出、仍 mmap 文件）；等 `pidof sair` 为空后立即 `cat >` 成功。与 PITFALLS §4.6 的 sleep 竞态是同一类问题——**覆盖前必须确认目标进程真的停了，且不停留给守护重拉的时间窗**。
 
 ---
 
