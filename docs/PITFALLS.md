@@ -1,0 +1,153 @@
+# 智伴 1X 开发踩坑手册（任务前必读）
+
+> **用途**：每个任务动手前先扫一遍本文档，避免重复踩坑。这里只记录**实测验证过**的坑和"反直觉"事实——
+> 凡是"看起来应该 X、实际是 Y"的，都在这里。新增坑请按统一格式追加，并标注日期与验证方式。
+>
+> **维护规则**：
+> - 每条必须写明【现象】【根因】【正解】【验证方式】，可复现；
+> - 推断未经实测的，标注 `⚠️ 推断，待实测`，实测后改为 `✅ 实测`；
+> - 被实测推翻的旧结论也要保留（标注 `❌ 已作废`），防止后人重新走回老路。
+
+---
+
+## 0. 黄金法则（血泪总结）
+
+1. **不要相信 fork 的常量值，只相信设备的原始事件。** 1x fork 的代码可以参考结构，但键码/地址/超时/寄存器值必须在本机实测。
+   > 2026-12-21 音量键事故：照搬 fork 的 `GOODIX_KEY_VOLUP=242/243`，本机实际上报 `115/114`，白改一轮 + 一次 CI 构建。
+2. **抓原始输入事件用 `cat /dev/input/eventX` + Python 解析 `input_event`，不要靠猜。** 设备无 `getevent`，但 `hexdump`/`cat` 可用。
+3. **`xiaozhi.log` 是链路断裂定位的第一现场。** 按键有没有进 sair、走了哪条分支，日志里一目了然；"日志里没有"本身就是关键证据。
+4. **屏幕显示值 ≠ 实际值。** 排查时同时看三处：`/tmp/sair_config.json`、`/tmp/volume_osd`、`/dev/fb0` 截图，三者不一致说明有环节没刷新。
+5. **语音能调、按键不能调 → 问题一定在按键输入链路，不在 sound 库。** 善用"能工作的路径"做对照，快速缩小范围。
+6. **本地 Mac 无法完整编译**：用桩头文件做语法验证，真构建一律走 GitHub Actions；产物必须核验 `e_flags=0x05000200`（soft-float）。
+
+---
+
+## 1. 输入设备与按键
+
+### 1.1 音量键真实键码是 115/114，不是 242/243 ✅ 实测（2026-12-21）
+
+- **现象**：物理音量键按了屏幕 VOL 不变、OSD 不显示；语音助手调音量却正常。
+- **错误推断链**（❌ 已作废，别再走）：
+  1. 曾推断音量键走 `event0`（atc260x_onoff，msg_server 占用），需跨 sair/msg_server 改动——**错**。
+  2. 修复 commit `ff5b50b` 照搬 1x fork 的 `GOODIX_KEY_VOLUP=242/VOLDOWN=243`——**错**，事件被 `touch_key.c` 全部过滤丢弃。
+- **实测根因**：`cat /dev/input/event2` 抓原始事件，物理音量+上报 **`code=115` DOWN/UP**（音量-=114），与 `INJECT_KEY_VOLUP/DOWN` 同值。
+- **正解**：`xiaozhi_config.h` 主键码改 `115/114`，保留 `GOODIX_KEY_VOL*_1X=242/243` 兼容；`touch_key.c` 过滤 + `main.c:on_key_event` 两组都放行。
+- **验证**：重启后按 3 次音量+，日志出现 `code=115 → 音量键+ -> 16/20/24`，config 与 OSD 同步到 24。
+- **顺带教训**：`/proc/bus/input/devices` 的 KEY 位掩码（`c0040` → 242/243）**不等于**驱动实际发出的键码，实测为准。
+
+### 1.2 输入设备映射（GS705B 实测）
+
+| 设备 | 名称 | 用途 | 备注 |
+|------|------|------|------|
+| event0 | atc260x_onoff | 电源键 | 由 `msg_server` 独占打开 |
+| event1 | accelerometer | 加速度计 | EV_ABS |
+| event2 | goodix-ts | 触摸屏 + 虚拟按键 | sair `touch_key.c` 监听此设备 |
+
+- 顶部触摸键 HOME=`102`、BACK=`30`；音量+=`115`、音量-=`114`（见 1.1）。
+- 顶层触摸键经 `msg_server` 另有 IPC `type=0x39`（唤醒按钮），与 goodix 键码是两条独立路径。
+
+### 1.3 HOME 键在 Idle 态"无反应"是预期行为 ✅
+
+- `main.c:process_pending_key` 对 HOME/BACK 的处理：只有 `Speaking/Connecting/Listening` 态才中止会话，`default`（Idle/待机）态直接 break。
+- 所以待机时按 HOME 没反应**不是 bug**；HOME 键的语义是"打断会话"，不是"回桌面"。
+
+### 1.4 抓按键事件的正确姿势
+
+```bash
+# 设备无 getevent/od/timeout，但有 cat/hexdump/busybox
+adb shell 'cat /dev/input/event2'   # 配合本地 Python 解析 16 字节 input_event
+# struct: <iiHHI> = tv_sec, tv_usec, type, code, value
+# 只关心 type==1(EV_KEY) 且 value in (0,1,2)
+```
+- 注意：`cat` 会阻塞，抓取脚本要设超时并 kill 子进程，否则后台线程卡在 `read()` 退不出。
+
+---
+
+## 2. 音量 / OSD
+
+### 2.1 音量是 11 档 {0,4,8,...,40}，步进必须 4 ✅
+
+- 原生 sound 库会把音量量化到 4 的倍数，`±1/±2` 会被 `ceil(v/4)*4` 弹回原值，表现为"按键无效"。
+- 物理键与 MCP 语音工具统一走 `volume_adjust(±VOLUME_STEP)`（`api_server.c`），写 `/tmp/volume_osd` 供 stub 显示。
+
+### 2.2 音量显示的两个数据源（别混）
+
+| 显示位置 | 数据源 | 读取函数 |
+|---------|--------|---------|
+| 状态栏 `VOL:N` | `/tmp/sair_config.json` 的 `"volume"` | `launcher_stub.c:status_volume()` |
+| 音量 OSD 弹窗 | `/tmp/volume_osd`（内容 `"音量 单调时钟ms"`） | `launcher_stub.c:vol_osd_poll()` |
+
+- 两者都应随 `volume_adjust()` 更新。只改一个会导致"屏幕显示旧值"的假象。
+
+---
+
+## 3. 构建与验证
+
+### 3.1 本地 Mac 无法完整编译，语法验证靠桩头文件 ✅
+
+- 缺 `mqueue.h` / `sys/prctl.h` / `linux/input.h`，桩在 `/tmp/stub-mock/`（临时，重建见下）。
+- `main.c` 的 `uc_mcontext.arm_pc`/`arm_lr`/`arm_sp`、`sched_setscheduler`、`mount(5参数)` 报错是 **macOS/Linux 平台差异**，与业务改动无关，可忽略。
+- 真构建只走 GitHub Actions（push `develop` 触发 `build-and-sync`）。
+
+<details>
+<summary>桩头文件最小内容（/tmp/stub-mock）</summary>
+
+```c
+// mqueue.h
+typedef int mqd_t;
+struct mq_attr { long mq_flags, mq_maxmsg, mq_msgsize, mq_curmsgs; };
+// sys/prctl.h
+#define PR_SET_NAME 15
+int prctl(int, ...);
+// linux/input.h
+struct input_event { struct { long tv_sec; long tv_usec; } time;
+                     unsigned short type, code; int value; };
+#define EV_KEY 0x01
+#define EV_ABS 0x03
+#define BTN_TOUCH 0x14a
+```
+</details>
+
+### 3.2 产物核验三件套 ✅
+
+1. md5 与设备端一致（`md5sum` / macOS `md5 -q`）；
+2. `e_flags=0x05000200`（Python 读 ELF 偏移 36:40）——**soft-float，错了会 hard fault**；
+3. `strings` 确认新符号/日志串存在。
+
+### 3.3 分支与 CI 流程 ✅
+
+- 本地在 `dev` 分支开发，`origin/develop` 常有 CI 自动提交的产物 commit（领先）。
+- 提交前标准动作：`git stash` → `git rebase origin/develop` → `git stash pop` → `git commit` → `git push origin dev:develop`。
+- CI run 用 `gh run list --branch develop` 找 ID，`gh run view <id> --json status,conclusion` 查结果，产物用 `gh run download <id> -n firmware -D <dir>`（注意产物在 `assistant/build/sair` 子目录）。
+
+---
+
+## 4. 部署与运行
+
+### 4.1 sair 被 kill 后不会自动拉起，必须整机 reboot ✅
+
+- `resp` 只守护 launcher（stub），不守护 sair；sair 由 patched `manager` 在开机时拉起。
+- 运行时 `killall sair` 后 manager 不会重拉 → 更新 sair 后必须 `adb shell reboot`，等 manager 按开机流程拉起新二进制。
+- 更新前先备份当前 sair（如 `cp sair sair.bak-xxx`），并记录 md5。
+
+### 4.2 部署通道与回退 ✅
+
+- PATH 注入 `/var/upgrade` + manager wrapper + `mount --bind` 实现 launcher 替换。
+- `DISABLE_B` 回退开关；完整备份在 `backup/device-snapshot-20261221-1835/`（含 `restore.sh` / `verify.sh`），出问题随时恢复。
+- vfat 上文件必须 LF 换行，否则 `#!/bin/sh\r` 报 not found。
+
+### 4.3 更新 launcher_new 必须原地覆盖 ✅
+
+- 用 `cat tmp > launcher_new` 或重新 bind，否则 resp 拉起旧 inode。
+
+---
+
+## 5. 待补充（后续任务踩坑请追加）
+
+- （暂无）
+
+---
+
+## 附：本次音量键修复的教训一句话版
+
+> **照搬 fork 常量 = 白干一轮。设备原始事件 + 日志才是真相；语音能调按键不能调，问题必在输入链路；改完必须实测确认，不能只看编译通过。**
