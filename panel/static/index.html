@@ -92,6 +92,25 @@
                 </div>
                 <div id="adbSairProgress" class="deploy-progress" style="display:none;margin-top:8px"><span id="adbSairProgressLabel" class="progress-label-inline">准备中...</span><span class="progress-bar-inline"><span id="adbSairBar" class="progress-fill-inline" style="width:0%"></span></span></div>
               </div>
+              <div class="deploy-item">
+                <div class="deploy-item-header">
+                  <span class="deploy-item-name">启动器 (Launcher)</span>
+                  <span id="adbLauncherStatus" class="svc-status svc-unknown">未检测</span>
+                </div>
+                <div class="deploy-item-actions">
+                  <button class="btn btn-ghost btn-sm" onclick="adbLauncherRefresh()" id="btnLauncherRefresh">刷新状态</button>
+                  <button class="btn btn-primary btn-sm" onclick="adbLauncherPick('launcher')">部署 launcher_new</button>
+                  <button class="btn btn-primary btn-sm" onclick="adbLauncherPick('manager')">部署 manager_patched</button>
+                  <button class="btn btn-ghost btn-sm" onclick="adbLauncherRollback('launcher')">回滚 launcher</button>
+                  <button class="btn btn-ghost btn-sm" onclick="adbLauncherRollback('manager')">回滚 manager</button>
+                </div>
+                <div id="adbLauncherInfo" class="deploy-info" style="margin-top:6px;font-size:12px;color:var(--text-muted, #889)">点击「刷新状态」查看 md5 / 版本 / 注入模式</div>
+                <div class="deploy-item-actions" style="margin-top:6px">
+                  <button class="btn btn-danger btn-sm" onclick="adbLauncherMode(true)" id="btnLauncherFactory">切回原厂</button>
+                  <button class="btn btn-accent btn-sm" onclick="adbLauncherMode(false)" id="btnLauncherInject">恢复注入</button>
+                </div>
+                <input type="file" id="launcherFileInput" style="display:none" onchange="adbLauncherDeploy(this)" />
+              </div>
             </div>
             <div class="section-overlay" id="adbAssistantOverlay" style="display:none"><div class="spinner"></div></div>
           </section>
@@ -677,6 +696,6 @@
   </div>
 </div>
 
-<script src="/app.js?v=53"></script>
+<script src="/app.js?v=54"></script>
 </body>
 </html>
