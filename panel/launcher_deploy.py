@@ -91,6 +91,14 @@ def _swap_command(src_name, bin_path):
     !!!必须先停 resp：否则 kill launcher 后 resp 会立刻用旧 inode 重拉，仍占用文件。
     !!!用 cat > 原地保留 inode：/usr/bin/launcher 开机 bind 到该 inode，mv/rm 会断开 bind。
 
+    !!!严禁在 kill 与 cat 之间 sleep（2026-12-21 实测踩坑）：
+        patched manager 收到 MSG_LAUNCHER_HAS_EXITED 会执行 `resp &`（补丁点 0x34af），
+        新 resp 立即把 launcher 重拉、重新 mmap 旧 inode。若 kill 后 sleep 1，
+        这 1 秒足够 manager→resp→launcher 完成重拉，cat 仍报 Text file busy。
+        正解：kill 后立刻 cat，压缩重拉窗口；实测无 sleep 时 SWAP_OK 稳定成功。
+        为稳妥，杀完用 `while pidof ...; do kill -9 ...; done` 短循环压制重拉，
+        但必须在同一条 adb shell 内、cat 之前完成，不能 sleep 让出时间。
+
     覆盖后不在此处拉起进程：从 adb shell 启动的后台进程（nohup &）会随 shell
     会话退出被杀（实测确认），无法可靠恢复 resp。统一由调用方整机 reboot，
     让 manager wrapper 按开机流程重新执行 S1/S2 bind 并拉起 launcher —— 这也是
@@ -100,7 +108,6 @@ def _swap_command(src_name, bin_path):
         "cd /var/upgrade && "
         "kill -9 $(pidof resp) 2>/dev/null; "
         "kill -9 $(pidof launcher) 2>/dev/null; "
-        "sleep 1; "
         "cat %s > %s && echo SWAPPED_OK && md5sum %s" % (src_name, bin_path, bin_path)
     )
 
