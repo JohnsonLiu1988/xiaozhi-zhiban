@@ -745,6 +745,154 @@ async function adbRemoveXwebd() {
     else toast('卸载失败', 'error');
 }
 
+// ==================== Launcher Deploy (T4.4) ====================
+
+function _launcherSetStatus(text, cls) {
+    var el = $('adbLauncherStatus');
+    if (!el) return;
+    el.textContent = text;
+    el.className = 'svc-status ' + (cls || 'svc-unknown');
+}
+
+async function adbLauncherRefresh() {
+    if (!S.adb || !S.adb.connected) { toast('请先连接 ADB 设备', 'error'); return; }
+    _launcherSetStatus('检测中...', 'svc-unknown');
+    var r = await api('/api/adb/launcher-status?serial=' + encodeURIComponent(S.adb.serial || ''));
+    var info = $('adbLauncherInfo');
+    if (!r.ok) {
+        _launcherSetStatus('未注入', 'svc-unknown');
+        if (info) info.textContent = r.error || '查询失败';
+        return;
+    }
+    var L = r.launcher || {}, M = r.manager || {};
+    var modeTxt = r.mode === 'factory' ? '原厂' : '注入态';
+    _launcherSetStatus(modeTxt, r.mode === 'factory' ? 'svc-off' : 'svc-on');
+    if (info) {
+        info.innerHTML =
+            '模式: <strong>' + modeTxt + '</strong> · 版本: ' + (L.version || '?') +
+            ' · pid: ' + (L.pid || '无') + '<br>' +
+            'launcher md5: ' + (L.md5 || '无').slice(0, 8) +
+            (L.backup_md5 ? ' (备份 ' + L.backup_md5.slice(0, 8) + ')' : ' (无备份)') + '<br>' +
+            'manager md5: ' + (M.md5 || '无').slice(0, 8) +
+            (M.backup_md5 ? ' (备份 ' + M.backup_md5.slice(0, 8) + ')' : ' (无备份)') +
+            ' · crash: ' + (r.boot_crash || '0');
+    }
+}
+
+// 选择本地二进制文件 → 记录当前 target → 触发部署
+var _launcherTarget = 'launcher';
+function adbLauncherPick(target) {
+    if (!S.adb || !S.adb.connected) { toast('请先连接 ADB 设备', 'error'); return; }
+    _launcherTarget = target;
+    var input = $('launcherFileInput');
+    input.accept = '';
+    input.value = '';
+    input.click();
+}
+
+async function adbLauncherDeploy(input) {
+    if (!input.files || !input.files.length) return;
+    var file = input.files[0];
+    var target = _launcherTarget;
+    var label = target === 'launcher' ? 'launcher_new' : 'manager_patched';
+    if (!await showConfirm('部署 ' + label + ' 到设备？\n\n文件: ' + file.name +
+        '\n大小: ' + (file.size / 1024).toFixed(0) + ' KB' +
+        '\n\n流程: 上传 → md5 校验 → 备份 → 原地覆盖。\n成功后需整机重启生效。')) {
+        input.value = ''; return;
+    }
+    var info = $('adbLauncherInfo');
+    if (info) info.textContent = '部署中: 上传 ' + file.name + ' ...';
+    var fd = new FormData();
+    fd.append('target', target);
+    fd.append('serial', S.adb.serial || '');
+    fd.append('file', file);
+    var r;
+    try {
+        r = await api('/api/adb/launcher-deploy', { method: 'POST', body: fd });
+    } catch (e) { input.value = ''; toast('部署请求失败: ' + e.message, 'error'); return; }
+    input.value = '';
+
+    var steps = (r.steps || []).map(function(s) {
+        return (s.ok ? '✓ ' : '✗ ') + s.name + ': ' + s.detail;
+    }).join('\n');
+    if (r.ok) {
+        var rbTxt = r.reboot_required ? '需整机重启生效' : 'resp 将自动拉起新程序';
+        if (info) info.textContent = '部署成功 ' + (r.md5 || '').slice(0, 8) + ' · ' + rbTxt;
+        toast(label + ' 部署成功 · ' + rbTxt, 'success');
+        if (await showConfirm('部署成功（' + rbTxt + '）。' +
+            (r.reboot_required ? '\n建议立即重启使新程序生效。' : '\n通常无需重启；如界面未刷新可手动重启。') + '\n\n' + steps)) {
+            await api('/api/adb/reboot', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ serial: S.adb.serial }),
+            });
+            toast('设备重启中...', 'info');
+            if (typeof adbWaitForReconnect === 'function') setTimeout(adbWaitForReconnect, 1500);
+        }
+        adbLauncherRefresh();
+    } else {
+        if (info) info.textContent = '部署失败: ' + (r.error || '未知错误');
+        toast('部署失败: ' + (r.error || ''), 'error');
+        if (steps) showConfirm('部署失败详情:\n\n' + steps);
+    }
+}
+
+async function adbLauncherRollback(target) {
+    if (!S.adb || !S.adb.connected) { toast('请先连接 ADB 设备', 'error'); return; }
+    var label = target === 'launcher' ? 'launcher_new' : 'manager_patched';
+    if (!await showConfirm('回滚 ' + label + ' 到设备上的备份版本？\n\n流程: 停进程 → 原地覆盖 → 整机重启。\n成功后需重启生效。', { danger: true })) return;
+    var r = await api('/api/adb/launcher-rollback', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ serial: S.adb.serial, target: target }),
+    });
+    if (r.ok) {
+        var rbTxt2 = r.reboot_required ? '需整机重启生效' : 'resp 将自动拉起旧程序';
+        toast(label + ' 已回滚 · ' + rbTxt2, 'success');
+        if (await showConfirm('回滚成功（' + rbTxt2 + '）。' +
+            (r.reboot_required ? '\n建议立即重启。' : '\n通常无需重启。') )) {
+            await api('/api/adb/reboot', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ serial: S.adb.serial }),
+            });
+            toast('设备重启中...', 'info');
+            if (typeof adbWaitForReconnect === 'function') setTimeout(adbWaitForReconnect, 1500);
+        }
+        adbLauncherRefresh();
+    } else {
+        toast('回滚失败: ' + (r.error || ''), 'error');
+    }
+}
+
+async function adbLauncherMode(factory) {
+    if (!S.adb || !S.adb.connected) { toast('请先连接 ADB 设备', 'error'); return; }
+    var msg = factory
+        ? '切回原厂模式？\n\n将建立 DISABLE_B 标记，重启后 wrapper 跳过注入，走原厂桌面。\n这是可逆操作（用「恢复注入」切回）。'
+        : '恢复注入模式？\n\n将删除 DISABLE_B 标记，重启后 wrapper 重新执行 S1/S2 bind，恢复到 launcher-stub。';
+    if (!await showConfirm(msg, { danger: factory })) return;
+    var r = await api('/api/adb/launcher-mode', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ serial: S.adb.serial, factory: factory }),
+    });
+    if (r.ok) {
+        toast(r.message || '模式已切换，需重启生效', 'success');
+        if (await showConfirm('模式已切换。是否立即重启设备生效？')) {
+            await api('/api/adb/reboot', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ serial: S.adb.serial }),
+            });
+            toast('设备重启中...', 'info');
+            if (typeof adbWaitForReconnect === 'function') setTimeout(adbWaitForReconnect, 1500);
+        }
+        adbLauncherRefresh();
+    } else {
+        toast('切换失败: ' + (r.error || ''), 'error');
+    }
+}
+
 async function adbDeploySair(mode) {
     if (!await showConfirm('确定部署语音助手？\n\n部署过程中设备将重启一次')) return;
     var progress = $('adbSairProgress');

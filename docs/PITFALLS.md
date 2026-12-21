@@ -20,6 +20,7 @@
 5. **语音能调、按键不能调 → 问题一定在按键输入链路，不在 sound 库。** 善用"能工作的路径"做对照，快速缩小范围。
 6. **本地 Mac 无法完整编译**：用桩头文件做语法验证，真构建一律走 GitHub Actions；产物必须核验 `e_flags=0x05000200`（soft-float）。
 7. **"条件不满足而跳过动作"时，绝不要清除状态标志。** 标志 = "欠着一个待办"，清了就永远漏做。两种情况都要验证：动作发生时、以及"本该发生却被跳过"后条件重新满足时（见 §4.4 黑屏坑）。
+8. **原地覆盖设备上的可执行文件：先停进程，再 `cat >`，最后 reboot。** 直接 `cat >` 报 `Text file busy`（进程映射中）；`adb shell nohup &` 起的后台进程会随会话被杀，别指望它恢复守护（见 §4.5/§4.6）。
 
 ---
 
@@ -155,6 +156,20 @@ struct input_event { struct { long tv_sec; long tv_usec; } time;
   - 复现全过程（`/tmp/bl_monitor.log` 每 3s 采样）：`19:57:27 screen off (bl saved=200)` → `19:57:32 bl=0` → 口播 `20:00:48 检测到唤醒! type=0` + `screen wake (owner=0)` → `20:00:50 bl=200` → 会话结束 `20:01:07 owner session=0`，亮度保持 200 不再回 0。
   - **修复前对照**：`19:46:17 screen wake (owner=1)` → 亮度永久 0；**修复后**：`20:00:48 screen wake (owner=0)` → 亮度自动 0→200。
 - **教训**：**"跳过动作"时不要顺手清掉状态标志** —— 标志代表"欠着一个待做的事"，清了就等于把欠账抹掉。互斥双方谁持有资源，就在释放方做恢复，且恢复条件必须完整保留到那一刻。
+
+### 4.5 覆盖运行中的二进制报 `Text file busy`，必须先停进程 ✅ 实测（2026-12-21）
+
+- **现象**：面板部署卡实测 `cat tmp > /var/upgrade/launcher_new` 报 `/bin/sh: can't create /var/upgrade/launcher_new: Text file busy`，覆盖失败。
+- **根因**：运行中的进程已把该可执行文件映射进内存（mmap），Linux 禁止写入正被执行的 inode。fork 的 `deploy_manager.py::_swap_command` 会先 kill 进程再覆盖，照搬设计时漏掉这步就会踩坑。
+- **正解**：原地覆盖前先停守护与进程：`kill -9 $(pidof resp); kill -9 $(pidof launcher); sleep 1; cat tmp > launcher_new`（`panel/launcher_deploy.py::_swap_command`）。resp 必须先停，否则 kill launcher 后它会立刻用旧 inode 重拉、仍占用文件。
+- **教训**：**"原地覆盖可执行文件"三要素缺一不可** —— 停进程释放 inode + `cat >` 保留 inode + 覆盖后统一 reboot 恢复。
+
+### 4.6 `adb shell` 里 `nohup &` 启动的后台进程会随会话退出被杀 ✅ 实测（2026-12-21）
+
+- **现象**：部署覆盖后用 `nohup /var/upgrade/resp /dev/null >/dev/null 2>&1 &` 尝试恢复守护，`adb shell` 命令返回后 resp 随即消失，launcher 没被拉起（pid 空）。
+- **根因**：通过 `adb shell` 启动的后台进程属于该 shell 会话的进程组，会话结束时被一并终止；`nohup` 只忽略 HUP，挡不住进程组清理。
+- **正解**：部署/回滚覆盖后**不尝试从 adb shell 恢复守护**，统一 `reboot`，让 manager wrapper 按开机流程重新执行 S1/S2 bind 并拉起 launcher（本项目历次部署一直这样做）。此前 24h 监控脚本用 nohup 也是同样原因失败，改用 host 端后台任务才成功。
+- **教训**：**设备端要长期存活的进程，交给开机流程/reboot，别指望 adb shell 的 `nohup &`**。
 
 ---
 

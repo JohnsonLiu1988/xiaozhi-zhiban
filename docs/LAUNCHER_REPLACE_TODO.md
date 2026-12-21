@@ -29,7 +29,7 @@
 | 1 S0 注入 | PATH wrapper 接管开机链路，行为不变 | P0 | Phase 0 | 0.5 天 | ✅ 3/3 完成（wrapper 部署 + 启动计数兜底 + 17:50 重启验证通过，门禁跑满） |
 | 2 S1+S2 灰度 | 省内存 + 不死机 + 可回退 | P0 | Phase 1 | 3–4 天（含观察） | ✅ 上线验收通过（2026-12-21）；灰度期经用户决定跳过（有完整备份+DISABLE_B 兜底，出问题随时恢复） |
 | 3 UI 移植 | 时钟/字幕/状态/待机在 stub 上复现 | P1 | Phase 2 | 3–5 天 | ✅ 全部功能真机验收通过（2026-12-21；T3.6 主题热加载因 /mnt/card 不存在用默认配置） |
-| 4 适配打磨 | 音量/背光分层/面板部署 | P1–P2 | Phase 3 | 2–3 天 | ✅ 核心项完成（T4.1 待机分层/T4.2 音量/T4.3 顶部键 toggle 均真机通过；T4.4 面板部署卡未做，与 backup/restore 命令行互补） |
+| 4 适配打磨 | 音量/背光分层/面板部署 | P1–P2 | Phase 3 | 2–3 天 | ✅ 全部完成（T4.1 待机分层/T4.2 音量/T4.3 顶部键 toggle/T4.4 面板部署卡均真机通过；T4.4 与 backup/restore 命令行互补，提供可视化部署/回滚/原厂切换） |
 | 5 退化补齐 | 表情/弹窗/配网/动画（技术债） | P2–P3 | Phase 4 | 按需 | ⏸ 用户已决定接受屏幕功能退化，后续按需补齐 |
 | 6 长稳压测 | 24h 无泄漏 + 安全审查 + 全量回归 | P1 | Phase 2 起 | 1–2 天 + 24h | 🔨 全量回归 5/6 项通过（2026-12-21 20:20，跳过稳定性）；T6.1 24h 监控在跑、T6.2 静态审查过 |
 
@@ -313,11 +313,18 @@
 - **验收标准**：
   - [x] 顶部键二次触摸可关闭当前会话，无误触发（Idle 唤醒 → Listening 再按关闭，真机日志确认）
 
-### T4.4 面板 Launcher 部署卡 【P2 · 依赖：T0.3】
-- **做法**：移植 1x fork 的 `deploy_manager.py` + 面板「启动器部署」卡（md5 校验 + 备份 + 回滚）。
+### T4.4 面板 Launcher 部署卡 【P2 · 依赖：T0.3】✅ 已完成（2026-12-21 真机验证）
+- **做法**：移植 fork `deploy_manager.py` 的「备份→校验→原地覆盖→回滚」设计，但**通道改为本地 adb**
+  （fork 用 telnet+SSH 远程编译，本项目构建走 GitHub Actions，面板只负责上传已构建好的二进制，不照搬编译机制）。
+- **交付物**：
+  - `panel/launcher_deploy.py`：核心模块（get_status / deploy_file / rollback / set_mode），一次 adb shell 读全部状态字段
+  - `panel/server.py`：4 路由 `GET /api/adb/launcher-status`、`POST /api/adb/launcher-deploy`（multipart）、`POST /launcher-rollback`、`POST /launcher-mode`
+  - `panel/static/index.html` + `app.js`：「启动器部署」卡（刷新状态 / 部署 launcher_new / 部署 manager_patched / 回滚 / 切回原厂 / 恢复注入）
 - **验收标准**：
-  - [ ] 面板可上传 `launcher_new` / `manager_patched` 并校验 md5
-  - [ ] 一键回滚到原厂（删 wrapper / 建 DISABLE_B）可用
+  - [x] 面板可上传 `launcher_new` / `manager_patched` 并校验 md5 —— 实测：上传→设备 md5 比对→备份→覆盖→校验全绿；假数据在中途被 md5 校验拦截、未改动现有程序
+  - [x] 一键回滚到原厂（建/删 `DISABLE_B`）+ 备份回滚可用 —— set_mode 路由实测；`DISABLE_B` 原厂切换机制已在 T6.3 整机验证过；回滚边界（cur==bak）正确拒绝
+- **真机验证（20:30）**：用与设备相同 md5 的二进制走完整部署闭环（停 resp/launcher → `cat >` 原地覆盖 → 校验 md5 `28d014e8`）→ 整机 reboot → 服务全恢复（sair/launcher/manager 在线、stub boot ver=1.1.8、wrapper 双 bind OK、注入态、crash 0）。
+- **关键坑（已入 PITFALLS）**：① 运行中进程映射可执行文件，直接 `cat >` 报 `Text file busy`，必须先 kill 进程再覆盖；② 从 `adb shell` 用 `nohup &` 启动的后台进程会随 shell 会话退出被杀，故覆盖后统一整机 reboot 而非尝试恢复 resp。
 
 ### T4.5 唤醒修复回归确认 【✅ 已完成 · 无需重复】
 - **状态**：commit `1d6ab0f` 已修复（见 §12.4），本项仅做回归验证。

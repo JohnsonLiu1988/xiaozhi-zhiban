@@ -1288,6 +1288,78 @@ def _api_adb_xwebd_env(handler, xwebd, body, query):
     return check_xwebd_env(serial)
 
 
+@_api_route("GET", "/api/adb/launcher-status")
+def _api_adb_launcher_status(handler, xwebd, body, query):
+    """只读查询启动器/管理器部署状态（md5/版本/进程/注入模式/备份）。"""
+    import launcher_deploy as ld
+    serial = query.get("serial", [None])[0] if query else None
+    if not is_adb_available():
+        return {"error": get_adb_status()["error"]}, 503
+    return ld.get_status(serial)
+
+
+@_api_route("POST", "/api/adb/launcher-deploy")
+def _api_adb_launcher_deploy(handler, xwebd, body, query):
+    """上传并部署 launcher_new / manager_patched（multipart）。
+
+    field: target=launcher|manager, serial=<可选>, file=<二进制>
+    返回 steps 逐步结果；成功需整机 reboot 生效。
+    """
+    import launcher_deploy as ld
+    content_type = handler.headers.get('Content-Type', '')
+    if 'multipart/form-data' not in content_type:
+        return {"error": "multipart/form-data required"}, 400
+    parsed = _parse_multipart(handler.headers, handler.rfile)
+    if not parsed or not parsed["filename"] or not parsed["data"]:
+        return {"error": "no file in form"}, 400
+    target = parsed["fields"].get("target", "launcher")
+    if target not in ("launcher", "manager"):
+        return {"error": "target must be launcher or manager"}, 400
+    serial = parsed["fields"].get("serial") or None
+    if not is_adb_available():
+        return {"error": get_adb_status()["error"]}, 503
+    logger.info("部署启动器组件: target=%s file=%s serial=%s", target, parsed["filename"], serial)
+    r = ld.deploy_file(parsed["data"], target, serial=serial, filename=parsed["filename"])
+    if r.get("ok"):
+        return r
+    return r, 500
+
+
+@_api_route("POST", "/api/adb/launcher-rollback")
+def _api_adb_launcher_rollback(handler, xwebd, body, query):
+    """从设备 .bak 回滚 launcher_new / manager_patched；成功需 reboot。"""
+    import launcher_deploy as ld
+    serial = body.get("serial") if body else None
+    target = body.get("target", "launcher")
+    if target not in ("launcher", "manager"):
+        return {"error": "target must be launcher or manager"}, 400
+    if not is_adb_available():
+        return {"error": get_adb_status()["error"]}, 503
+    logger.info("回滚启动器组件: target=%s serial=%s", target, serial)
+    r = ld.rollback(target, serial=serial)
+    if r.get("ok"):
+        return r
+    return r, 500
+
+
+@_api_route("POST", "/api/adb/launcher-mode")
+def _api_adb_launcher_mode(handler, xwebd, body, query):
+    """一键切换注入/原厂模式（建/删 DISABLE_B），需 reboot 生效。"""
+    import launcher_deploy as ld
+    serial = body.get("serial") if body else None
+    # 必须显式指定 factory，避免空请求误触发写操作（幂等但也应拒绝）
+    if not body or "factory" not in body:
+        return {"error": "factory field required (true=原厂 / false=注入)"}, 400
+    factory = bool(body["factory"])
+    if not is_adb_available():
+        return {"error": get_adb_status()["error"]}, 503
+    logger.info("切换启动器模式: factory=%s serial=%s", factory, serial)
+    r = ld.set_mode(factory, serial=serial)
+    if r.get("ok"):
+        return r
+    return r, 500
+
+
 @_api_route("POST", "/api/emergency-nuke")
 def _api_emergency_nuke(handler, xwebd, body, query):
     mode = body.get("mode", "adb") if body else "adb"
