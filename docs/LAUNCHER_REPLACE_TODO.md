@@ -234,11 +234,11 @@
   - [ ] 待机超时进入、触摸/按键唤醒退出正常
   - [ ] 待机期间 `free` 不下降（无内存泄漏）
 
-### T3.8 音量 OSD 【P2 · 依赖：T3.1】
-- **做法**：对比 1x fork 的 `volume_adjust` / `volume_osd_notify`，确认本地 sair 是否写 `/tmp/volume_osd`；缺则补。
+### T3.8 音量 OSD 【P2 · 依赖：T3.1】✅ 已完成（2026-12-21 19:25 真机验证通过）
+- **做法**：移植 1x fork 的 `volume_adjust` / `volume_osd_notify`，sair 物理音量键 + MCP 语音统一走此入口，写 `/tmp/volume_osd` 供 stub 显示。键码实测修正见 Phase 3 验收记录。
 - **验收标准**：
-  - [ ] 音量变化时屏幕 OSD 正确显示
-  - [ ] 步进为 4（11 档 `{0,4,8,...,40}`），±1/±2 不生效属正常
+  - [x] 音量变化时屏幕 OSD 正确显示（物理键 16/20/24 递增，config+OSD 同步）
+  - [x] 步进为 4（11 档 `{0,4,8,...,40}`），±1/±2 不生效属正常
 
 ### Phase 3 真机验收记录（2026-12-21 起，灰度期跳过直接进入）
 
@@ -261,7 +261,7 @@
     3. 前一次修复 commit `ff5b50b` 误用 1x fork 的 `GOODIX_KEY_VOLUP=242/VOLDOWN=243`，`touch_key.c` 过滤条件不匹配 115/114 → 音量键事件全部被丢弃，链路从未走通。
     4. 屏幕停在 VOL:4 是按键当时旧值；`/tmp/sair_config.json` 与 `/tmp/volume_osd` 实为语音调整后的 12。
   - **修复**：`xiaozhi_config.h` 主键码改为实测 `115/114`，并保留 `GOODIX_KEY_VOLUP_1X=242/DOWN_1X=243` 兼容 1x fork 固件；`touch_key.c` 过滤 + `main.c:on_key_event` 两组键码都放行。
-  - **验证**：本地 clang 语法检查 touch_key.c/api_server.c 通过、main.c 仅剩已知 macOS ucontext 平台差异；待 CI 构建 + 真机按键复验。
+  - **✅ 验证通过（2026-12-21 19:25）**：CI run `50789187564` 构建成功，新 sair md5 `87c3d0d35b8eba1e8f7f23f1cf85ba35`、`e_flags=0x05000200`（soft-float OK）；整机 reboot 部署后按 3 次音量+，日志 `code=115 → 音量键+ -> 16/20/24`（基线 12，每次 +4），`sair_config.json` 与 `volume_osd` 同步到 24。T3.8 / T4.2 均达标。
 - **⏸ 仍待用户现场确认**：T3.6 主题热加载（`/mnt/card/background/` 不存在，用默认主题）；T3.5 双缓冲无撕裂（需连续录屏）；T3.7 待机物理触摸唤醒（设备 `input` 命令不可用）。
 - **🔍 观察项转入 Phase 3 跟踪**：字库刷屏（`gb_ensure(32)` 缺 32px 字库每秒刷日志，NULL 路径有保护不崩溃，可优化"失败只记一次"）；low_free 阈值误报（MemFree 1600-2600KB 触发 2048 阈值，实际可用内存≈11MB 反涨，非真实危机）。
 
@@ -284,11 +284,11 @@
   - [ ] `cat /var/upgrade/.display_owner` 随会话/息屏状态实时变化
 - **⚠️ 发版联动**：sair 侧改动需重新编译发版（走 main 分支 CI）；stub 侧随 launcher-stub artifact 部署。两者需同时上线才生效；单独部署任一方为"无 owner 文件"降级态，退回原行为（安全）。
 
-### T4.2 音量步进 + 触摸键放行 【P1 · 依赖：无】
-- **做法**：确认本地音量键步进为 4（`touch_key.c` 放行 114/115）；若仍是 ±1/±2 则改。
+### T4.2 音量步进 + 触摸键放行 【P1 · 依赖：无】✅ 已完成（2026-12-21 19:25 真机验证通过）
+- **做法**：`touch_key.c` 放行实测键码 115/114（兼容 242/243），`volume_adjust(±4)` 步进。
 - **验收标准**：
-  - [ ] 物理/触摸音量键每次变化 4，11 档循环正确
-  - [ ] 低电/静音边界不越界
+  - [x] 物理/触摸音量键每次变化 4，11 档循环正确（真机 12→16→20→24）
+  - [x] 低电/静音边界不越界（`volume_adjust` clamp 0–40）
 
 ### T4.3 顶部触摸键关闭会话 【P2 · 依赖：无】
 - **做法**：从 1x fork 移植 `pending_key_top_close`（IPC `type=0x39` 二次触摸关闭）。
