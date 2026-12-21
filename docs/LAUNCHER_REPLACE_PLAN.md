@@ -492,7 +492,7 @@ md5 -q launcher_new
 | 功能 | 失效性质 | 根因（实测证据） |
 |------|---------|-----------------|
 | HOME「O」点亮回主屏 | **控制链路断**（非资源缺失） | 当前熄屏是 stub 自待机 (`21:38:45 standby screen off` / `screen off (bl saved=400 owner=0)`)，owner 全 0 说明 sair 未接管。HOME 键 `code=102` 在 `touch_key.c` 先调 sair 的 `display_ctrl_notify_input()`，但 sair 的 `g_dc.screen_off=0`（它没息屏）→ 返回 0 不点亮；按键继续透传到 `process_pending_key`，Idle 态 `default: break` 无动作。日志一长串 `HOME键, 当前状态 Idle` 即此死循环。**点亮链路本身是通的**（音量/状态/字幕变化都能通过 stub 主循环 `active → 退出待机 → bl_set` 点亮，黑屏修复后已验证）。 |
-| 开机/关机动画 + 音效 | **渲染主体缺失** | 资源**全在设备上**：`start.swf`(28KB)、`shut_down.swf`(16KB)、`boot_push.res`(3.2MB)、引擎 `libeasy_swf.so` + `libgui.so`（均在 `/usr/lib`）。但播放主体是**原厂 launcher**，已被 stub 替换。开机侧 `boot_push.so` 靠 IPC `0x174` 广播触发，sair 的 `boot_push_disable_enabled()` 还主动抑制它；关机侧 `platform_power_shutdown_elegant()` 广播 `MSG_SHORTCUT_POWER(63,200)`，代码注释明确"launcher 收到后播 shut_down.swf"，而 stub 不接收该消息也无权播 SWF。音效素材**未找到**（`poweron/`、`poweroff/` 目录为空）。 |
+| 开机/关机动画 + 音效 | **渲染主体缺失** | 资源**全在设备上**：`start.swf`(28KB)、`shut_down.swf`(16KB)、`boot_push.res`(3.2MB)、引擎 `libeasy_swf.so` + `libgui.so`（均在 `/usr/lib`）。但播放主体是**原厂 launcher**，已被 stub 替换。开机侧 `boot_push.so` 靠 IPC `0x174` 广播触发，sair 的 `boot_push_disable_enabled()` 还主动抑制它；关机侧 `platform_power_shutdown_elegant()` 广播 `MSG_SHORTCUT_POWER(63,200)`，代码注释明确"launcher 收到后播 shut_down.swf"，而 stub 不接收该消息也无权播 SWF。~~音效素材未找到~~ **2026-12-22 修正**：`poweron/` 含 `poweron.res`(1.2MB)+`poweron.sty`，设备上另有 `say_hi_wav/quit.wav`(3.28s)、`tts_hi_0..5.wav`、`key_tones/keytone1.wav`，均已备份至 `backup/boot-logo/`；开机静态 LOGO 由 uboot 从 MISC 分区 `/dev/nand0p1` 的 `BOOT_LOG.BMP`(304041B, gzip+480×800 BMP) 显示，不受 stub 影响。详见 `docs/RESEARCH-开关机链与开源参考项目逆向.md`。 |
 | 召唤语音助手动画 | **渲染主体缺失 + 触发点已具备** | `recognize.swf`(23KB) 及全套表情 SWF 在，原厂由 launcher 在唤醒时播放；stub 唤醒时只显示文字状态（`STATE:xxx` + 字幕）。**触发时机不是问题**——stub 已能通过 `status_sair()` 检测状态变化置 `active`。 |
 
 ### 12.6.2 难度分级与方案
@@ -510,6 +510,14 @@ md5 -q launcher_new
 3. **最后开关机动画音效**（高）：仅做开机静态 LOGO，关机维持技术债 T5.4。
 
 > 三项均属 Phase 5 退化补齐（技术债），不在"替换 launcher"主线内——主线 Phase 0–4 已完成。每项落地后必须回归 Phase 6.3 全量验收，不得破坏语音/面板/字幕主链路。对应 TODO：T5.6（HOME 点亮）、T5.7（唤醒动画）、T5.8（开关机动画音效）。
+
+### 12.6.4 2026-12-22 深入调研后的修订（重要）
+
+基于 `docs/1X-外观与按键功能速查.md` 与 `docs/RESEARCH-开关机链与开源参考项目逆向.md`（含原厂 MISC LOGO dump、MCP `self.poweroff` 链、zhiban-ui / xiaohua-os 逆向），对上述评估作三点修订：
+
+1. **音效素材不缺失**：原厂 `poweron.res`、`say_hi_wav/*`、`key_tones/keytone1.wav` 全部已备份本地；开机静态 LOGO 由 uboot 显示，始终正常。
+2. **关机动画并非绝对不可达**：`zhiban-ui/mp_cli` 用 `SIGSTOP` + `msg_blocked=1` + 清零 `wdt_deadline` **暂停**原厂 launcher（而非 bind 替换），保留进程，关机前 `SIGCONT` 即可恢复 `63,200` 原生关机动画链。这是比逆向 SWF 引擎更廉价的第三条路，但需变更 S1/S2 bind 架构并重跑 Phase 6 全量回归。
+3. **T5.8 推荐降级方案**：不改架构的前提下，stub 自绘「正在关机」横幅 + 播已备份 `quit.wav`，开机自绘 3–5s 动画 + 播 `tts_hi_0.wav`（参考 xiaohua-os 的 `/mnt/udisk/xiaohua_boot.mp4` ~5s 可跳过模式）。T5.7 可直接移植 `zhiban-ui/src/voice_hud.c` 的 7 态机 + 120ms 7 柱声波 HUD 思路。
 
 ---
 

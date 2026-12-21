@@ -1,0 +1,219 @@
+# 开机 / 关机链深度调研与开源参考项目逆向
+
+> 建立日期：2026-12-22。目标：为 T5.7（唤醒动画）、T5.8（开关机动画音效）提供可落地的技术路径。  
+> 调研对象：本设备原厂固件实测 dump、MCP `self.poweroff` 链、`zhiban-ui`、`xiaohua-os-8.17.0-gs705b-public`。
+
+---
+
+## 一、原生开机画面与声音加载流程（已实测 dump）
+
+### 1.1 开机三阶段链
+
+```
+① uboot 阶段
+   /dev/nand0p1 (MISC 分区, FAT16)
+     └── BOOT_LOG.BMP  (gzip 压缩的 480×800 24bpp BMP, 304041 B)
+   → 解压后直接刷到 framebuffer，显示「智伴」蓝紫渐变静态 LOGO
+   → 与 Linux 用户态完全无关，stub 替换不影响这一阶段 ✅
+
+② 系统启动阶段
+   /var/upgrade/test.sh → boot_watchdog.sh --boot / manager / xwebd / sair
+   → 原厂 launcher 启动，加载 /usr/local/resource/poweron/s800480_style_1/poweron.res
+     与 /usr/local/resource/boot_push/boot_push.desktop（开机推送，IPC 0x174 触发）
+
+③ 用户态开机动画 / 音效阶段
+   /usr/local/resource/swf/start.swf (28711 B) + libeasy_swf.so + libgui.so
+   音效：/usr/local/resource/say_hi_wav/tts_hi_0..5.wav（开机问候）
+        /usr/local/resource/key_tones/keytone1.wav（按键音）
+        /usr/local/resource/say_hi_wav/quit.wav（退出/关机音）
+   → 播放主体是原厂 launcher；被 stub 替换后本阶段丢失 ❌
+```
+
+### 1.2 MISC 分区 FAT16 布局（本设备实测）
+
+只读 dump 命令（可重复执行）：
+
+```bash
+adb shell "dd if=/dev/nand0p1 of=/tmp/.misc_hdr_dump bs=512 count=16384"
+adb pull /tmp/.misc_hdr_dump /tmp/misc_hdr_dump.bin
+```
+
+解析结果（FAT16 `bps=512 spc=1 rsvd=1 nfats=1 nroot=512 spf=64`, `data_off=49664`）：
+
+| 文件 | 起始簇 | 大小 (B) |
+|---|---|---|
+| RAMDISK.IMG | 2 | 1411333 |
+| BATTERY_.BMP | 2759 | 302698 |
+| KERNEL.DTB | 3351 | 26464 |
+| UIMAGE | 3403 | 3558000 |
+| UENV.TXT | 10353 | 107 |
+| README.TXT | 10354 | 5 |
+| **BOOT_LOG.BMP** | **10355** | **304041** |
+
+- `BOOT_LOG.BMP` 起始扇区 = `49664/512 + (10355-2)×1 = 10450`，连续 594 扇区（304128 B）。
+- 解压后：`BM` 头，480×800，24bpp，offset=54，1152054 B。
+- **本设备原厂版 md5 = `0c0b089006b5ea2845ae9fd8170a4627`**；小花 OS 版 md5 = `31210b38fa313c84784f5982bfb26c04`。两者**同为 304041 B**，这是小花 OS 能原地替换的前提（长度校验严格相等）。
+
+### 1.3 本地备份产物
+
+| 文件 | 说明 |
+|---|---|
+| `backup/boot-logo/device_BOOT_LOG.BMP.gz` | 从设备 MISC dump 的原厂开机 LOGO（304041 B） |
+| `backup/boot-logo/device_BOOT_LOG.bmp` / `.png` | 解压后的 480×800「智伴」蓝紫渐变画面 |
+| `backup/boot-logo/xiaohua_BOOT_LOG.bmp` / `.png` | 小花 OS 版开机 LOGO（对照） |
+| `backup/boot-logo/audio/keytone1.wav` | 8000 Hz / 16-bit / mono / 0.12 s |
+| `backup/boot-logo/audio/quit.wav` | 16000 Hz / 32-bit / mono / 3.28 s |
+| `backup/boot-logo/audio/tts_hi_0.wav` | 32000 Hz / 32-bit / mono / 0.84 s（共 0–5 六个） |
+| `backup/boot-logo/audio/poweron.res` / `.sty` | 原厂开机资源包（头 `RES\x19\r\x00...`，1217685 B） |
+
+> 结论：**开机静态 LOGO 由 uboot 负责，始终正常，无需修复**；需要补的是 ③ 阶段的开机动画与问候音。原厂开机音效素材已全部备份在本地，不再"素材缺失"。
+
+---
+
+## 二、关机链对比与 `self.poweroff` 参考
+
+### 2.1 MCP `self.poweroff` 原生链（`device/assistant/src/mcp_handler.c` + `platform_power.c`）
+
+```c
+/* mcp_handler.c:388 */
+if (strcmp(name, "self.poweroff") == 0) {
+    platform_power_shutdown_elegant();  // 不播预置语音（id=10 是低电提醒，曾误播）
+}
+/* platform_power.c:216 */
+*(int *)msg = 63;        /* MSG_SHORTCUT_POWER */
+*(int *)(msg + 4) = 200; /* 子码：定时关机到期 */
+broadcast_msg(msg);
+/* 12s 兜底线程：system("poweroff -f") */
+```
+
+**原厂行为**：launcher 收到 `63,200` → 弹「定时关机」提示 `msgbox(40,5,7)` → 进关机场景播 `shut_down.swf`(16073 B) → manager 杀应用 → 断电。12s 时窗是实测值（过短会在动画中途 `poweroff -f` 打断）。
+
+**当前注入态问题**：`launcher_stub.c` **不接收 `broadcast_msg`**，这条广播发出去无人处理，只剩 12s 兜底硬关机 → **关机动画与提示音失效**。
+
+### 2.2 三种关机实现路线对比
+
+| 路线 | 代表 | 做法 | 动画/音效 |
+|---|---|---|---|
+| 原生广播 | MCP `self.poweroff` | `broadcast_msg(63,200)` 给原厂 launcher | 原厂有；stub 替换后失效 |
+| **SIGSTOP 暂停** | **zhiban-ui `mp_cli`** | 不替换 `/usr/bin/launcher`，改 `app_running_list_set_app_info` 置 `msg_blocked=1`、清零 `wdt_deadline`、`kill(pid, SIGSTOP)`；退出时 `SIGCONT` + `msg_blocked=0` | **原厂 launcher 仍在，关机前 resume 即可恢复原生动画链** |
+| 自绘直关 | xiaohua-ui / zhiban-ui `app_system_poweroff` | 显示「正在安全关机」横幅 → sync → 关背光 → `system("/sbin/poweroff \|\| poweroff -f \|\| sysrq")` | 自绘横幅，无 SWF |
+
+> 🔑 **对 T5.8 的重要修订**：此前 PLAN §12.6.2 判断「关机动画受限于 manager 直接 reboot，不可达」。zhiban-ui 的 `mp_cli pause_launcher` 证明存在**第三条路**——保留原厂 launcher 进程但暂停它，需要原生动画时再 `SIGCONT` + 解除 `msg_blocked`。这比纯逆向 SWF 引擎成本低得多，值得作为 T5.8 的首选评估方向（但会改变当前 S1/S2 bind 替换架构，需重新评估风险）。
+
+---
+
+## 三、`zhiban-ui` 逆向分析
+
+> 仓库：`https://github.com/JohnsonLiu1988/zhiban-ui`（作者「李明殊」），本地克隆在 `/tmp/zhiban-ui`。  
+> 规模：`zhiban-ui/src` 约 22000 行 C（40+ 文件），ARM 静态二进制 423696 B。
+
+### 3.1 架构与编译
+
+- **纯 framebuffer 桌面**：`fb_gfx.c` 用 `mmap /dev/fb0`，物理 800×800，逻辑 800×480（rot=1），软件双缓冲 + `FBIOPAN_DISPLAY`，内置 stb_truetype 字形缓存（512 槽）。
+- **交叉编译**：不走 buildroot，直接用 Zig 静态编译，避开了 uClibc soft-float 工具链问题：
+  ```bash
+  zig cc -target arm-linux-musleabihf -static -Os -s \
+    -std=gnu11 -ffunction-sections -fdata-sections -Isrc -Ithird_party \
+    -o build/zhiban_ui src/*.c -lm -lpthread -Wl,--gc-sections
+  ```
+- **部署**：`deploy.py` 生成 `run_ui.sh` + `boot_ui.sh`，追加到 `/var/upgrade/test.sh` 开机自启；等待 `goodix-ts` 与 `launcher` 就绪后再启动；把 `boot_watchdog.sh` 替换为只写存活标记的桩以禁用回退。
+
+### 3.2 直接可复用的实现
+
+| 模块 | 关键实现 | 对本项目价值 |
+|---|---|---|
+| `touch_input.c` | 直接读 `/dev/input/event2`：`KEY_HOME(102)` / `KEY_A(30)`，屏蔽 `value==2` 重复事件；`114/115/167` 交原生 msg_server | 印证我们的键码修正；`value==2` 过滤值得核对 |
+| `main.c` 待机/唤醒 | 熄屏写 `brightness=0` + `bl_power=4` + `/sys/class/input/input2/bl_onoff=0`；唤醒反向恢复并**吞掉唤醒手势**防误触 | 我们 T5.6 只写了 brightness，**按键背光 `bl_onoff` 未处理**；唤醒手势吞掉也值得借鉴 |
+| `main.c` 关机 | `show_power_banner` → `sync` → `usleep(800000)` → 关背光 → `/sbin/poweroff \|\| poweroff -f \|\| sysrq` | T5.8 自绘关机提示的现成模板 |
+| `voice_hud.c` | **完整唤醒动画 HUD**：读 `/tmp/sair_status.json` 的 `state` + tail `/var/upgrade/xiaozhi.log` 的 `[SUB]` 字幕；7 态机（IDLE/PENDING_WAKEUP/CONNECTING/LISTENING/SPEAKING/CLEANING/POST_HOLD）；120ms 刷新的 **7 柱声波动画**；「打断并说话」「结束对话」按钮；写 `/tmp/sair_cmd.json` | **T5.7 唤醒动画可直接移植思路**（我们 stub 已有 `status_sair()` 和字幕，缺的是自绘波形 HUD 与按钮） |
+| `sound_fx.c` | 纯数学生成 PCM（木鱼/叮/闹钟/骰子），经 pipe 喂给 `mp_cli pcm <sr>` 播放；另支持 HTTP MP3 下载与缓存 | 无需音频素材即可生成提示音，可用于 T5.8 音效兜底 |
+| `mp_cli.c` | `vol` / `pcm` / `cap` / `pause_launcher` / `resume_launcher`；通过 `dlopen libapplib.so` 操作 `app_running_list_*` 实现 SIGSTOP 暂停 | 见 §2.2，关机链关键 |
+| `ui_theme.c` | 令牌层（四套配色/间距/圆角/字号 + 5 个组合件），4×4 Bayer 抖动渐变壁纸 | 主题系统可参考，我们的 stub 走 theme.txt 热加载 |
+
+### 3.3 无关/不选部分
+
+ZhibanOS 自带 19 个应用页（时钟、天气、FM、绘本、电子书、老年模式、智能家居等，2.2 万行）远超本项目「替换 launcher + 识字应用」的范围；仅需抽取上述基础模块。
+
+---
+
+## 四、`xiaohua-os-8.17.0` 逆向分析
+
+> 路径：`/Users/johnson/Downloads/xiaohua-os-8.17.0-gs705b-public`（小花 OS 8.17.0 分享版，目标 GS705B）。  
+> 主体是**闭源二进制**（`xiaohua-ui` 1652788 B、`sair` 1666592 B、`pure_launcher` 10764 B），但安装器 `install.py`（71 KB）与 `manifest.json` 完全开放，包含大量高价值工程细节。
+
+### 4.1 开机画面与动画（直接回答"如何获取原生开机画面和声音加载流程"）
+
+小花 OS 把开机拆成**两段**，与 §1.1 完全吻合：
+
+1. **静态首屏**：`payload/boot_logo/boot_logo.bmp.gz`（304041 B）→ `install.py::patch_misc_boot_logo()` 原地替换 `/dev/nand0p1` 的 `BOOT_LOG.BMP`。
+   - `parse_misc_boot_logo_slot()` 严格校验 FAT16 头、文件长度必须相等、簇链必须连续、扇区不得与其他文件重叠。
+   - 写前从 MISC 读回当前 LOGO 备份到 `/mnt/udisk/.stock_boot_logo.bmp.gz`，写后 md5 回读校验。
+   - **这套解析算法已在本设备实测通过**（见 §1.2），我们若需定制开机 LOGO 可直接复用。
+2. **开机动画**：`payload/udisk/xiaohua_boot.mp4`（1491312 B）→ `/mnt/udisk/xiaohua_boot.mp4`，由 `xiaohua-ui` 播放。**使用指南**原文：「开机时先显示原厂智伴标志，随后小花全屏播放约 5 秒的动画，结束后淡入首页。触屏就绪后轻点一下即可跳过，松手也不会误点首页。闹钟响起或唤醒小花时，动画会提前结束。夜间安静模式下动画不出声。」
+3. **音效**：`payload/upgrade/say_hi_wav/tts_hi.wav`（53804 B，安装时复制为 `tts_hi_0..5.wav`）与 `quit.wav`（28204 B）→ `test.sh` 用 `mount --bind /var/upgrade/say_hi_wav /usr/local/resource/say_hi_wav` 覆盖原厂问候/退出音。
+
+> 💡 **关键启示**：不需要逆向闭源 SWF 引擎也能做出可跳过的开机动画——放一个 MP4 + 自绘淡入首页即可；声音用 `mount --bind` 替换 `say_hi_wav` 目录即可复用原厂播放链。
+
+### 4.2 启动与守护链
+
+| 文件 | 机制 |
+|---|---|
+| `test.sh` | 开机入口：可选 telnetd → `boot_watchdog.sh --boot` → bind `say_hi_wav` → 可选 xwebd → `sleep 16` 后拉起 `xiaohua-ui -d` |
+| `boot_watchdog.sh` | 崩溃计数 `.boot_crash_count`，3 次失败自动把注入文件移到 `.xiaohua-recovery` 并重启回原厂；开机 120s 后写 `.boot_alive_marker` 视为健康 |
+| `pure_launcher` | 极小的 launcher 替身（10764 B，zig clang 19 编译），消息循环 + `execv /usr/bin/launcher`，含 `Clean poweroff requested -> waiting key release & powering off`（真正恢复 `/usr/bin/launcher` 后 `poweroff -f`） |
+| `install.py` | 完整 ADB 装机器：机型指纹校验、manifest sha256/md5 校验、原子安装、备份/还原原厂、MISC LOGO 安全替换 |
+
+### 4.3 与本项目方案对比
+
+| 维度 | 本项目（stub） | zhiban-ui | xiaohua-os |
+|---|---|---|---|
+| 替换方式 | `mount --bind` 覆盖 `/usr/bin/launcher` | `SIGSTOP` 暂停原厂 launcher | `pure_launcher` 替身 + 恢复原厂 launcher 关机 |
+| 崩溃回退 | `.boot_crash_count` + wrapper `DISABLE_B` | 禁用 watchdog | `boot_watchdog.sh` 自动恢复 |
+| 开机动画 | 无（只有 uboot LOGO） | 无专门动画 | `/mnt/udisk/xiaohua_boot.mp4` (~5s 可跳过) |
+| 关机 | 12s 兜底 `poweroff -f` | 自绘横幅 + poweroff | 恢复原厂 launcher 后 `poweroff -f` |
+| 唤醒动画 | 文字状态 | `voice_hud.c` 自绘 7 柱波形 | 内置（闭源） |
+
+---
+
+## 五、结论与对 T5.7 / T5.8 的修订建议
+
+### 5.1 素材不再缺失（修正此前评估）
+
+此前 PLAN §12.6.2 记「音效素材缺失（poweron/、poweroff/ 目录为空）」，实测已推翻：
+- `poweron` 目录并非空，含 `poweron.res`(1.2 MB) + `poweron.sty`；
+- 设备上有 `key_tones/keytone1.wav`、`say_hi_wav/quit.wav`、`say_hi_wav/tts_hi_0..5.wav`；
+- 小花 OS 另有 `xiaohua_boot.mp4`、`tts_hi.wav`、`quit.wav`。
+以上均已备份在 `backup/boot-logo/`。
+
+### 5.2 T5.7 唤醒动画（中难度）— 建议直接移植 `voice_hud.c` 思路
+
+stub 已有 `status_sair()` 和字幕渲染，只需在 `draw_ui()` 增加：
+1. 状态细分（PENDING_WAKEUP / CONNECTING / LISTENING / SPEAKING / POST_HOLD）；
+2. 120ms 周期刷新的 7 柱正弦声波自绘；
+3. 「打断」「结束对话」触摸区域（复用现有触摸坐标解析）。
+不需接 SWF 引擎，成本可控、观感为自绘降级但功能完整。
+
+### 5.3 T5.8 开关机动画音效（高→中难度，重新评估）
+
+新增三条比「逆向 SWF 引擎」更廉价的可选路径：
+
+| 方案 | 开机 | 关机 | 风险 |
+|---|---|---|---|
+| **A：最小可用（推荐先做）** | uboot LOGO 已正常；stub 启动后自绘 3–5s 静态/帧动画 + 播已备份 `tts_hi_0.wav`（经 `platform_media_play_file`） | 收到 `63,200` 或 poweroff 前自绘「正在关机」横幅 + 播 `quit.wav` + 关背光 | 低，不改 bind 架构；但需给 stub 加消息接收或由 sair 写触发文件 |
+| **B：复用 MCP 关机链** | — | 让 stub 监听 sair 写 `/tmp/shutdown_req`（由 `platform_power_shutdown_elegant` 附带），播完动画再 `poweroff -f` | 中，需改 sair + stub，与 12s 兜底线程时序对齐 |
+| **C：切 SIGSTOP 暂停架构** | resume 原厂 launcher 播 `start.swf` | resume 原厂 launcher 播 `shut_down.swf` | 高，推翻 S1/S2 bind 架构，需重跑 Phase 6 全量回归 |
+
+**建议顺序**：先 A（+t5.7 复用同一套自绘波形/横幅框架），再视效果决定是否做 B；C 仅在用户强烈要求「100% 原厂动画」且愿意承担架构变更时才考虑。
+
+### 5.4 顺手可补的 T5.6 增强
+
+zhiban-ui 实证熄屏还写 `/sys/class/input/input2/bl_onoff`（按键背光），并在唤醒时吞掉唤醒手势防误触。当前 stub 的 T5.6 只恢复 LCD 背光，后续可补上按键背光与手势吞掉（低风险）。
+
+---
+
+## 六、参考文件索引
+
+- 本设备：`/dev/nand0p1` (MISC FAT16)、`/usr/local/resource/poweron/`、`/usr/local/resource/say_hi_wav/`、`/usr/local/resource/key_tones/`、`/usr/local/resource/swf/`
+- 本项目：`device/assistant/src/mcp_handler.c`、`platform_power.c`、`device/launcher-stub/launcher_stub.c`
+- zhiban-ui：`src/main.c`、`src/touch_input.c`、`src/voice_hud.c`、`src/sound_fx.c`、`src/fb_gfx.c`、`mp_cli/mp_cli.c`、`deploy.py`
+- xiaohua-os：`install.py`、`manifest.json`、`payload/upgrade/test.sh`、`payload/upgrade/boot_watchdog.sh`、`payload/upgrade/pure_launcher`、`使用指南.md`
