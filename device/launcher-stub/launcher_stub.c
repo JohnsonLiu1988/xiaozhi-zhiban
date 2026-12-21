@@ -1318,13 +1318,23 @@ static void draw_ui(void)
         return;
     }
     if (g_screen_off) {
-        g_screen_off = 0;
-        if (g_bl_off && !owner_is_active()) {
-            /* 仅当确实是 stub 自己熄的屏且 sair 未占用时，才恢复亮度 */
-            bl_set(g_bl_saved > 0 ? g_bl_saved : 200);
+        int owner = owner_is_active();
+        if (owner) {
+            /* owner 占用（会话中/已 bl_power 断电/MCP 主动息屏）期间 sair 独占
+             * bl_power，stub 不写 brightness。但必须保留 g_screen_off/g_bl_off
+             * 标志，等 owner 释放后恢复：否则 owner 释放时 g_bl_off 已被清零，
+             * 恢复条件 g_bl_off && !owner 永远不成立，brightness 永久停在 0
+             * → 黑屏（2026-12-21 19:46 实测：待机熄屏后语音唤醒，会话结束黑屏）。 */
+            /* 不清除标志、不写 brightness，等 owner 释放后的下一帧恢复 */
+        } else {
+            g_screen_off = 0;
+            if (g_bl_off) {
+                /* 仅当确实是 stub 自己熄的屏且 sair 已释放，才恢复亮度 */
+                bl_set(g_bl_saved > 0 ? g_bl_saved : 200);
+                g_bl_off = 0;
+            }
+            logmsg("screen wake (owner=0, saved=%d)", g_bl_saved);
         }
-        g_bl_off = 0;
-        logmsg("screen wake (owner=%d)", owner_is_active());
     }
     if (!lcd_on) {
         ioctl(fd, FB_LCD_ENABLE_IOCTL, 0);
