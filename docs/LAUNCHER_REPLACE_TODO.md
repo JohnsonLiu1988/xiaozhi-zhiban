@@ -296,10 +296,13 @@
   - [x] 物理/触摸音量键每次变化 4，11 档循环正确（真机 12→16→20→24）
   - [x] 低电/静音边界不越界（`volume_adjust` clamp 0–40）
 
-### T4.3 顶部触摸键关闭会话 【P2 · 依赖：无】
-- **做法**：从 1x fork 移植 `pending_key_top_close`（IPC `type=0x39` 二次触摸关闭）。
+### T4.3 顶部触摸键关闭会话 【P2 · 依赖：无】🔨 代码已部署，待真机按键验证
+- **做法**：从 1x fork 移植 `pending_key_top_close`（IPC `type=0x39` 二次触摸关闭）。核心是**基于会话状态 toggle**（非双击计数）：0x39 到来时若处于 Listening/Connecting/Speaking，置 `pending_key_top_close=1`；非会话态才走原唤醒 + 2s 冷却。**状态判断放在冷却判断之前**，避免冷却期关闭请求被误丢弃；主循环复用 `process_pending_key(..., "user_top_touch")` 收敛到 Cleaning。
+- **实施记录（2026-12-21 19:36）**：
+  - 改动 3 处：`app_context.h` 加 `pending_key_top_close` 字段；`main.c` 0x39 分支加会话态判断；主循环加 process_pending_key 调用。commit `3c36249`。
+  - CI run `50791660870` 构建成功，新 sair md5 `7f442f5c6d2a0ab946440080078f80c3`、`e_flags=0x05000200`、`strings` 含 `user_top_touch`；整机 reboot 部署，crash count 0、启动正常。
 - **验收标准**：
-  - [ ] 顶部键二次触摸可关闭当前会话，无误触发
+  - [ ] 顶部键二次触摸可关闭当前会话，无误触发（待真机按键验证：Idle 按一次唤醒 → 会话中再按一次关闭）
 
 ### T4.4 面板 Launcher 部署卡 【P2 · 依赖：T0.3】
 - **做法**：移植 1x fork 的 `deploy_manager.py` + 面板「启动器部署」卡（md5 校验 + 备份 + 回滚）。
