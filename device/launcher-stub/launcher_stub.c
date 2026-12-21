@@ -595,6 +595,8 @@ static int g_osd_active = 0;
 static uint64_t g_osd_until_ms = 0;
 static uint64_t g_vol_last_ts = 0;
 static int g_vol_evt = 0; /* 有新音量事件（区别于 OSD 显隐切换），用于活动检测 */
+static uint64_t g_key_last_ts = 0; /* T5.6: /tmp/key_activity 上次时间戳 */
+static int g_key_evt = 0;          /* T5.6: 有新按键活动（HOME 等），用于熄屏态点亮 */
 
 static uint64_t mono_ms(void)
 {
@@ -629,6 +631,30 @@ static int vol_osd_poll(void)
         changed = 1;
     }
     return changed;
+}
+
+/* T5.6: 读取 sair 写入的 /tmp/key_activity（格式 "source 单调时钟ms"），
+ * ts 变化即视为用户活动（HOME 键等）。目的：stub 自待机熄屏（brightness=0、
+ * owner 全 0）时，sair 的 display_ctrl 认为自己没息屏、notify_input 返回 0
+ * 不点亮，HOME 键又只走 process_pending_key 的 Idle default:break——两头都不
+ * 点亮。这里让 stub 直接感知按键活动，复用已验证的 active→退出待机→bl_set 链路。
+ * 只取时间戳、不解析 source，避免与音量 OSD / T4.3 顶部键 toggle 语义耦合。 */
+static void key_activity_poll(void)
+{
+    int fd = open("/tmp/key_activity", O_RDONLY);
+    if (fd >= 0) {
+        char b[96] = {0};
+        int n = read(fd, b, sizeof(b) - 1);
+        close(fd);
+        char src[32] = {0};
+        unsigned long long ts = 0;
+        if (n > 0 && sscanf(b, "%31s %llu", src, &ts) == 2 &&
+            ts != (unsigned long long)g_key_last_ts) {
+            g_key_last_ts = (uint64_t)ts;
+            g_key_evt = 1;
+            logmsg("key activity (%s)", src);
+        }
+    }
 }
 
 static void status_volume(char *out, int n)
@@ -1516,11 +1542,14 @@ static void *ui_thread(void *arg)
         health_tick();
         sub_clear_tick();
         int vchg = vol_osd_poll();
+        key_activity_poll();              /* T5.6: HOME 键等活动信号 */
         int vol_evt = g_vol_evt; /* 仅新音量事件算操作，OSD 到期不算 */
         g_vol_evt = 0;
+        int key_evt = g_key_evt; /* T5.6: 仅新按键活动算操作 */
+        g_key_evt = 0;
         time_t now = time(NULL);
         if (!last_act) last_act = now;
-        int active = vol_evt;
+        int active = vol_evt || key_evt;
         int need = vchg;   /* 音量 OSD 变化需重绘 */
         if ((ticks % 5) == 0) {
             char curst[36];

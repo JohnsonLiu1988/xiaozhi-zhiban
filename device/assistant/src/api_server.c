@@ -193,6 +193,18 @@ void volume_osd_notify(int vol)
     write_file_atomic("/tmp/volume_osd", buf, len);
 }
 
+/* T5.6: 用户活动信号（HOME 键等）——写 /tmp/key_activity 供 stub 在自待机
+ * 熄屏态点亮屏幕。stub 的 key_activity_poll() 读该文件，ts 变化即视为活动。
+ * 与音量 OSD 同构：sair 管输入、stub 管显示，互不侵入对方的背光域。 */
+void key_activity_notify(const char *source)
+{
+    char buf[96];
+    int len = snprintf(buf, sizeof(buf), "%s %llu\n",
+                       source ? source : "key",
+                       (unsigned long long)vol_now_ms());
+    write_file_atomic("/tmp/key_activity", buf, len);
+}
+
 /* 音量步进（原生 sound 库 0-40，11 档，步进 4）。
  * 返回实际音量值，失败返回 -1。物理音量键与 MCP 音量工具共用此入口。 */
 int volume_adjust(int delta)

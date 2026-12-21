@@ -482,6 +482,37 @@ md5 -q launcher_new
 
 ---
 
+## 12.6 屏幕功能退化深度评估（2026-12-21，用户反馈三项失效）
+
+> 背景：用户反馈原厂固件的三项屏幕功能在注入态下失效——① 按屏幕 HOME「O」键点亮回主屏；② 开机/关机动画音效；③ 召唤语音助手的动画。
+> 本节把"退化"从一句笼统结论拆成可执行的根因 + 难度 + 方案，供 Phase 5 排期。所有结论均基于真机日志与文件系统实测，非推断。
+
+### 12.6.1 根因分层：三类失效性质不同
+
+| 功能 | 失效性质 | 根因（实测证据） |
+|------|---------|-----------------|
+| HOME「O」点亮回主屏 | **控制链路断**（非资源缺失） | 当前熄屏是 stub 自待机 (`21:38:45 standby screen off` / `screen off (bl saved=400 owner=0)`)，owner 全 0 说明 sair 未接管。HOME 键 `code=102` 在 `touch_key.c` 先调 sair 的 `display_ctrl_notify_input()`，但 sair 的 `g_dc.screen_off=0`（它没息屏）→ 返回 0 不点亮；按键继续透传到 `process_pending_key`，Idle 态 `default: break` 无动作。日志一长串 `HOME键, 当前状态 Idle` 即此死循环。**点亮链路本身是通的**（音量/状态/字幕变化都能通过 stub 主循环 `active → 退出待机 → bl_set` 点亮，黑屏修复后已验证）。 |
+| 开机/关机动画 + 音效 | **渲染主体缺失** | 资源**全在设备上**：`start.swf`(28KB)、`shut_down.swf`(16KB)、`boot_push.res`(3.2MB)、引擎 `libeasy_swf.so` + `libgui.so`（均在 `/usr/lib`）。但播放主体是**原厂 launcher**，已被 stub 替换。开机侧 `boot_push.so` 靠 IPC `0x174` 广播触发，sair 的 `boot_push_disable_enabled()` 还主动抑制它；关机侧 `platform_power_shutdown_elegant()` 广播 `MSG_SHORTCUT_POWER(63,200)`，代码注释明确"launcher 收到后播 shut_down.swf"，而 stub 不接收该消息也无权播 SWF。音效素材**未找到**（`poweron/`、`poweroff/` 目录为空）。 |
+| 召唤语音助手动画 | **渲染主体缺失 + 触发点已具备** | `recognize.swf`(23KB) 及全套表情 SWF 在，原厂由 launcher 在唤醒时播放；stub 唤醒时只显示文字状态（`STATE:xxx` + 字幕）。**触发时机不是问题**——stub 已能通过 `status_sair()` 检测状态变化置 `active`。 |
+
+### 12.6.2 难度分级与方案
+
+| 功能 | 难度 | 方案 | 优先级 |
+|------|------|------|--------|
+| HOME「O」点亮回主屏 | **低** | HOME 键在 stub 自待机熄屏态产生一个 stub 可感知的活动信号（复用 `active → 退出待机 → bl_set` 已验证链路），区分"熄屏态只点亮"与"会话态打断"两种语义，不碰 T4.3 顶部键 toggle | P1 |
+| 召唤语音助手动画 | **中** | 不接闭源 SWF 引擎（无头文件、需逆向 API），用 stub 纯 framebuffer 自绘帧动画（呼吸/波形/表情）；触发点现成，素材需新画，观感较原厂降级 | P2 |
+| 开机/关机动画 + 音效 | **高** | 闭源 SWF 引擎逆向成本高、关机受 manager 直接 reboot 时序限制（12s 兜底线程注释记有"动画中途 poweroff -f 打断"教训）、音效素材缺失。折中：开机自绘静态 LOGO（低难度），关机动画维持技术债 | P3 |
+
+### 12.6.3 推进顺序（按难度）
+
+1. **先做 HOME 点亮**（低）：高频、复用已验证链路、风险低、可当场真机验证。
+2. **再做唤醒动画自绘**（中）：T5.1 已有思路，触发点具备。
+3. **最后开关机动画音效**（高）：仅做开机静态 LOGO，关机维持技术债 T5.4。
+
+> 三项均属 Phase 5 退化补齐（技术债），不在"替换 launcher"主线内——主线 Phase 0–4 已完成。每项落地后必须回归 Phase 6.3 全量验收，不得破坏语音/面板/字幕主链路。对应 TODO：T5.6（HOME 点亮）、T5.7（唤醒动画）、T5.8（开关机动画音效）。
+
+---
+
 ## 13. 参考（1x fork 关键文件，移植时直接对照）
 
 - `docs/launcher-replace-plan.md` — B 方案完整手册 + 46 轮实施记录（**最重要**）

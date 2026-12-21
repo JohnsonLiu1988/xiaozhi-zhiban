@@ -989,6 +989,10 @@ static void on_key_event(int key_code, void *user_data)
     else if (key_code == GOODIX_KEY_HOME)
     {
         app->pending_key_home = 1;
+        /* T5.6: HOME 键同时写用户活动信号，供 stub 在"自待机熄屏"态点亮屏幕。
+         * 注意两种语义并存：会话态由 process_pending_key 打断（不变），
+         * 熄屏态由 stub 的 key_activity_poll() 感知并点亮（不打断、不透传）。 */
+        key_activity_notify("home");
     }
     else if (key_code == GOODIX_KEY_VOLUP || key_code == GOODIX_KEY_VOLUP_1X)
     {
