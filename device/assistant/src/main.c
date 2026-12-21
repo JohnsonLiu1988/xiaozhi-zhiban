@@ -990,11 +990,11 @@ static void on_key_event(int key_code, void *user_data)
     {
         app->pending_key_home = 1;
     }
-    else if (key_code == GOODIX_KEY_VOLUP)
+    else if (key_code == GOODIX_KEY_VOLUP || key_code == GOODIX_KEY_VOLUP_1X)
     {
         app->pending_vol_up = 1;
     }
-    else if (key_code == GOODIX_KEY_VOLDOWN)
+    else if (key_code == GOODIX_KEY_VOLDOWN || key_code == GOODIX_KEY_VOLDOWN_1X)
     {
         app->pending_vol_down = 1;
     }

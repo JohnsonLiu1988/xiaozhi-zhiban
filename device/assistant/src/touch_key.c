@@ -144,7 +144,8 @@ static void *touchkey_thread_func(void *arg)
         if (ev.type == EV_KEY && ev.value == 1)
         {
             if (ev.code == GOODIX_KEY_HOME || ev.code == GOODIX_KEY_BACK ||
-                ev.code == GOODIX_KEY_VOLUP || ev.code == GOODIX_KEY_VOLDOWN)
+                ev.code == GOODIX_KEY_VOLUP || ev.code == GOODIX_KEY_VOLDOWN ||
+                ev.code == GOODIX_KEY_VOLUP_1X || ev.code == GOODIX_KEY_VOLDOWN_1X)
             {
                 PLOG_I("KEY", "按键按下: code=%d", ev.code);
                 if (display_ctrl_notify_input())

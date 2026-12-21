@@ -248,7 +248,19 @@
 - **✅ framebuffer 直读验证（18:47 dump `/dev/fb0`，800×480 RGB565，纯 Python 转 PNG）**：待机态 97.7% 黑底 + 2.1% 点阵时钟/状态文字 + 0.1% 字幕，符合"熄屏只关背光、不清屏"预期；点阵字库渲染无乱码/花屏（T3.2）。
 - **✅ 源码审查确认**：`gb_lookup` 用 `(uint64)g_gb_bitmap+off+glyph_bytes > g_gb_size` 越界校验（T3.2）；`[STATE]` 倒扫先替换 NUL 为换行、只接受 7 个状态名（T3.4）；双缓冲 `FB_LCD_ENABLE_IOCTL(0x4611)` 仅开屏 + `FB_PAN_DISPLAY(0x4606)` + `FB_REFRESH(0xc0046625)`（T3.5）；`theme_reload_if_changed()` 每秒比对热加载（T3.6）。
 - **⚠️ T3.1 验收标准修正（不适用本地）**：原标准"get_msg 循环里 handle_timers() 续命（无 16.7s 软看门狗超时 reboot）"来自 1x fork 的 launcher 侧续命机制；**本地 sair 自己接管软看门狗**（`main.c:2819 sys_forbid_soft_watchdog(1)` + `set_soft_watchdog_timeout(60000)`，weak 符号），stub 无需 handle_timers。设备稳定跑 2300s+ 无 reboot 实证。此项判为不适用，不改代码。
-- **⏸ 待真机交互确认（需用户现场操作）**：T3.6 主题热加载（`/mnt/card/background/` 当前不存在，用默认主题，改 theme.txt 后 1s 生效待测）；T3.8 音量 OSD（`/tmp/volume_osd` 当前不存在，音量键 OSD 显示待测）；T3.5 双缓冲无撕裂（需连续录屏）；T3.7 待机触摸/按键唤醒退出（设备 `input` 命令不可用，需物理触摸）。
+- **✅ 用户现场确认（2026-12-21 18:53）**：
+  - **T3.3 字幕真机通过**：顶部触摸键唤醒语音助手，屏幕实时显示文字（逐字打字机 + 清屏逻辑正常）。
+  - **已知退化（非 bug）**：无原生动画（待机/唤醒/对话动画），属 PLAN §12 屏幕功能退化，Phase 5 技术债补齐。
+- **✅ T3.8 音量键修复（2026-12-21 19:15，根因实测推翻早期推断）**：物理音量键按了无反应、OSD 不显示；语音助手调音量正常。
+  - **早期推断（已作废）**：曾推断音量键走 event0（atc260x_onoff，msg_server 占用）、需跨 sair/msg_server 改动。**实测证明错误**。
+  - **实测根因（event2 原始事件抓包 + 日志交叉验证）**：
+    1. 设备 `cat /dev/input/event2` 抓原始 `input_event`：物理音量+键上报 **`code=115` DOWN/UP**（音量-为 114），与 `INJECT_KEY_VOLUP/DOWN` 同值；**不是** 1x fork 的 242/243。
+    2. `xiaozhi.log` 19:03 开机至今物理音量键从未被 sair 记录（只有 HOME `code=102`）；语音调整则正常（`volume_up → 8/12`），证明 sound 库与 `volume_adjust()` 本身无问题。
+    3. 前一次修复 commit `ff5b50b` 误用 1x fork 的 `GOODIX_KEY_VOLUP=242/VOLDOWN=243`，`touch_key.c` 过滤条件不匹配 115/114 → 音量键事件全部被丢弃，链路从未走通。
+    4. 屏幕停在 VOL:4 是按键当时旧值；`/tmp/sair_config.json` 与 `/tmp/volume_osd` 实为语音调整后的 12。
+  - **修复**：`xiaozhi_config.h` 主键码改为实测 `115/114`，并保留 `GOODIX_KEY_VOLUP_1X=242/DOWN_1X=243` 兼容 1x fork 固件；`touch_key.c` 过滤 + `main.c:on_key_event` 两组键码都放行。
+  - **验证**：本地 clang 语法检查 touch_key.c/api_server.c 通过、main.c 仅剩已知 macOS ucontext 平台差异；待 CI 构建 + 真机按键复验。
+- **⏸ 仍待用户现场确认**：T3.6 主题热加载（`/mnt/card/background/` 不存在，用默认主题）；T3.5 双缓冲无撕裂（需连续录屏）；T3.7 待机物理触摸唤醒（设备 `input` 命令不可用）。
 - **🔍 观察项转入 Phase 3 跟踪**：字库刷屏（`gb_ensure(32)` 缺 32px 字库每秒刷日志，NULL 路径有保护不崩溃，可优化"失败只记一次"）；low_free 阈值误报（MemFree 1600-2600KB 触发 2048 阈值，实际可用内存≈11MB 反涨，非真实危机）。
 
 ---

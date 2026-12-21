@@ -71,8 +71,14 @@
 
 #define GOODIX_KEY_HOME    102
 #define GOODIX_KEY_BACK     30
-#define GOODIX_KEY_VOLUP   242
-#define GOODIX_KEY_VOLDOWN 243
+/* 音量键键码 —— 2026-12-21 event2(goodix-ts) 抓包实测修正:
+ * 本机物理音量+/- 实际上报 115/114 (与 INJECT_KEY_* 同值), 而非 1x fork 的 242/243。
+ * 旧值 242/243 导致 touch_key.c 过滤丢弃全部音量键事件, 按键完全无响应。
+ * 两组都保留: 本机走 115/114, 兼容 1x fork 固件可能的 242/243。 */
+#define GOODIX_KEY_VOLUP      115
+#define GOODIX_KEY_VOLDOWN    114
+#define GOODIX_KEY_VOLUP_1X   242
+#define GOODIX_KEY_VOLDOWN_1X 243
 
 #define INJECT_KEY_VOLUP   115
 #define INJECT_KEY_VOLDOWN 114
