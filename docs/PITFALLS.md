@@ -19,6 +19,7 @@
 4. **屏幕显示值 ≠ 实际值。** 排查时同时看三处：`/tmp/sair_config.json`、`/tmp/volume_osd`、`/dev/fb0` 截图，三者不一致说明有环节没刷新。
 5. **语音能调、按键不能调 → 问题一定在按键输入链路，不在 sound 库。** 善用"能工作的路径"做对照，快速缩小范围。
 6. **本地 Mac 无法完整编译**：用桩头文件做语法验证，真构建一律走 GitHub Actions；产物必须核验 `e_flags=0x05000200`（soft-float）。
+7. **"条件不满足而跳过动作"时，绝不要清除状态标志。** 标志 = "欠着一个待办"，清了就永远漏做。两种情况都要验证：动作发生时、以及"本该发生却被跳过"后条件重新满足时（见 §4.4 黑屏坑）。
 
 ---
 
@@ -139,6 +140,18 @@ struct input_event { struct { long tv_sec; long tv_usec; } time;
 ### 4.3 更新 launcher_new 必须原地覆盖 ✅
 
 - 用 `cat tmp > launcher_new` 或重新 bind，否则 resp 拉起旧 inode。
+
+### 4.4 待机熄屏后语音唤醒，会话结束永久黑屏 ✅ 实测（2026-12-21）
+
+- **现象**：stub 待机熄屏后口播「智伴智伴」，语音/TTS 全程正常（`type=0` 唤醒、云端有响应），但屏幕一直黑，`brightness=0`。用户会误以为"唤醒没生效"。
+- **根因**：sair 管 `bl_power`、stub 管 `brightness`，靠 `/var/upgrade/.display_owner` 互斥。时序：
+  1. `19:45:56` stub 熄屏 → `bl_set(0)`、`g_bl_off=1`、`g_bl_saved=400`；
+  2. `19:46:17` 语音唤醒，owner 仍占用（`session=1`）→ stub 的 `draw_ui()` 恢复块**故意跳过 `bl_set()`**（避免与 sair 的 bl_power 打架），
+     却**无条件把 `g_bl_off=0` 清零**；
+  3. `19:46:42` owner 释放 → 恢复条件 `g_bl_off && !owner_is_active()` 因 `g_bl_off=0` 永远不成立 → `brightness` 永久停在 0。
+- **正解**：owner 占用期间**保留 `g_screen_off`/`g_bl_off` 标志不清零、不写 brightness**，等 owner 释放后下一帧 `draw_ui()` 才 `bl_set(g_bl_saved)`。改 `launcher_stub.c:draw_ui()` 恢复块（commit `443d8b7`）。
+- **验证**：CI run `50794200684` 构建，launcher_new md5 `28d014e8...`（源码 md5 匹配）；部署后 resp 拉起新 stub，待机熄屏→口播→会话结束应能自动恢复亮度（真机复现进行中）。
+- **教训**：**"跳过动作"时不要顺手清掉状态标志** —— 标志代表"欠着一个待做的事"，清了就等于把欠账抹掉。互斥双方谁持有资源，就在释放方做恢复，且恢复条件必须完整保留到那一刻。
 
 ---
 
