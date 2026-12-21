@@ -32,7 +32,7 @@ extern int applib_unregister_app(const char *appname);
 #define FB_PAN_DISPLAY_IOCTL 0x4606
 #define FB_LCD_ENABLE_IOCTL 0x4611 /* 厂商 swc_enable_lcd(1) 用的开屏 ioctl，参数 0=enable */
 #define SUBTITLE_MAX 240
-#define STUB_VERSION "1.1.8" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
+#define STUB_VERSION "1.1.9" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
 
@@ -1320,6 +1320,91 @@ static void fb_black_all(int fd)
     munmap(m, FB_BYTES * 2);
 }
 
+/* ---- T5.7: 语音唤醒声波 HUD ----
+ * 移植 zhiban-ui/src/voice_hud.c 的 7 柱声波思路，但复用 stub 已有的
+ * status_sair() 状态机（从 xiaozhi.log 的 [STATE] 行读）与字幕渲染，
+ * 不接 /tmp/sair_status.json、不重复画覆盖层按钮，避免与 T3.3 字幕冲突。
+ * 声波画在 STATE 标签左右两侧（y=184 行），处于分隔线 y=164 与字幕 y=216
+ * 之间，完全不遮挡字幕；会话结束以 2s 渐隐收尾。 */
+static char g_hud_state[36] = "";
+static int g_wave_phase = 0;
+static uint64_t g_hud_anim_ms = 0;
+static uint64_t g_hud_hold_until_ms = 0;
+static int g_hud_active = 0;
+
+static int hud_state_animated(const char *st)
+{
+    return strcmp(st, "STATE:CONNECTING") == 0 ||
+           strcmp(st, "STATE:LISTENING") == 0 ||
+           strcmp(st, "STATE:SPEAKING") == 0;
+}
+
+/* 每 tick(200ms) 调用：状态切换/收尾/相位推进，返回 1 表示需要重绘 */
+static int hud_tick(uint64_t now_ms)
+{
+    int redraw = 0;
+    int want = hud_state_animated(g_hud_state);
+    if (want) {
+        if (!g_hud_active) {
+            g_hud_active = 1;
+            logmsg("voice hud start state=%s", g_hud_state);
+            redraw = 1;
+        }
+        g_hud_hold_until_ms = 0; /* 活跃态持续，无收尾计时 */
+    } else if (g_hud_active) {
+        if (!g_hud_hold_until_ms) {
+            g_hud_hold_until_ms = now_ms + 2000;
+            logmsg("voice hud hold 2000ms state=%s", g_hud_state);
+        } else if (now_ms >= g_hud_hold_until_ms) {
+            g_hud_active = 0;
+            g_hud_hold_until_ms = 0;
+            logmsg("voice hud stop");
+            redraw = 1;
+        }
+    }
+    if (g_hud_active && now_ms - g_hud_anim_ms >= 160) {
+        g_hud_anim_ms = now_ms;
+        g_wave_phase = (g_wave_phase + 1) % 10;
+        redraw = 1;
+    }
+    return redraw;
+}
+
+/* 在 draw_ui() 画完 STATE 标签后调用：左右对称 7 柱声波 */
+static void hud_draw_wave(const char *st)
+{
+    if (!g_hud_active) return;
+    uint16_t col;
+    if (strcmp(st, "STATE:LISTENING") == 0)       col = rgb565(60, 230, 140);
+    else if (strcmp(st, "STATE:SPEAKING") == 0)   col = rgb565(210, 130, 255);
+    else if (strcmp(st, "STATE:CONNECTING") == 0) col = rgb565(80, 200, 255);
+    else                                          col = rgb565(80, 105, 140); /* 收尾 */
+
+    int fade = 100;
+    if (g_hud_hold_until_ms) {
+        uint64_t now = mono_ms();
+        fade = now < g_hud_hold_until_ms ? (int)((g_hud_hold_until_ms - now) * 100 / 2000) : 0;
+        if (fade < 0) fade = 0;
+    }
+
+    int ls = zone_scale(Z_LABEL);
+    int lw = (int)strlen(st) * 6 * ls - ls;
+    int lx = (UI_W - lw) / 2;
+    int step = 12, bw = 8, cy = 184;
+    int wing = 7 * step - (step - bw); /* 80px 单侧宽度 */
+
+    for (int side = 0; side < 2; side++) {
+        int base_x = side == 0 ? lx - 26 - wing : lx + lw + 26;
+        for (int i = 0; i < 7; i++) {
+            int idx = side == 0 ? i : (6 - i); /* 左右镜像 */
+            int p = (g_wave_phase + idx * 2) % 10;
+            int amp = 3 + (p < 5 ? p * 2 : (9 - p) * 2); /* 3..11 */
+            if (fade < 100) amp = 3 + (amp - 3) * fade / 100;
+            fb_rect(base_x + i * step, cy - amp, bw, amp * 2, col);
+        }
+    }
+}
+
 static void draw_ui(void)
 {
     static int lcd_on = 0;
@@ -1435,6 +1520,7 @@ static void draw_ui(void)
     int lw = (int)strlen(lab) * 6 * ls - ls;
     zone_apply(Z_LABEL);
     fb_ascii((UI_W - lw) / 2, 180, ls, zone_color(Z_LABEL), lab);
+    hud_draw_wave(st); /* T5.7: 语音活动时在状态标签两侧跳动 7 柱声波 */
 
     if (sub_n > 0) {
         int px = zone_scale(Z_SUB);
@@ -1547,13 +1633,15 @@ static void *ui_thread(void *arg)
         g_vol_evt = 0;
         int key_evt = g_key_evt; /* T5.6: 仅新按键活动算操作 */
         g_key_evt = 0;
+        int hud_redraw = hud_tick(mono_ms()); /* T5.7: 声波相位/状态收尾 */
         time_t now = time(NULL);
         if (!last_act) last_act = now;
         int active = vol_evt || key_evt;
-        int need = vchg;   /* 音量 OSD 变化需重绘 */
+        int need = vchg || hud_redraw;   /* 音量 OSD 或声波动画需重绘 */
         if ((ticks % 5) == 0) {
             char curst[36];
             status_sair(curst, sizeof(curst));
+            snprintf(g_hud_state, sizeof(g_hud_state), "%s", curst);
             g_sair_idle = (strcmp(curst, "STATE:IDLE") == 0 || strcmp(curst, "STATE:-") == 0);
             if (strcmp(curst, prev_state) != 0) {
                 snprintf(prev_state, sizeof(prev_state), "%s", curst);
