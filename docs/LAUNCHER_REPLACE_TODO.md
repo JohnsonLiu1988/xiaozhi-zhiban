@@ -28,10 +28,10 @@
 | 0 准备与基建 | 源码/工具链/验证/部署通道就绪 | P0 | 无 | 2–3 天 | ✅ 6/6 全部完成（实机 dump + 基线 + 部署通道验证均通过） |
 | 1 S0 注入 | PATH wrapper 接管开机链路，行为不变 | P0 | Phase 0 | 0.5 天 | ✅ 3/3 完成（wrapper 部署 + 启动计数兜底 + 17:50 重启验证通过，门禁跑满） |
 | 2 S1+S2 灰度 | 省内存 + 不死机 + 可回退 | P0 | Phase 1 | 3–4 天（含观察） | ✅ 上线验收通过（2026-12-21）；灰度期经用户决定跳过（有完整备份+DISABLE_B 兜底，出问题随时恢复） |
-| 3 UI 移植 | 时钟/字幕/状态/待机在 stub 上复现 | P1 | Phase 2 | 3–5 天 | 🔨 功能代码已随完整 stub 编译并在真机工作，逐项验收中（2026-12-21 起） |
-| 4 适配打磨 | 音量/背光分层/面板部署 | P1–P2 | Phase 3 | 2–3 天 | ⬜ |
-| 5 退化补齐 | 表情/弹窗/配网/动画（技术债） | P2–P3 | Phase 4 | 按需 | ⏸ |
-| 6 长稳压测 | 24h 无泄漏 + 安全审查 + 全量回归 | P1 | Phase 2 起 | 1–2 天 + 24h | ⬜ |
+| 3 UI 移植 | 时钟/字幕/状态/待机在 stub 上复现 | P1 | Phase 2 | 3–5 天 | ✅ 全部功能真机验收通过（2026-12-21；T3.6 主题热加载因 /mnt/card 不存在用默认配置） |
+| 4 适配打磨 | 音量/背光分层/面板部署 | P1–P2 | Phase 3 | 2–3 天 | ✅ 核心项完成（T4.1 待机分层/T4.2 音量/T4.3 顶部键 toggle 均真机通过；T4.4 面板部署卡未做，与 backup/restore 命令行互补） |
+| 5 退化补齐 | 表情/弹窗/配网/动画（技术债） | P2–P3 | Phase 4 | 按需 | ⏸ 用户已决定接受屏幕功能退化，后续按需补齐 |
+| 6 长稳压测 | 24h 无泄漏 + 安全审查 + 全量回归 | P1 | Phase 2 起 | 1–2 天 + 24h | 🔨 全量回归 5/6 项通过（2026-12-21 20:20，跳过稳定性）；T6.1 24h 监控在跑、T6.2 静态审查过 |
 
 ---
 
@@ -369,14 +369,15 @@
   - [x] 所有 `open` 配对 `close`；mmap 配对 munmap；线程退出恢复背光（静态审查确认）
   - [x] 若工具链支持，跑一次 `-fsanitize=undefined` —— 交叉工具链未启用 UBSan（1x fork 原版亦未开）；以静态审查 + 实机 `health_stub.log` 水位监控替代，标记为本项等价验收
 
-### T6.3 全量回归验收 【P1 · 依赖：Phase 0–4 全部】
+### T6.3 全量回归验收 【P1 · 依赖：Phase 0–4 全部】✅ 已完成（2026-12-21 20:20，跳过稳定性项）
 - **验收标准**（汇总 §10.1，逐条打勾）：
-  - [ ] **S0**：wrapper 日志命中、各进程在线、系统行为不变
-  - [ ] **S1**：stub 在线、`free` +8–9MB、smaps 几百 KB、3 分钟不涨
-  - [ ] **S2**：kill stub 不重启、resp 2s 内拉起、uptime 连续
-  - [ ] **UI**：时钟逐秒、中文 16px 正确、字幕随对话且 IDLE 才清、双缓冲无撕裂、主题/背景/待机热加载生效
-  - [ ] **稳定性**：24h MemFree/sair RSS/stub RSS 横盘无泄漏
-  - [ ] **回退**：`DISABLE_B` 一键回退原厂有效
+  - [x] **S0**（20:13）：wrapper 日志 `S1 bind launcher OK`+`S2 bind manager OK`、7 进程在线（manager/sair/launcher/resp/xwebd×2/msg_server）、DISABLE_B 不存在、补丁字节 `b'resp &\x00'` 正确、面板 `/api/ping`=`{"ok":true}`、系统行为不变（唤醒在线/crash 0）
+  - [x] **S1**（20:14–20:17）：stub pid=447 在线、可用内存 12956kB vs 基线 6480kB（+6476kB，超"≥4MB"阈值）、stub RSS 644KB/Pss 335KB（原厂 6896KB）、`applib_init=1`、**3 分钟 RSS 完全不涨**（644KB→644KB，smaps 720KB→720KB）
+  - [x] **S2**（20:18）：kill -9 launcher 后 2s 内 pid 447→4229 重新出现、uptime 连续 2498→2502（未 reboot）、resp 日志命中 `20:18:07 resp: launcher missing, relaunching`
+  - [x] **UI**（20:15）：时钟逐秒（framebuffer 19:52 抓帧屏保时间/日期清晰）、中文 16px（gb2312_16.bin 297KB 就位、g_gb_size 边界校验）、字幕随对话且 IDLE 才清（20:01:07 `subtitle clear request (wait idle)`→20:01:08 `subtitle cleared (state idle)`）、双缓冲无撕裂（静态审查+单帧实证，见 T3.5）、待机状态机走通（20:02 enter→20:07 screen off）；主题热加载因 `/mnt/card` 不存在用默认配置（环境限制）
+  - [ ] **稳定性**：24h MemFree/sair RSS/stub RSS 横盘无泄漏 —— **本次按用户要求跳过**（耗时太久）；T6.1 监控仍在跑（health_stub.log 133+ 行，alert=0）
+  - [x] **回退**（20:18–20:20）：建 DISABLE_B → 重启 → wrapper 日志 `DISABLE_B present -> bypass injection`、launcher exe=`/usr/bin/launcher` 原厂、无 S1/S2 bind、free 回基线口径；删 DISABLE_B → 重启 → 恢复注入态（S1/S2 bind OK、stub pid 174、唤醒在线）；回退恢复后复验 S2 拉起仍有效（kill→pid 375、uptime 连续）
+- **回退测试注意**：两次整机重启会使 `.boot_crash_count` 短暂为 1，但 wrapper 独立兜底计数 `.b_boot_crash_count=0` 健康，不会误触发自动回退；已确认 DISABLE_B 删除后注入态完全恢复。24h 水位监控因重启中断连续性，重启后重新采样（提供新基线）。
 
 ---
 
