@@ -53,6 +53,14 @@
 - `main.c:process_pending_key` 对 HOME/BACK 的处理：只有 `Speaking/Connecting/Listening` 态才中止会话，`default`（Idle/待机）态直接 break。
 - 所以待机时按 HOME 没反应**不是 bug**；HOME 键的语义是"打断会话"，不是"回桌面"。
 
+### 1.5 HOME 键两态语义：会话态打断 vs 熄屏态点亮 ✅ 实测（2026-12-21，T5.6）
+
+- **§1.3 只在"亮屏 Idle"下成立**：待机**亮屏**时按 HOME 没反应是预期（会话键语义）。但**熄屏**态（`brightness=0`）按 HOME 应点亮回主屏——原厂有此功能，用户反馈注入态失效。
+- **根因（两头都不点亮）**：熄灭是 stub 自待机（`standby screen off`，owner 全 0），sair 的 `display_ctrl` 认为自己没息屏 → HOME 键的 `display_ctrl_notify_input()` 返回 0 不点亮；按键透传到 `process_pending_key` 的 Idle `default:break` 又无动作；stub 活动检测里**没有 HOME 信号**（音量有 OSD、触摸有 0x39 IPC→状态变化，唯独 HOME 什么都没产生）。
+- **正解（T5.6）**：`on_key_event` 的 HOME 分支写 `/tmp/key_activity`（sair 侧 `key_activity_notify()`），stub 的 `key_activity_poll()` 轮询该文件并入 `active` 检测 → 复用已验证的 `active → 退出待机 → bl_set` 点亮链路。与音量 OSD 同构，不动会话打断语义。
+- **验证**：待机熄屏后按 HOME「O」→ 屏幕点亮回主 UI；会话中按 HOME 仍能打断（回归 T4.x）。
+- **教训**：判断"某键无反应是否 bug"必须先分清**屏幕状态**（亮屏 Idle / 熄屏待机 / 会话中）；同一个键在不同态语义不同，笼统写"无反应是预期"会漏掉熄屏场景。
+
 ### 1.4 抓按键事件的正确姿势
 
 ```bash
