@@ -1722,6 +1722,23 @@ static void proc_sys_msg(void *msg_ptr)
         break;
     case 0x39:
     {
+        /* 顶部触摸键 toggle（从 1x fork 移植，2026-12-21）：
+         * 会话进行中（Listening/Connecting/Speaking）再按 = 关闭当前会话，不受 2s 冷却限制；
+         * 非会话态才走唤醒 + 冷却。故状态判断必须放在冷却判断之前，否则冷却期内的关闭请求
+         * 会被误当"唤醒冷却中"丢弃。 */
+        xiaozhi_state_t cur_039 = state_machine_get_state(&g_app.sm);
+        if (cur_039 == kStateListening || cur_039 == kStateConnecting || cur_039 == kStateSpeaking)
+        {
+            PLOG_I("IPC", "唤醒按钮 0x39: 当前 %s, 关闭会话", state_machine_get_state_name(cur_039));
+            g_app.pending_key_top_close = 1;
+            if (g_app.self_pipe[1] >= 0)
+            {
+                char c = 'C';
+                write(g_app.self_pipe[1], &c, 1);
+            }
+            kill(getpid(), SIGUSR1);
+            break;
+        }
         uint64_t now = get_time_ms();
         if (now - g_app.last_button_wakeup_ms < 2000)
         {
@@ -3181,6 +3198,7 @@ int main(int argc, char *argv[])
         process_pending_wakeup(app);
         process_pending_key(app, &app->pending_key_exit, "BACK键退出", "user_key_exit");
         process_pending_key(app, &app->pending_key_home, "HOME键", "user_key_home");
+        process_pending_key(app, &app->pending_key_top_close, "顶部触摸键关闭", "user_top_touch");
         /* 物理音量键：调原生 sound 库步进 ±4 + 写 /tmp/volume_osd 供 stub 显示 */
         if (app->pending_vol_up || app->pending_vol_down)
         {
