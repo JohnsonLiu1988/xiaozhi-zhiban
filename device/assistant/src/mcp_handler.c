@@ -27,6 +27,7 @@
 #include "platform_power.h"
 #include "use_limit.h"
 #include "display_ctrl.h"
+#include "api_server.h"           /* volume_adjust: 原生音量步进 + OSD */
 #include "reverse/applib_api.h"   /* get_config/set_config/sync_config (libapconfig) */
 
 /* 动态加载符号的宏，加载失败时输出警告日志 */
@@ -349,45 +350,29 @@ static int exec_tool(mcp_handler_t *mcp, const char *name, const char *args_json
 
     if (strcmp(name, "self.audio_speaker.volume_up") == 0)
     {
-        int vol = 0;
-        if (mcp->sound_get_sys_volume)
-            vol = mcp->sound_get_sys_volume();
-        int steps = (vol < 40) ? 2 : 0;
-        int ret = -1;
-        if (steps > 0)
-            ret = inject_key_repeat(INJECT_KEY_VOLUP, steps);
-        if (ret < 0 && mcp->sound_set_sys_volume && vol < 40)
+        /* 原生音量直接设置：此前注入 /dev/input 的 115 键无效(写 evdev 不产生输入事件)。
+         * 统一走 volume_adjust：原生 sound 库步进 +4 + 写 /tmp/volume_osd 供 stub 显示。 */
+        int nv = volume_adjust(VOLUME_STEP);
+        if (nv < 0)
         {
-            mcp->sound_set_sys_volume(vol + 2);
-            PLOG_I("MCP", "volume_up: 按键注入失败, 后备sound_set %d->%d", vol, vol + 2);
+            snprintf(result, result_size, "volume up failed");
+            return 0;
         }
-        else
-        {
-            PLOG_I("MCP", "volume_up: 按键注入%d步 (vol=%d)", steps, vol);
-        }
-        snprintf(result, result_size, "volume up (%d->%d)", vol, vol < 40 ? vol + 2 : vol);
+        PLOG_I("MCP", "volume_up: 原生音量 -> %d", nv);
+        snprintf(result, result_size, "volume up (%d)", nv);
         return 0;
     }
 
     if (strcmp(name, "self.audio_speaker.volume_down") == 0)
     {
-        int vol = 0;
-        if (mcp->sound_get_sys_volume)
-            vol = mcp->sound_get_sys_volume();
-        int steps = (vol > 0) ? 2 : 0;
-        int ret = -1;
-        if (steps > 0)
-            ret = inject_key_repeat(INJECT_KEY_VOLDOWN, steps);
-        if (ret < 0 && mcp->sound_set_sys_volume && vol > 0)
+        int nv = volume_adjust(-VOLUME_STEP);
+        if (nv < 0)
         {
-            mcp->sound_set_sys_volume(vol - 2);
-            PLOG_I("MCP", "volume_down: 按键注入失败, 后备sound_set %d->%d", vol, vol - 2);
+            snprintf(result, result_size, "volume down failed");
+            return 0;
         }
-        else
-        {
-            PLOG_I("MCP", "volume_down: 按键注入%d步 (vol=%d)", steps, vol);
-        }
-        snprintf(result, result_size, "volume down (%d->%d)", vol, vol > 0 ? vol - 2 : vol);
+        PLOG_I("MCP", "volume_down: 原生音量 -> %d", nv);
+        snprintf(result, result_size, "volume down (%d)", nv);
         return 0;
     }
 

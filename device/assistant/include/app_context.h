@@ -63,6 +63,8 @@ typedef struct app_context_t {
     int wakeup_cooldown_done;
     volatile int pending_key_exit;
     volatile int pending_key_home;
+    volatile int pending_vol_up;     /* 物理音量+键（GOODIX_KEY_VOLUP）挂起 */
+    volatile int pending_vol_down;   /* 物理音量-键（GOODIX_KEY_VOLDOWN）挂起 */
     volatile int pending_wakeup;
     volatile int pending_wakeup_type;
     volatile int pending_cleaning_done;

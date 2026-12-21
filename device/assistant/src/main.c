@@ -990,6 +990,14 @@ static void on_key_event(int key_code, void *user_data)
     {
         app->pending_key_home = 1;
     }
+    else if (key_code == GOODIX_KEY_VOLUP)
+    {
+        app->pending_vol_up = 1;
+    }
+    else if (key_code == GOODIX_KEY_VOLDOWN)
+    {
+        app->pending_vol_down = 1;
+    }
     else
     {
         app->pending_key_exit = 1;
@@ -3173,6 +3181,15 @@ int main(int argc, char *argv[])
         process_pending_wakeup(app);
         process_pending_key(app, &app->pending_key_exit, "BACK键退出", "user_key_exit");
         process_pending_key(app, &app->pending_key_home, "HOME键", "user_key_home");
+        /* 物理音量键：调原生 sound 库步进 ±4 + 写 /tmp/volume_osd 供 stub 显示 */
+        if (app->pending_vol_up || app->pending_vol_down)
+        {
+            int up = app->pending_vol_up;
+            app->pending_vol_up = 0;
+            app->pending_vol_down = 0;
+            int nv = volume_adjust(up ? VOLUME_STEP : -VOLUME_STEP);
+            PLOG_I("KEY", "音量键%s -> %d", up ? "+" : "-", nv);
+        }
 
         /* 字幕打字机推进 + 自动清屏 */
         subtitle_typing_tick();

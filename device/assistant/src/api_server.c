@@ -172,6 +172,46 @@ void api_server_write_config(void)
     write_file_atomic("/tmp/sair_config.json", buf, len);
 }
 
+/* ---- 音量键 / OSD（从 1x fork 移植，2026-12-21）----
+ * 物理音量键（GOODIX_KEY_VOLUP/DOWN，event2 虚拟键）由 sair 处理：
+ * 调原生 sound 库改音量 + 写 /tmp/volume_osd 供 launcher stub 显示音量条。
+ * 原厂 launcher 被 stub 替换后，volumebar 逻辑丢失，此处补齐。 */
+static uint64_t vol_now_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000u + ts.tv_nsec / 1000000u;
+}
+
+/* 通知屏幕 stub 显示音量条：/tmp/volume_osd 内容 "音量 单调时钟ms"
+ * stub 的 vol_osd_poll() 读该文件，ts 变化即触发重绘 2s。 */
+void volume_osd_notify(int vol)
+{
+    char buf[64];
+    int len = snprintf(buf, sizeof(buf), "%d %llu\n", vol,
+                       (unsigned long long)vol_now_ms());
+    write_file_atomic("/tmp/volume_osd", buf, len);
+}
+
+/* 音量步进（原生 sound 库 0-40，11 档，步进 4）。
+ * 返回实际音量值，失败返回 -1。物理音量键与 MCP 音量工具共用此入口。 */
+int volume_adjust(int delta)
+{
+    if (!g_app.mcp.sound_get_sys_volume || !g_app.mcp.sound_set_sys_volume)
+        return -1;
+    int cur = g_app.mcp.sound_get_sys_volume();
+    if (cur < 0) cur = 0;
+    int nv = cur + delta;
+    if (nv < 0) nv = 0;
+    if (nv > 40) nv = 40;
+    g_app.mcp.sound_set_sys_volume(nv);
+    int actual = g_app.mcp.sound_get_sys_volume();
+    if (actual < 0) actual = nv;
+    volume_osd_notify(actual);
+    api_server_write_config();
+    return actual;
+}
+
 static int parse_json_str(const char *json, const char *key, char *out, int out_size)
 {
     /* 精确键匹配(同 parse_json_int: 防前缀子串键误命中) */

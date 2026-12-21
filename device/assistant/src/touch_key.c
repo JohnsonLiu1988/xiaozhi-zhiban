@@ -143,7 +143,8 @@ static void *touchkey_thread_func(void *arg)
         /* 过滤按键按下事件（value=1表示按下） */
         if (ev.type == EV_KEY && ev.value == 1)
         {
-            if (ev.code == GOODIX_KEY_HOME || ev.code == GOODIX_KEY_BACK)
+            if (ev.code == GOODIX_KEY_HOME || ev.code == GOODIX_KEY_BACK ||
+                ev.code == GOODIX_KEY_VOLUP || ev.code == GOODIX_KEY_VOLDOWN)
             {
                 PLOG_I("KEY", "按键按下: code=%d", ev.code);
                 if (display_ctrl_notify_input())

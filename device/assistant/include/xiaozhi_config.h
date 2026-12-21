@@ -77,6 +77,9 @@
 #define INJECT_KEY_VOLUP   115
 #define INJECT_KEY_VOLDOWN 114
 
+/* 原生 sound 音量 11 档(0,4,8,...,40)，步进必须为 4 */
+#define VOLUME_STEP 4
+
 #define WIFI_STATE_CONNECTED 5
 #define WIFI_INFO_SIZE       116
 
