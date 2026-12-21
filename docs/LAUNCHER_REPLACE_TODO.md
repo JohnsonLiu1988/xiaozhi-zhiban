@@ -227,7 +227,7 @@
   - [ ] 面板改 theme.txt 后 1s 内生效
   - [ ] 背景图 mmap 越界保护生效
 
-### T3.7 待机 / 屏保（standby.txt）【P1 · 依赖：T3.5, T4.1】🔨 黑屏 bug 已修复，待复现验证
+### T3.7 待机 / 屏保（standby.txt）【P1 · 依赖：T3.5, T4.1】✅ 真机验证通过（含黑屏 bug 修复）
 - **做法**：`standby.txt` 模式/时间/照片轮播；超时进入待机（画面 + 亮度控制）。**注意与 T4.1 的互斥逻辑一起做**。
 - **验收标准**：
   - [ ] 面板改 standby 配置热加载生效（`/mnt/card` 不存在、仅 `/mnt/udisk`，环境不具备，默认配置运行）
@@ -237,7 +237,7 @@
   - 现象：待机熄屏后口播唤醒，语音/TTS 正常但屏幕永久黑（`brightness=0`）。
   - 根因：owner 占用期间 `draw_ui()` 跳过 `bl_set()` 却清零 `g_bl_off`，owner 释放后恢复条件永不成立（详见 PITFALLS §4.4）。
   - 修复：`launcher_stub.c:draw_ui()` owner 占用时保留标志、释放后恢复亮度，commit `443d8b7`；CI run `50794200684` 构建，launcher_new md5 `28d014e8...`；19:51 resp 拉起新 stub（pid 447）。
-  - **待复现验证**：已启动亮度监控（`/var/upgrade/bl_watch.log`，每 3s 采样），待自然熄屏后再口播一次，确认会话结束亮度自动恢复。
+  - **✅ 真机复现验证通过（2026-12-21 20:01）**：待机 `19:57:27 screen off (bl saved=200)` → `bl=0`；口播 `20:00:48 检测到唤醒! type=0` + `screen wake (owner=0)` → `20:00:50 bl=200` 自动恢复；会话 `20:01:07` 结束后亮度保持 200 不再回 0。修复前对照：`19:46:17 screen wake (owner=1)` → 亮度永久 0。详情见 PITFALLS §4.4。
 
 ### T3.8 音量 OSD 【P2 · 依赖：T3.1】✅ 已完成（2026-12-21 19:25 真机验证通过）
 - **做法**：移植 1x fork 的 `volume_adjust` / `volume_osd_notify`，sair 物理音量键 + MCP 语音统一走此入口，写 `/tmp/volume_osd` 供 stub 显示。键码实测修正见 Phase 3 验收记录。

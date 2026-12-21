@@ -150,7 +150,10 @@ struct input_event { struct { long tv_sec; long tv_usec; } time;
      却**无条件把 `g_bl_off=0` 清零**；
   3. `19:46:42` owner 释放 → 恢复条件 `g_bl_off && !owner_is_active()` 因 `g_bl_off=0` 永远不成立 → `brightness` 永久停在 0。
 - **正解**：owner 占用期间**保留 `g_screen_off`/`g_bl_off` 标志不清零、不写 brightness**，等 owner 释放后下一帧 `draw_ui()` 才 `bl_set(g_bl_saved)`。改 `launcher_stub.c:draw_ui()` 恢复块（commit `443d8b7`）。
-- **验证**：CI run `50794200684` 构建，launcher_new md5 `28d014e8...`（源码 md5 匹配）；部署后 resp 拉起新 stub，待机熄屏→口播→会话结束应能自动恢复亮度（真机复现进行中）。
+- **验证（2026-12-21 20:01 真机复现通过）**：
+  - CI run `50794200684` 构建，launcher_new md5 `28d014e8...`（源码 md5 匹配）；19:51 resp 拉起新 stub（pid 447）。
+  - 复现全过程（`/tmp/bl_monitor.log` 每 3s 采样）：`19:57:27 screen off (bl saved=200)` → `19:57:32 bl=0` → 口播 `20:00:48 检测到唤醒! type=0` + `screen wake (owner=0)` → `20:00:50 bl=200` → 会话结束 `20:01:07 owner session=0`，亮度保持 200 不再回 0。
+  - **修复前对照**：`19:46:17 screen wake (owner=1)` → 亮度永久 0；**修复后**：`20:00:48 screen wake (owner=0)` → 亮度自动 0→200。
 - **教训**：**"跳过动作"时不要顺手清掉状态标志** —— 标志代表"欠着一个待做的事"，清了就等于把欠账抹掉。互斥双方谁持有资源，就在释放方做恢复，且恢复条件必须完整保留到那一刻。
 
 ---
