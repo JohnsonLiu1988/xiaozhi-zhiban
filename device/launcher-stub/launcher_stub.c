@@ -2807,7 +2807,7 @@ static void fx_shutdown_screen_only(void)
 
 static void fx_event_poll(void)
 {
-    char line[96];
+    char line[256];
     if (read_trim(FX_EVENT_PATH, line, sizeof(line)) <= 0) return;
     char ev[24] = "";
     unsigned long long ts = 0;
@@ -2831,6 +2831,24 @@ static void fx_event_poll(void)
     } else if (strcmp(ev, "settings") == 0) {
         logmsg("settings requested via fx_event");
         settings_open(); /* 面板/ADB 可稳定触发设置中心，便于自动化与无障碍入口 */
+    } else if (strcmp(ev, "wifi_test") == 0) {
+        /* 测试/自动化入口：wifi_test <ts> <ssid>|<pwd>，绕过触摸直接跑连接控制层。
+         * 用于验收 wpa 命令序列与回滚（设计文档 P3 验收项）。 */
+        char arg[160] = "";
+        if (sscanf(line, "%23s %llu %159s", ev, &ts, arg) == 3) {
+            char *bar = strchr(arg, '|');
+            if (bar) {
+                *bar = 0;
+                snprintf(g_wifi_target_ssid, sizeof(g_wifi_target_ssid), "%s", arg);
+                snprintf(g_wifi_kb_buf, sizeof(g_wifi_kb_buf), "%s", bar + 1);
+                g_wifi_target_band = 1;
+                g_wifi_page = 3;
+                g_wifi_dlg_until_ms = mono_ms() + 60000;
+                g_native_dialog_active = 1;
+                wifi_ctl_start();
+                logmsg("wifi_test start ssid=%s", g_wifi_target_ssid);
+            }
+        }
     }
 }
 
