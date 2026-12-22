@@ -1726,14 +1726,15 @@ static void settings_draw(void)
     fb_subtitle(gx + 44, gy + 16, cw - 64, 1, INK, 20, line);
     snprintf(line, sizeof(line), "IP %s   2.4G", g_wifi_dlg_ip[0] ? g_wifi_dlg_ip : "--");
     fb_subtitle(gx + 44, gy + 50, cw - 64, 1, MUTED, 16, line);
-    /* 设备 IP 卡（只读） */
+    /* 连接状态卡（只读）：避免与底部「关于本机」重复，也不再写死版本 */
     int ox = gx + cw + 24;
     g_set_other_x0 = ox;         g_set_other_y0 = gy;
     g_set_other_x1 = ox + cw;    g_set_other_y1 = gy + ch;
     ui_card(ox, gy, cw, ch, CARD, EDGE);
     fb_icon_gear(ox + 18, gy + 20, MUTED);
-    fb_subtitle(ox + 44, gy + 16, cw - 64, 1, INK, 20, "关于本机");
-    fb_subtitle(ox + 44, gy + 50, cw - 64, 1, MUTED, 16, "launcher 1.3.0");
+    fb_subtitle(ox + 44, gy + 16, cw - 64, 1, INK, 20, "连接状态");
+    fb_subtitle(ox + 44, gy + 50, cw - 64, 1, MUTED, 16,
+                g_wifi_dlg_ssid[0] ? "已连接 - 按 WiFi 卡管理" : "未连接 - 按 WiFi 卡配置");
 
     /* 分区：声音与显示（S3 接线：音量/亮度 −+ 步进） */
     fb_subtitle(28, 214, 400, 1, ACCENT, 16, "声音与显示");
