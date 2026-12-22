@@ -74,6 +74,7 @@ static const struct glyph g_font[] = {
     {'!', {0x04, 0x04, 0x04, 0x04, 0x04, 0x00, 0x04}},
     {'%', {0x19, 0x1A, 0x02, 0x04, 0x08, 0x0B, 0x13}},
     {'-', {0, 0, 0, 0x1F, 0, 0, 0}},
+    {'+', {0, 0x04, 0x04, 0x1F, 0x04, 0x04, 0}},
     {'.', {0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x0C}},
     {'/', {0x01, 0x01, 0x02, 0x04, 0x08, 0x10, 0x10}},
     {':', {0x00, 0x04, 0x04, 0x00, 0x04, 0x04, 0x00}},
@@ -1715,7 +1716,8 @@ static void settings_draw(void)
     if (g_set_bl < 0)  g_set_bl = bl_get();
     ui_card(gx, 240, cw, ch, CARD, EDGE);
     fb_subtitle(gx + 18, 250, cw - 36, 1, INK, 20, "系统音量");
-    snprintf(line, sizeof(line), "%d / 40", g_set_vol < 0 ? 0 : g_set_vol);
+    if (g_set_vol < 0) snprintf(line, sizeof(line), "-- / 40");
+    else snprintf(line, sizeof(line), "%d / 40", g_set_vol);
     fb_subtitle(gx + 18, 282, cw - 36, 1, MUTED, 16, line);
     settings_step_button(gx + cw - 148, 254, 52, 44, "-",
                          &g_set_vol_minus_x0,&g_set_vol_minus_y0,&g_set_vol_minus_x1,&g_set_vol_minus_y1);
@@ -1727,7 +1729,8 @@ static void settings_draw(void)
 
     ui_card(ox, 240, cw, ch, CARD, EDGE);
     fb_subtitle(ox + 18, 250, cw - 36, 1, INK, 20, "屏幕亮度");
-    snprintf(line, sizeof(line), "%d / 400", g_set_bl < 0 ? 0 : g_set_bl);
+    if (g_set_bl < 0) snprintf(line, sizeof(line), "-- / 400");
+    else snprintf(line, sizeof(line), "%d / 400", g_set_bl);
     fb_subtitle(ox + 18, 282, cw - 36, 1, MUTED, 16, line);
     settings_step_button(ox + cw - 148, 254, 52, 44, "-",
                          &g_set_bl_minus_x0,&g_set_bl_minus_y0,&g_set_bl_minus_x1,&g_set_bl_minus_y1);
