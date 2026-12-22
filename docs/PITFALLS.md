@@ -243,6 +243,10 @@ struct input_event { struct { long tv_sec; long tv_usec; } time;
   3. `-rdynamic` 会把 stub 自己的 `main` 导出成全局符号，与 `applib_run_module` 内部的 `dlsym(...,"main")` 抢符号；`build.sh` 已去掉 `-rdynamic`（stub 无需向 dlopen 模块导出符号）。
 - **正解（1.2.6，采用）**：参考 `zhiban-ui` 纯 framebuffer 设置页 / `xiaohua-ui` 轮询式提示弹窗，在现有 `draw_ui()` 双缓冲链上叠一张自绘卡片（`wifi_dlg_draw()`），数据用与面板同源的 `wpa_cli status` / `scan_results`，显示当前 SSID/IP 与最多 4 个附近 AP（信号强度 + 2.4G 标注），引导到控制面板输密码连接；30s 或任意触摸键关闭，弹窗期间视为活动禁止 stub 熄屏。不接闭源 SWF、不碰 applib 消息循环。
 - **1.2.7 补强**：`wakeup_trigger_from_off()` 在 `!owner_is_active() && bl_get()==0` 时补一次 `bl_set()`，覆盖「背光被别的路径置 0 但 stub 状态仍是亮屏态」时按顶部触摸键只唤醒不点亮的边角情况（sair 占用屏幕时不写 brightness）。
+- **1.2.8 用户实测返工（关键）**：用户按「短按物理电源键 → 完全熄屏 → 触摸顶部」测试，仍然只亮屏不唤醒。原因是**熄屏有三条互不相干的链**：① stub 自待机写 `brightness=0`；② sair 会话域息屏写 `bl_power=1` 并更新 `.display_owner`；③ msg_server `_onoff_key_proc` 的 `enter_power_saving`（短按电源键）同样写 `bl_power=1` / `input2/bl_onoff=0`，但 `brightness` 仍是 200/400、`.display_owner` 不变、`g_stby_state` 仍是 0 → 1.2.7 的熄屏判据（`g_stby_state==2 || g_bl_off || g_owner_bl_off || bl_get()==0`）**全部落空**。此时 `display_ctrl_notify_input()` 只点亮并吞掉该次输入，0x39 到不了 sair，stub 也不补 trigger。
+  - **正解**：`bl_hw_off()` 读 `bl_power`（'1'=熄）/ `bl_onoff`（'0'=熄），`screen_is_off()` 统一判据；`screen_off_tick()` 每 200ms 记录熄屏时间戳，`screen_wake_gesture()` 额外保留 **2s 记忆窗口**——因为触摸时 msg_server 会抢先把两个 sysfs 恢复成亮屏态，只靠"当下判据"仍会漏。`top_touch_poll()` 与 `screen_off_wake_check()` 共用它。stub 不碰 `bl_power`（职责归 sair/msg_server），`wakeup_trigger_from_off()` 的 `bl_set()` 仍只在 `brightness==0` 时执行。
+  - **验收**：模拟 `echo 1 > bl_power; echo 0 > bl_onoff`（brightness 保持 400），再抢先恢复 sysfs 后注入 `.ev167.tmp`（key 167 down/syn/up/syn）→ `top touch wake from screen off (bl_power chain)` → `voice hud start STATE:CONNECTING` → sair `Listening`，trigger 文件被消费。
+  - **教训**：手动 `echo 0 > brightness` 模拟熄屏会绕过真实链路；疑似"熄屏"必须先确认是哪个组件、写了哪个 sysfs，再定判据。
 - **教训**：「原厂有现成场景」不等于「替换 launcher 后还能用」——先看它的初始化前提（applib_init / 应用运行列表）是否还在；PTY 行缓冲是抓嵌入式进程 printf 的低成本手段。
 
 ## 5. 待补充（后续任务踩坑请追加）
