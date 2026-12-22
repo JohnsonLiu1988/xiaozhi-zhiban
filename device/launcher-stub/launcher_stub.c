@@ -34,7 +34,7 @@ extern int applib_unregister_app(const char *appname);
 #define FB_PAN_DISPLAY_IOCTL 0x4606
 #define FB_LCD_ENABLE_IOCTL 0x4611 /* 厂商 swc_enable_lcd(1) 用的开屏 ioctl，参数 0=enable */
 #define SUBTITLE_MAX 240
-#define STUB_VERSION "1.3.1" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
+#define STUB_VERSION "1.3.2" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
 
@@ -1584,6 +1584,8 @@ static int g_set_bl_minus_x0=0, g_set_bl_minus_y0=0, g_set_bl_minus_x1=0, g_set_
 static int g_set_bl_plus_x0=0,  g_set_bl_plus_y0=0,  g_set_bl_plus_x1=0,  g_set_bl_plus_y1=0;
 static int g_set_vol = -1;  /* 当前系统音量 0..40，从 sair_config.json 读 */
 static int g_set_bl = -1;   /* 当前亮度，从 bl_get() 读 */
+static uint64_t g_vol_cmd_ms = 0;      /* 最近一次音量命令时刻：落地保护窗口用 */
+static uint64_t g_vol_last_poll_ms = 0; /* 上次回读权威源时刻 */
 
 /* 读 sair_config.json 的 "volume":N（stub 已有 status_volume，这里单独取整数值） */
 static int settings_read_volume(void)
@@ -1602,19 +1604,25 @@ static int settings_read_volume(void)
     return (v >= 0 && v <= 40) ? v : -1;
 }
 
-/* 写 sair 命令：音量 0..40，经 /tmp/sair_cmd.json 由 sair api_server 执行并持久化 */
+/* 写 sair 命令：音量 0..40，经 /tmp/sair_cmd.json 由 sair api_server 执行并持久化。
+ * ⚠️ 2026-12-22 事故：sair 的所有配置处理都在 if(cmd=="set_config") 分支内，
+ * 只写 {"volume":N} 会被打印「收到命令」后直接丢弃（音量不生效、dashboard 不刷新）。
+ * 必须带 "cmd":"set_config"，sair 才会调 sound_set_sys_volume 并回写 sair_config.json。 */
 static void settings_set_volume(int v)
 {
     if (v < 0) v = 0;
     if (v > 40) v = 40;
     int fd = open("/tmp/sair_cmd.json", O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (fd < 0) { logmsg("settings volume cmd open failed errno=%d", errno); return; }
-    char cmd[96];
-    int n = snprintf(cmd, sizeof(cmd), "{\"volume\":%d}\n", v);
+    char cmd[128];
+    int n = snprintf(cmd, sizeof(cmd), "{\"cmd\":\"set_config\",\"volume\":%d}\n", v);
     if (n > 0) (void)write(fd, cmd, (size_t)n);
     close(fd);
+    /* 乐观更新显示 + 记录命令时刻；settings_tick 在保护窗口后回读权威源校准。
+     * 这样连续点击能立即累加，又不会与 sair_config.json（dashboard 数据源）长期脱节。 */
     g_set_vol = v;
-    logmsg("settings volume -> %d", v);
+    g_vol_cmd_ms = mono_ms();
+    logmsg("settings volume cmd -> %d (await sair apply)", v);
 }
 
 static void settings_set_brightness(int v)
@@ -1622,8 +1630,10 @@ static void settings_set_brightness(int v)
     if (v < 20) v = 20;   /* 留最低可视亮度，别把屏灭了 */
     if (v > 400) v = 400;
     bl_set(v);
-    g_set_bl = v;
-    logmsg("settings brightness -> %d", v);
+    /* 回读 sysfs 校准：写入可能被驱动限幅，以实际值为准 */
+    int actual = bl_get();
+    g_set_bl = (actual >= 0) ? actual : v;
+    logmsg("settings brightness -> %d (actual=%d)", v, g_set_bl);
 }
 
 /* 画一个 −/+ 步进按钮，返回是否命中 */
@@ -1667,6 +1677,20 @@ static void settings_tick(int key_activity)
 {
     if (!g_settings_active) return;
     if (mono_ms() >= g_settings_until_ms) { settings_close("timeout"); return; }
+    /* 音量权威源回读：sair 执行 set_config 后回写 sair_config.json 有延迟，
+     * 每 300ms 从文件读一次，保证设置中心与 dashboard 的 status_volume() 同源。
+     * 命令刚发出的 1.5s 内跳过回读（sair 尚未落地，回读会把乐观值打回旧值）。 */
+    uint64_t now = mono_ms();
+    if (now - g_vol_last_poll_ms >= 300) {
+        g_vol_last_poll_ms = now;
+        if (now - g_vol_cmd_ms >= 1500) {
+            int v = settings_read_volume();
+            if (v >= 0 && v != g_set_vol) {
+                g_set_vol = v;
+                logmsg("settings volume synced=%d", v);
+            }
+        }
+    }
     /* 短按 HOME 等按键活动视为返回；音量键不关（由调用方只传 key_evt） */
     if (key_activity) settings_close("key");
 }
@@ -1684,7 +1708,8 @@ static void settings_draw(void)
     fb_rect(0, 63, UI_W, 1, EDGE);
     g_set_back_x0 = 16; g_set_back_y0 = 8; g_set_back_x1 = 64; g_set_back_y1 = 56;
     fb_icon_back(24, 24, INK);
-    fb_ascii(80, 22, 4, INK, "SETTINGS");
+    /* 标题中文「设置」：gb2312 点阵字库，28px（顶栏 64px 内垂直居中） */
+    fb_subtitle(80, 18, 240, 1, INK, 28, "设置");
     fb_icon_battery(700, 24, INK);
     fb_icon_sun(750, 24, INK);
 
