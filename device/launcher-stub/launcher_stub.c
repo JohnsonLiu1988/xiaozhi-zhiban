@@ -1889,9 +1889,6 @@ static void tp_read_absinfo(int fd)
 
 static void wifi_hot_tap(int x, int y)
 {
-    logmsg("tap (%d,%d) hot=[%d,%d..%d,%d] off=%d act=%d", x, y,
-           g_wifi_hot_x0, g_wifi_hot_y0, g_wifi_hot_x1, g_wifi_hot_y1,
-           screen_is_off(), g_native_dialog_active);
     /* 设置中心已开：所有点击交给设置页分发（返回 / WiFi 卡） */
     if (g_settings_active) { g_key_evt = 0; settings_tap(x, y); return; }
     if (g_native_dialog_active) return;        /* WiFi 弹窗已开不再重复 */
@@ -2077,6 +2074,9 @@ static void fx_event_poll(void)
     } else if (strcmp(ev, "wifi_setup") == 0) {
         logmsg("wifi_setup dialog requested");
         wifi_dlg_open(); /* 自绘卡片，在 ui_thread 里直接开，不受主线程 get_msg 阻塞影响 */
+    } else if (strcmp(ev, "settings") == 0) {
+        logmsg("settings requested via fx_event");
+        settings_open(); /* 面板/ADB 可稳定触发设置中心，便于自动化与无障碍入口 */
     }
 }
 
