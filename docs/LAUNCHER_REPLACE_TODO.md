@@ -404,6 +404,7 @@
   - 设备不可用根因：`boot_watchdog.sh` 120s 健康窗口连续短重启后触发紧急回退，删 `/var/upgrade/sair` + 重置 `test.sh`；已恢复 `sair.tmp`（md5 `e9218431`）与 `test.sh`，并把 `device/xwebd/scripts/boot_watchdog.sh` 的 `ALIVE_SECONDS` 由 `120` 改为 `8`（与 wrapper 4s 配套）；详见 PITFALLS §4.10。
   - 关机不落电：`launcher_stub.c` `1.2.1 → 1.2.2`，新增 `shutdown_schedule_poweroff()` / `shutdown_execute_poweroff()` / `fx_shutdown_screen_only()`；物理键长按在 3.8s 后、MCP 在 5s 后执行 `/sbin/poweroff -f`，断电排期内常驻关机画面不回 dashboard。
   - MCP 不再广播 `(63,200)`（`platform_power.c`），改为 `fx_event_notify("shutdown_screen")`（视觉常驻、不叠 quit.wav），sair 7s 兜底断电；详见 PITFALLS §4.11。
+  - **CI / 部署 / 验证**：run `50944715721` 成功，launcher md5 `ed5dc49c`（1.2.2）、sair md5 `38011dce`（`v4.1.6-dev.85+618f0de`），e_flags `0x05000200`；部署后 `S1/S2 bind OK`、`.xiaozhi_sair` 正常、唤醒检测已启动、`ALIVE_SECONDS=8`。注入 `/tmp/fx_event "shutdown_screen <ts>"` 实测：stub 日志 `shutdown poweroff scheduled in 5000ms` → `mcp shutdown screen start (no wav)`，画面常驻 5s 后 `adb devices` 变空（**真正断电成功**，未回 dashboard）。物理关机键路径待用户实机复测。
 
 ---
 
