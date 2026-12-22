@@ -30,7 +30,7 @@
 | 2 S1+S2 灰度 | 省内存 + 不死机 + 可回退 | P0 | Phase 1 | 3–4 天（含观察） | ✅ 上线验收通过（2026-12-21）；灰度期经用户决定跳过（有完整备份+DISABLE_B 兜底，出问题随时恢复） |
 | 3 UI 移植 | 时钟/字幕/状态/待机在 stub 上复现 | P1 | Phase 2 | 3–5 天 | ✅ 全部功能真机验收通过（2026-12-21；T3.6 主题热加载因 /mnt/card 不存在用默认配置） |
 | 4 适配打磨 | 音量/背光分层/面板部署 | P1–P2 | Phase 3 | 2–3 天 | ✅ 全部完成（T4.1 待机分层/T4.2 音量/T4.3 顶部键 toggle/T4.4 面板部署卡均真机通过；T4.4 与 backup/restore 命令行互补，提供可视化部署/回滚/原厂切换） |
-| 5 退化补齐 | 表情/弹窗/配网/动画（技术债） | P1–P3 | Phase 4 | 按需 | 🔨 2026-12-22 用户修订顺序：T5.6 ✅ → T5.7 唤醒 HUD ✅ → T5.8 开关机/唤醒动画音效 ✅ → **T5.3 WiFi 设置（↑P1，动画后实施，调研设计已完成）** → T5.2 → T5.9 表情交互（↓P3）。见 PLAN §12.6/§12.7 |
+| 5 退化补齐 | 表情/弹窗/配网/动画（技术债） | P1–P3 | Phase 4 | 按需 | 🔨 2026-12-22 用户修订顺序：T5.6 ✅ → T5.7 唤醒 HUD ✅ → T5.8 开关机/唤醒动画音效 ✅ → T5.3 WiFi 设置 ✅（已实施，待用户实测真实切网与 5 分钟稳定性） → **T5.2 系统弹窗（下一项）** → T5.9 表情交互（↓P3）。见 PLAN §12.6/§12.7 |
 | 6 长稳压测 | 24h 无泄漏 + 安全审查 + 全量回归 | P1 | Phase 2 起 | 1–2 天 + 24h | 🔨 全量回归 5/6 项通过（2026-12-21 20:20，跳过稳定性）；T6.1 24h 监控在跑、T6.2 静态审查过 |
 
 ---
@@ -338,7 +338,7 @@
 
 ## Phase 5 — 退化补齐（技术债，按需排期）
 
-> **推进顺序（2026-12-22 用户修订）**：T5.6 ✅（低）→ T5.7 唤醒 HUD ✅（中）→ T5.8 开关机/唤醒动画音效 ✅（中）→ **T5.3 WiFi 设置（↑P1，动画完成后开始）** → T5.2 系统弹窗 → T5.9 表情交互（↓P3，低优先）。根因与难度见 PLAN §12.6，WiFi/表情调研设计见 `docs/RESEARCH-WiFi设置与表情交互规划.md` 及 PLAN §12.7。
+> **推进顺序（2026-12-22 用户修订）**：T5.6 ✅（低）→ T5.7 唤醒 HUD ✅（中）→ T5.8 开关机/唤醒动画音效 ✅（中）→ T5.3 WiFi 设置 ✅（↑P1，已实施，待用户实测真实切网与 5 分钟稳定性）→ **T5.2 系统弹窗（下一项）** → T5.9 表情交互（↓P3，低优先）。根因与难度见 PLAN §12.6，WiFi/表情调研设计见 `docs/RESEARCH-WiFi设置与表情交互规划.md` 及 PLAN §12.7。
 
 | 编号 | 任务 | 优先级 | 难度 | 补齐思路 | 验收标准 | 状态 |
 |------|------|--------|------|---------|---------|------|
@@ -347,7 +347,7 @@
 | **T5.8** | **开机/关机动画 + 音效（含唤醒语音提示）** | **P3** | **高→中** | **2026-12-22 落地方案 A+（借鉴三开源项目）**：`sound_fx.c` 经 `libaudio_service_api!audio_track_*` 播原厂 WAV；stub 自绘 3.5s 可跳过开机动画 + 随机 `tts_hi_0..5.wav`、唤醒语音提示 `tts_hi_0.wav`、关机横幅 + `quit.wav`；sair 经 `/tmp/fx_event` 触发并经 `/tmp/fx_guard` 防提示音 ASR 自激。不切 SIGSTOP 架构、不改 bind | 开机动画/问候音可见可闻可跳过；唤醒语音提示可闻且不触发自激；关机横幅+告别音可见可闻、不被 12s 兜底打断 | ✅ 已验收（2026-12-22 08:22，见下方实施记录与 `docs/screenshots/T5.8-*.png`） |
 | T5.1 | 表情动画 | P3 | — | 2026-12-22 从 T5.7 拆出、降优先级，独立为 **T5.9 表情交互** | 见 T5.9 | 🔀 转 T5.9 |
 | T5.2 | 系统弹窗（低电/升级/告警） | P2 | 中 | stub 增 `0x233` 扩展事件渲染，或面板推送 | 弹窗可见且自动消失，不遮挡字幕 | ⬜ 未开始 |
-| **T5.3** | **WiFi 设置（面板配网）** | **↑ P1** | **中** | **2026-12-22 调研设计完成**：面板有线 ADB 卡片 + `panel/wifi_setup.py` 封装 `wpa_cli`（扫描/连接/已知网络管理/失败回滚），借鉴 `xiaohua-ui` 的 `wifi_setup`；不改 stub 二进制、不碰 bind。注意 xwebd 仅支持状态查询、无配网 API，且需防 `wifiNetd` 定时状态机覆盖配置。**排在 T5.7/T5.8 动画完成后开始** | 面板可扫描 AP、输密码连接并获取 IP；5 分钟后仍保持新连接（`wifiNetd` 未覆盖）；错误密码可回滚到原网络；重启后配置保留；回归 Phase 6.3 | 📐 调研与设计完成，动画后实施（见 PLAN §12.7） |
+| **T5.3** | **WiFi 设置（面板配网）** | **↑ P1** | **中** | **2026-12-22 已实施**：面板有线 ADB 卡片 + `panel/wifi_setup.py` 封装 `wpa_cli`（扫描/连接/已知网络管理/失败回滚），借鉴 `xiaohua-ui` 的 `wifi_setup`；不改 stub 二进制、不碰 bind。注意 xwebd 仅支持状态查询、无配网 API | 面板可扫描 AP、输密码连接并获取 IP；5 分钟后仍保持新连接（`wifiNetd` 未覆盖）；错误密码可回滚到原网络；重启后配置保留；回归 Phase 6.3 | ✅ 已实施（只读/扫描/失败回滚实测通过；真实切网与 5 分钟稳定性待用户面板实测，见下方记录） |
 | T5.4 | 开机/关机动画 | P3 | 高 | 已并入 T5.8，不单独排期 | 见 T5.8 | 🔀 合并 |
 | T5.5 | 识字应用（娱乐入口） | P1 | 高 | 见 PLAN §12.5：①stub 实现最小 `.desktop` 启动器；②面板端启动 API；③按键/语音直拉 `exec amuse`。调研结论：源码不在仓库、仅设备侧二进制资产，须先确认识字应用本身可用 | 替换前 S0 基线记录"娱乐→识字"可用；补齐后可从屏幕/面板启动识字应用 | ⬜ 未开始（待定，黑盒资产投入产出不确定） |
 | **T5.9** | **表情交互（自绘基础表情）** | **↓ P3** | **中** | **2026-12-22 规划**：设备 `/usr/local/resource/swf/` 有 60+ 成套表情 SWF + `libeasy_swf.so`，但原厂播放主体已随 launcher 替换消失；参考 `xiaohua-os` 静态表情轮换与 `zhiban-ui` 纯 HUD 路线，**不接闭源 SWF**，在 T5.7 HUD 框架上用 stub 纯 framebuffer 自绘 6–8 个基础表情（开心/难过/惊讶/生气/害羞/困倦/听/说），由状态/触摸区/语音口令触发。逆向 `libeasy_swf.so` 4 符号列为 P4 探索、不排期 | 唤醒/对话/触摸眼嘴鼻额时屏幕呈现对应自绘表情，无掉帧、不遮挡字幕；不影响 T5.7 HUD 与语音主链路 | 📐 已规划，低优先（见 PLAN §12.7） |
@@ -405,6 +405,14 @@
   - 关机不落电：`launcher_stub.c` `1.2.1 → 1.2.2`，新增 `shutdown_schedule_poweroff()` / `shutdown_execute_poweroff()` / `fx_shutdown_screen_only()`；物理键长按在 3.8s 后、MCP 在 5s 后执行 `/sbin/poweroff -f`，断电排期内常驻关机画面不回 dashboard。
   - MCP 不再广播 `(63,200)`（`platform_power.c`），改为 `fx_event_notify("shutdown_screen")`（视觉常驻、不叠 quit.wav），sair 7s 兜底断电；详见 PITFALLS §4.11。
   - **CI / 部署 / 验证**：run `50944715721` 成功，launcher md5 `ed5dc49c`（1.2.2）、sair md5 `38011dce`（`v4.1.6-dev.85+618f0de`），e_flags `0x05000200`；部署后 `S1/S2 bind OK`、`.xiaozhi_sair` 正常、唤醒检测已启动、`ALIVE_SECONDS=8`。注入 `/tmp/fx_event "shutdown_screen <ts>"` 实测：stub 日志 `shutdown poweroff scheduled in 5000ms` → `mcp shutdown screen start (no wav)`，画面常驻 5s 后 `adb devices` 变空（**真正断电成功**，未回 dashboard）。物理关机键路径待用户实机复测。
+  - **✅ 用户复测日志确认（2026-12-22 09:52）**：物理电源键 `[09:47:35] power key down code=116` → `[09:47:37] long press >=1200ms -> shutdown fx`（`quit.wav` + 3.8s 后 `/sbin/poweroff -f`，dmesg `onoff long pressed` 吻合）；MCP 关机 `xiaozhi.log` `收到关机请求` → `已通知 stub shutdown_screen, 5s 后断电` → `stub` `mcp shutdown screen start (no wav)` → `[09:48:16] shutdown exec /sbin/poweroff -f`，无 `quit.wav` 与 TTS 重叠、无闪回 dashboard；`.b_boot_crash_count=0`、无 `DISABLE_B`、`.xiaozhi_sair` 正常。T5.8 全部闭环。
+
+#### T5.3 实施与验收记录（2026-12-22）
+
+- **代码**：新增 `panel/wifi_setup.py`（`get_status` / `list_networks` / `scan` / `connect` / `network_action`）；`panel/server.py` 增加 5 条 `/api/adb/wifi-*` 路由（status/scan/networks/connect/network-action）；`panel/static/index.html` 有线页新增「WiFi 设置」整宽卡片（状态、扫描 AP、连接表单、已知网络管理）；`panel/static/app.js` 扩展 `api()` 超时参数并实现 `wifiRefresh`/`wifiScan`/`wifiPickAp`/`wifiConnect`/`wifiNetworkAction`，随 10s 设备信息刷新自动更新状态；`panel/static/style.css` 追加 WiFi 卡片样式。
+- **安全与回滚**：SSID/密码两层转义（wpa_cli 双引号 + 远端 POSIX shell 单引号），控制字符与长度校验；连接前备份 `/tmp/wpa.cfg` 到 `/var/upgrade/.wifi_cfg_bak`，失败时 `cp` 恢复并 `wpa_cli reconfigure`（同时保留 `select_network <old_id>` 兜底），避免断网。
+- **实测**：`py_compile` / `node --check` 通过；面板 3000 端口重启后 `/api/adb/wifi-status` 返回 `wifi-children / COMPLETED / 192.168.88.116 / -49dBm`，`/api/adb/wifi-scan` 返回 5 个 AP（含 1 个隐藏 SSID），`/api/adb/wifi-networks` 返回 id 0/1；错误密码+不存在 SSID 的连接超时测试触发自动回滚成功，3 分钟后仍为 `wifi-children` 且配置无残留 id=2；`dmesg` `[netd] last_netid:1 / ---get ip from wifi-children---` 表明 `wifiNetd` 跟随 wpa 状态、未反向覆盖。
+- **待用户实测**：面板点「扫描 AP」→选一个可切换的测试 SSID 并输密码，确认获取新 IP、5 分钟后仍保持新连接、错误密码自动回滚；换网时务必保持 USB 有线 ADB。
 
 ---
 

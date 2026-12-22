@@ -524,9 +524,9 @@ md5 -q launcher_new
 用户决策：**WiFi 设置提高优先级（P1），先调研设计、在几个动画完成后开始；表情交互做规划、优先级放低（P3）**。完整调研与设计方案见 `docs/RESEARCH-WiFi设置与表情交互规划.md`，要点：
 
 1. **WiFi 链路实证**：设备原生为 `wifiNetd` + `libwifi_client.so`（`ws_*` / `send_service_cmd`）+ `wpa_supplicant -c /tmp/wpa.cfg` + `udhcpc`；`xiaohua-ui` 的 `wifi_setup` 直接驱动 `wpa_cli` 全套命令并用 `/var/upgrade/wifi_saved.cfg` 持久化。已在本设备实测 `wpa_cli status / signal_poll / list_networks` 正常返回，证明该方案无需逆向即可落地。
-2. **T5.3 方案定型**：面板有线 ADB 通道新增「WiFi 设置」卡片，后端 `panel/wifi_setup.py` 封装 `wpa_cli`（扫描/连接/已知网络管理/失败回滚），不改 stub 二进制、不碰 bind 架构。原 TODO「xwebd `/api` 已支持配网」有误——xwebd 仅支持状态查询。最大风险是 `wifiNetd` 定时状态机可能覆盖 `wpa_cli` 的配置，需实测 5 分钟稳定性后决定是否改走 `libwifi_client.so`。
+2. **T5.3 方案定型并落地（2026-12-22）**：面板有线 ADB 通道新增「WiFi 设置」卡片，后端 `panel/wifi_setup.py` 封装 `wpa_cli`（扫描/连接/已知网络管理/失败回滚），不改 stub 二进制、不碰 bind 架构。原 TODO「xwebd `/api` 已支持配网」有误——xwebd 仅支持状态查询。实测状态/扫描/错误密码自动回滚均通过，`wifiNetd` 日志显示跟随 wpa 状态未反向覆盖；真实切网后的 5 分钟稳定性待用户面板实测，若出现覆盖再改走 `libwifi_client.so`。
 3. **表情交互降级规划**：设备 `/usr/local/resource/swf/` 有 60+ 个成套表情 SWF（`cmd_emotion` 8 / `sentiment` 25 / `idle` 5 / `gsensor` 3 / `weather` 9 + 顶层）与 `libeasy_swf.so` 播放库，但原厂播放主体已随 launcher 替换消失。`xiaohua-os` 用静态表情图轮换（「表情秀」），`zhiban-ui` 干脆不做表情只做声波 HUD。故 T5.7 只移植声波 HUD，表情自绘拆为独立任务 **T5.9（P3，低优先）**，不接闭源 SWF；逆向 `libeasy_swf.so` 4 个符号列为 P4 技术探索、不排期。
-4. **修订后顺序**：T5.6 ✅ → T5.7（HUD）→ T5.8（开关机动画）→ **T5.3（WiFi 设置，P1）** → T5.2 → T5.9（表情，P3）。
+4. **修订后顺序**：T5.6 ✅ → T5.7（HUD）→ T5.8（开关机动画音效）→ T5.3（WiFi 设置，P1）✅ → **T5.2（系统弹窗，下一项）** → T5.9（表情，P3）。
 
 ---
 

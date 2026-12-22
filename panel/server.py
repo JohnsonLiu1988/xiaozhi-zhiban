@@ -1360,6 +1360,75 @@ def _api_adb_launcher_mode(handler, xwebd, body, query):
     return r, 500
 
 
+# ==================== T5.3 WiFi 设置（有线 ADB + wpa_cli） ====================
+
+@_api_route("GET", "/api/adb/wifi-status")
+def _api_adb_wifi_status(handler, xwebd, body, query):
+    """只读查询设备当前 WiFi 连接状态（SSID/IP/RSSI/信号强度/MAC）。"""
+    import wifi_setup as ws
+    serial = query.get("serial", [None])[0] if query else None
+    if not is_adb_available():
+        return {"error": get_adb_status()["error"]}, 503
+    return ws.get_status(serial=serial)
+
+
+@_api_route("GET", "/api/adb/wifi-scan")
+def _api_adb_wifi_scan(handler, xwebd, body, query):
+    """扫描周边 AP（约 3-5 秒），返回 SSID/信号/加密方式。"""
+    import wifi_setup as ws
+    serial = query.get("serial", [None])[0] if query else None
+    if not is_adb_available():
+        return {"error": get_adb_status()["error"]}, 503
+    return ws.scan(serial=serial)
+
+
+@_api_route("GET", "/api/adb/wifi-networks")
+def _api_adb_wifi_networks(handler, xwebd, body, query):
+    """列出设备已保存的 WiFi 网络。"""
+    import wifi_setup as ws
+    serial = query.get("serial", [None])[0] if query else None
+    if not is_adb_available():
+        return {"error": get_adb_status()["error"]}, 503
+    return ws.list_networks(serial=serial)
+
+
+@_api_route("POST", "/api/adb/wifi-connect")
+def _api_adb_wifi_connect(handler, xwebd, body, query):
+    """连接指定 SSID；失败自动回滚到原网络。需保持 USB 有线 ADB。"""
+    import wifi_setup as ws
+    body = body or {}
+    serial = body.get("serial") or (query.get("serial", [None])[0] if query else None)
+    if not is_adb_available():
+        return {"error": get_adb_status()["error"]}, 503
+    ssid = body.get("ssid", "")
+    password = body.get("password")
+    hidden = bool(body.get("hidden", False))
+    timeout = body.get("timeout", ws.CONNECT_TIMEOUT)
+    logger.info("WiFi 连接请求: ssid=%s hidden=%s serial=%s", ssid, hidden, serial)
+    try:
+        timeout = max(5, min(40, int(timeout)))
+    except (TypeError, ValueError):
+        timeout = ws.CONNECT_TIMEOUT
+    r = ws.connect(ssid, password=password, hidden=hidden, serial=serial, timeout=timeout)
+    if r.get("ok"):
+        return r
+    return r, 400
+
+
+@_api_route("POST", "/api/adb/wifi-network-action")
+def _api_adb_wifi_network_action(handler, xwebd, body, query):
+    """管理已保存网络：select / disable / enable / remove。"""
+    import wifi_setup as ws
+    body = body or {}
+    serial = body.get("serial") or (query.get("serial", [None])[0] if query else None)
+    if not is_adb_available():
+        return {"error": get_adb_status()["error"]}, 503
+    r = ws.network_action(body.get("action", ""), body.get("netid", ""), serial=serial)
+    if r.get("ok"):
+        return r
+    return r, 400
+
+
 @_api_route("POST", "/api/emergency-nuke")
 def _api_emergency_nuke(handler, xwebd, body, query):
     mode = body.get("mode", "adb") if body else "adb"
