@@ -34,7 +34,7 @@ extern int applib_unregister_app(const char *appname);
 #define FB_PAN_DISPLAY_IOCTL 0x4606
 #define FB_LCD_ENABLE_IOCTL 0x4611 /* 厂商 swc_enable_lcd(1) 用的开屏 ioctl，参数 0=enable */
 #define SUBTITLE_MAX 240
-#define STUB_VERSION "1.5.0" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
+#define STUB_VERSION "1.5.1" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
 
@@ -256,50 +256,229 @@ static void fb_round_rect(int x, int y, int w, int h, int r, uint16_t color)
     }
 }
 
-/* 12x12 单色点阵图标（位图为 12 行、每行 16bit），借鉴 zhiban-ui 线稿风格 */
-struct zb_icon { int w, h; const uint16_t *rows; };
-static const uint16_t ICON_WIFI[] = {
-    0x0000,0x0C30,0x12C8,0x2704,0x4C02,0x8001,0x0000,0x4002,0x2004,0x1008,0x0C30,0x0000
-};
-static const uint16_t ICON_BATTERY[] = {
-    0x0000,0x7FFE,0x8001,0x8001,0x8001,0x9FF9,0x9FF9,0x8001,0x8001,0x8001,0x7FFE,0x0000
-};
-static const uint16_t ICON_MIC[] = {
-    0x0C30,0x1E78,0x1E78,0x0C30,0x0C30,0x0C30,0x1E78,0x33CC,0x3FFC,0x1E78,0x0C30,0x0000
-};
-static const uint16_t ICON_GEAR[] = {
-    0x0000,0x0C30,0x1E78,0x3FFC,0x3C3C,0x0C30,0x0C30,0x3C3C,0x3FFC,0x1E78,0x0C30,0x0000
-};
-static const uint16_t ICON_BACK[] = {
-    0x0000,0x0080,0x01C0,0x0380,0x0700,0x0E00,0x0700,0x0380,0x01C0,0x0080,0x0000,0x0000
-};
-static const uint16_t ICON_SUN[] = {
-    0x0C30,0x1E78,0x0C30,0x8001,0x4C32,0x27E4,0x27E4,0x4C32,0x8001,0x0C30,0x1E78,0x0C30
-};
+/* ---- 矢量线性图标引擎（参考 Lucide / Material Symbols 线稿风格） ----
+ * 旧版 12x12 点阵放大 2 倍是马赛克（每点 2x2 方块、边缘锯齿明显）。这里改为
+ * 整数 SDF（signed distance field）+ 边缘覆盖混合，直接在 framebuffer 上画
+ * 抗锯齿线性图标。全程整数运算（Q4 定点），适配 -mfloat-abi=soft 的 ARM。
+ * 用法：ic_begin(ox,oy,size,color) -> ic_seg()/ic_arc_dir() -> ic_end() 提交。
+ */
+#define IC_Q 16
+#define IC_MAX_PX 64
+static int16_t g_ic_sdf[IC_MAX_PX * IC_MAX_PX];
+static int g_ic_x0, g_ic_y0, g_ic_w, g_ic_h;
+static uint16_t g_ic_color;
 
-static void fb_icon(int x, int y, const struct zb_icon *ic, uint16_t color)
+static int ic_min_i(int a, int b) { return a < b ? a : b; }
+static int ic_max_i(int a, int b) { return a > b ? a : b; }
+
+/* 整数 sqrt：输入 Q8 距离平方，返回 Q4 距离 */
+static int ic_sqrt_q8(unsigned int v)
 {
-    for (int row = 0; row < ic->h; row++)
-        for (int col = 0; col < ic->w; col++)
-            if (ic->rows[row] & (1u << (11 - col))) fb_px(x + col, y + row, color);
+    unsigned int r = 0, bit = 1u << 30;
+    while (bit > v) bit >>= 2;
+    while (bit) {
+        if (v >= r + bit) { v -= r + bit; r = (r >> 1) + bit; }
+        else r >>= 1;
+        bit >>= 2;
+    }
+    return (int)r;
 }
 
-/* 图标包装：wifi/battery/mic/gear/back/sun，固定 12x12 */
-/* 12x12 图标放大 N 倍（每个点画成 N×N 方块），用于 dashboard 上醒目的入口图标 */
-static void fb_icon_scaled(int x, int y, const uint16_t *rows, int n, uint16_t c)
+static void ic_begin(int ox, int oy, int size, uint16_t color)
 {
-    if (n < 1) n = 1;
-    for (int row = 0; row < 12; row++)
-        for (int col = 0; col < 12; col++)
-            if (rows[row] & (1u << (11 - col)))
-                fb_rect(x + col * n, y + row * n, n, n, c);
+    int i, n;
+    if (size > IC_MAX_PX) size = IC_MAX_PX;
+    g_ic_x0 = ox; g_ic_y0 = oy; g_ic_w = size; g_ic_h = size;
+    g_ic_color = color;
+    n = size * size;
+    for (i = 0; i < n; i++) g_ic_sdf[i] = 32767;
 }
-static void fb_icon_wifi(int x, int y, uint16_t c)  { struct zb_icon i = {12,12,ICON_WIFI}; fb_icon(x,y,&i,c); }
-static void fb_icon_battery(int x, int y, uint16_t c) { struct zb_icon i = {12,12,ICON_BATTERY}; fb_icon(x,y,&i,c); }
-static void fb_icon_mic(int x, int y, uint16_t c)  { struct zb_icon i = {12,12,ICON_MIC}; fb_icon(x,y,&i,c); }
-static void fb_icon_gear(int x, int y, uint16_t c) { struct zb_icon i = {12,12,ICON_GEAR}; fb_icon(x,y,&i,c); }
-static void fb_icon_back(int x, int y, uint16_t c) { struct zb_icon i = {12,12,ICON_BACK}; fb_icon(x,y,&i,c); }
-static void fb_icon_sun(int x, int y, uint16_t c)  { struct zb_icon i = {12,12,ICON_SUN}; fb_icon(x,y,&i,c); }
+
+/* 点到线段距离(Q4)，坐标均为 Q4；投影参数 t 用 Q8(0..256) 保证长线段精度 */
+static int ic_seg_dist_q4(int px, int py, int ax, int ay, int bx, int by)
+{
+    int vx = bx - ax, vy = by - ay;
+    int wx = px - ax, wy = py - ay;
+    int len2 = vx * vx + vy * vy;
+    int t = 0;
+    if (len2 > 0) {
+        t = (wx * vx + wy * vy) * 256 / len2;
+        if (t < 0) t = 0;
+        if (t > 256) t = 256;
+    }
+    {
+        int dx = wx - vx * t / 256;
+        int dy = wy - vy * t / 256;
+        return ic_sqrt_q8((unsigned)(dx * dx + dy * dy));
+    }
+}
+
+/* 胶囊线段：局部整数像素坐标，hw = 半线宽(px)。更新 SDF 取更小值 */
+static void ic_seg(int ax, int ay, int bx, int by, int hw)
+{
+    int xmin = ic_max_i(0, ic_min_i(ax, bx) - hw - 2);
+    int xmax = ic_min_i(g_ic_w - 1, ic_max_i(ax, bx) + hw + 2);
+    int ymin = ic_max_i(0, ic_min_i(ay, by) - hw - 2);
+    int ymax = ic_min_i(g_ic_h - 1, ic_max_i(ay, by) + hw + 2);
+    int axq = ax * IC_Q, ayq = ay * IC_Q, bxq = bx * IC_Q, byq = by * IC_Q;
+    int hq = hw * IC_Q;
+    int x, y;
+    for (y = ymin; y <= ymax; y++) {
+        int py = y * IC_Q + IC_Q / 2;
+        for (x = xmin; x <= xmax; x++) {
+            int px = x * IC_Q + IC_Q / 2;
+            int s = ic_seg_dist_q4(px, py, axq, ayq, bxq, byq) - hq;
+            int idx = y * g_ic_w + x;
+            if (s < g_ic_sdf[idx]) g_ic_sdf[idx] = (int16_t)s;
+        }
+    }
+}
+
+/* 圆弧：中心(cx,cy)、半径 r，从方向 (ux0,uy0) 到 (ux1,uy1) 的扇区（跨度 <=180°，
+ * 屏幕 y 向下时角度顺时针增加）。方向向量不需归一化，仅定边界射线。 */
+static void ic_arc_dir(int cx, int cy, int r, int ux0, int uy0, int ux1, int uy1, int hw)
+{
+    int reach = r + hw + 2;
+    int xmin = ic_max_i(0, cx - reach), xmax = ic_min_i(g_ic_w - 1, cx + reach);
+    int ymin = ic_max_i(0, cy - reach), ymax = ic_min_i(g_ic_h - 1, cy + reach);
+    int cq = cx * IC_Q, cyq = cy * IC_Q, rq = r * IC_Q, hq = hw * IC_Q;
+    int x, y;
+    for (y = ymin; y <= ymax; y++) {
+        int vy = y * IC_Q + IC_Q / 2 - cyq;
+        for (x = xmin; x <= xmax; x++) {
+            int vx = x * IC_Q + IC_Q / 2 - cq;
+            if (ux0 * vy - uy0 * vx < 0) continue;
+            if (vx * uy1 - vy * ux1 < 0) continue;
+            {
+                int dist = ic_sqrt_q8((unsigned)(vx * vx + vy * vy));
+                int s = (dist > rq ? dist - rq : rq - dist) - hq; /* |dist-r| - hw，环形 */
+                int idx = y * g_ic_w + x;
+                if (s < g_ic_sdf[idx]) g_ic_sdf[idx] = (int16_t)s;
+            }
+        }
+    }
+}
+
+static void ic_full_circle(int cx, int cy, int r, int hw)
+{
+    ic_arc_dir(cx, cy, r,  1, 0, -1, 0, hw); /* 下半 */
+    ic_arc_dir(cx, cy, r, -1, 0,  1, 0, hw); /* 上半 */
+}
+
+/* 提交 SDF：每个像素按覆盖度与当前背景混合（背景来自卡片/顶栏，已先画好） */
+static void ic_end(void)
+{
+    int x, y;
+    for (y = 0; y < g_ic_h; y++) {
+        for (x = 0; x < g_ic_w; x++) {
+            int s = g_ic_sdf[y * g_ic_w + x];
+            int cov, xx, yy, pidx;
+            uint16_t bg;
+            if (s >= IC_Q * 2) continue;
+            cov = 128 - s * 16; /* s(Q4) -> 0..255 覆盖度，边界=128 半覆盖 */
+            if (cov <= 0) continue;
+            if (cov > 255) cov = 255;
+            xx = g_ic_x0 + x; yy = g_ic_y0 + y;
+            if (xx < 0 || xx >= UI_W || yy < 0 || yy >= UI_H) continue;
+            pidx = xx * FB_PHYS_W + (FB_PHYS_W - 1 - yy);
+            bg = g_fb[pidx];
+            if (cov == 255) { g_fb[pidx] = g_ic_color; continue; }
+            {
+                int r0 = (bg >> 11) & 31, g0 = (bg >> 5) & 63, b0 = bg & 31;
+                int r1 = (g_ic_color >> 11) & 31;
+                int g1 = (g_ic_color >> 5) & 63;
+                int b1 = g_ic_color & 31;
+                int r = r0 + (r1 - r0) * cov / 255;
+                int g = g0 + (g1 - g0) * cov / 255;
+                int b = b0 + (b1 - b0) * cov / 255;
+                g_fb[pidx] = (uint16_t)((r << 11) | (g << 5) | b);
+            }
+        }
+    }
+}
+
+/* 图标类型：在 32x32 设计画布上定义，按 size 等比缩放 */
+enum { IC_WIFI = 0, IC_BATTERY, IC_MIC, IC_GEAR, IC_BACK, IC_SUN, IC_SPEAKER };
+
+static void fb_icon_v(int ox, int oy, int size, uint16_t color, int type)
+{
+    int i;
+    int d[8][2] = {{10,0},{7,7},{0,10},{-7,7},{-10,0},{-7,-7},{0,-10},{7,-7}};
+    if (size < 16) size = 16;
+    if (size > IC_MAX_PX) size = IC_MAX_PX;
+#define IX(v) ((v) * size / 32)
+#define IW(v) (((v) * size / 32) < 1 ? 1 : ((v) * size / 32))
+    ic_begin(ox, oy, size, color);
+    switch (type) {
+    case IC_WIFI:
+        /* 圆心在下方(16,22)，三层弧开口朝上、半径递减，网关圆点贴近最内弧 */
+        ic_arc_dir(IX(16), IX(22), IX(13), -10, -6, 10, -6, IW(1));
+        ic_arc_dir(IX(16), IX(22), IX(9),  -9, -5,  9, -5, IW(1));
+        ic_arc_dir(IX(16), IX(22), IX(5),  -7, -3,  7, -3, IW(1));
+        ic_seg(IX(16), IX(24), IX(16), IX(24), IW(2));
+        break;
+    case IC_BATTERY:
+        ic_seg(IX(4), IX(9),  IX(26), IX(9),  IW(1));
+        ic_seg(IX(4), IX(9),  IX(4),  IX(23), IW(1));
+        ic_seg(IX(4), IX(23), IX(26), IX(23), IW(1));
+        ic_seg(IX(26), IX(9), IX(26), IX(23), IW(1));
+        ic_seg(IX(28), IX(14), IX(28), IX(18), IW(1));
+        ic_seg(IX(7),  IX(13), IX(7),  IX(19), IW(1));
+        ic_seg(IX(12), IX(13), IX(12), IX(19), IW(1));
+        ic_seg(IX(17), IX(13), IX(17), IX(19), IW(1));
+        break;
+    case IC_MIC:
+        ic_seg(IX(12), IX(6),  IX(12), IX(15), IW(1));
+        ic_seg(IX(20), IX(6),  IX(20), IX(15), IW(1));
+        ic_seg(IX(12), IX(15), IX(20), IX(15), IW(1));
+        ic_arc_dir(IX(16), IX(15), IX(8), 1, 0, -1, 0, IW(1));
+        ic_seg(IX(16), IX(23), IX(16), IX(27), IW(1));
+        ic_seg(IX(11), IX(27), IX(21), IX(27), IW(1));
+        break;
+    case IC_GEAR:
+        ic_full_circle(IX(16), IX(16), IX(8), IW(1));
+        for (i = 0; i < 8; i++) {
+            int x0 = 16 + d[i][0] * 10 / 10, y0 = 16 + d[i][1] * 10 / 10;
+            int x1 = 16 + d[i][0] * 14 / 10, y1 = 16 + d[i][1] * 14 / 10;
+            ic_seg(IX(x0), IX(y0), IX(x1), IX(y1), IW(1));
+        }
+        ic_seg(IX(16), IX(16), IX(16), IX(16), IW(2));
+        break;
+    case IC_BACK:
+        ic_seg(IX(8),  IX(16), IX(25), IX(16), IW(1));
+        ic_seg(IX(8),  IX(16), IX(16), IX(8),  IW(1));
+        ic_seg(IX(8),  IX(16), IX(16), IX(24), IW(1));
+        break;
+    case IC_SUN:
+        ic_full_circle(IX(16), IX(16), IX(6), IW(1));
+        for (i = 0; i < 8; i++) {
+            int x0 = 16 + d[i][0] * 9 / 10,  y0 = 16 + d[i][1] * 9 / 10;
+            int x1 = 16 + d[i][0] * 14 / 10, y1 = 16 + d[i][1] * 14 / 10;
+            ic_seg(IX(x0), IX(y0), IX(x1), IX(y1), IW(1));
+        }
+        break;
+    case IC_SPEAKER:
+        ic_seg(IX(7),  IX(13), IX(11), IX(13), IW(1));
+        ic_seg(IX(11), IX(13), IX(17), IX(8),  IW(1));
+        ic_seg(IX(17), IX(8),  IX(17), IX(24), IW(1));
+        ic_seg(IX(17), IX(24), IX(11), IX(19), IW(1));
+        ic_seg(IX(11), IX(19), IX(7),  IX(19), IW(1));
+        break;
+    default:
+        break;
+    }
+    ic_end();
+#undef IX
+#undef IW
+}
+
+/* 兼容原调用点：设置中心顶栏/卡片内 12px 线性图标 */
+static void fb_icon_wifi(int x, int y, uint16_t c)     { fb_icon_v(x, y, 20, c, IC_WIFI); }
+static void fb_icon_battery(int x, int y, uint16_t c)  { fb_icon_v(x, y, 20, c, IC_BATTERY); }
+static void fb_icon_mic(int x, int y, uint16_t c)      { fb_icon_v(x, y, 20, c, IC_MIC); }
+static void fb_icon_gear(int x, int y, uint16_t c)     { fb_icon_v(x, y, 20, c, IC_GEAR); }
+static void fb_icon_back(int x, int y, uint16_t c)     { fb_icon_v(x, y, 20, c, IC_BACK); }
+static void fb_icon_sun(int x, int y, uint16_t c)      { fb_icon_v(x, y, 20, c, IC_SUN); }
 
 /* 卡片底 + 发丝边（只画外圈，不涂黑内部） */
 static void ui_card(int x, int y, int w, int h, uint16_t fill, uint16_t edge)
@@ -3332,7 +3511,7 @@ static void draw_ui(void)
 
     /* 卡1 WiFi（可点 → 设置中心） */
     ui_card(CX0, CY0, CARD_W, CARD_H, card_fill, card_edge);
-    fb_icon_scaled(CX0 + 16, CY0 + 12, ICON_WIFI, 2, accent);
+    fb_icon_v(CX0 + 16, CY0 + 24, 32, accent, IC_WIFI);
     const char *wlabel = wifi + 5; /* 去 "WIFI:" */
     fb_subtitle(CX0 + 62, CY0 + 10, CARD_W - 76, 1, 0xFFFF, 18, wlabel);
     fb_subtitle(CX0 + 62, CY0 + 42, CARD_W - 76, 1, 0x8C71, 14, "WiFi, 点击设置");
@@ -3340,14 +3519,14 @@ static void draw_ui(void)
 
     /* 卡2 电池（只读） */
     ui_card(CX1, CY0, CARD_W, CARD_H, card_fill, card_edge);
-    fb_icon_scaled(CX1 + 16, CY0 + 12, ICON_BATTERY, 2, accent);
+    fb_icon_v(CX1 + 16, CY0 + 24, 32, accent, IC_BATTERY);
     const char *batv = bat + 4; /* 去 "BAT:" */
     fb_subtitle(CX1 + 62, CY0 + 10, CARD_W - 76, 1, 0xFFFF, 18, batv);
     fb_subtitle(CX1 + 62, CY0 + 42, CARD_W - 76, 1, 0x8C71, 14, "电池电量");
 
     /* 卡3 语音状态（HUD 声波在卡内） */
     ui_card(CX0, CY1, CARD_W, CARD_H, card_fill, card_edge);
-    fb_icon_scaled(CX0 + 16, CY1 + 12, ICON_MIC, 2, accent);
+    fb_icon_v(CX0 + 16, CY1 + 24, 32, accent, IC_MIC);
     const char *lab = st;
     const char *slabel = lab + 6; /* 去 "STATE:" */
     fb_subtitle(CX0 + 62, CY1 + 10, CARD_W - 76, 1, 0xFFFF, 18, slabel);
@@ -3356,7 +3535,7 @@ static void draw_ui(void)
 
     /* 卡4 设置（可点 → 设置中心） */
     ui_card(CX1, CY1, CARD_W, CARD_H, card_fill, card_edge);
-    fb_icon_scaled(CX1 + 16, CY1 + 12, ICON_GEAR, 2, accent);
+    fb_icon_v(CX1 + 16, CY1 + 24, 32, accent, IC_GEAR);
     fb_subtitle(CX1 + 62, CY1 + 10, CARD_W - 76, 1, 0xFFFF, 18, "设置");
     {
         char setsub[48];
