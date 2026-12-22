@@ -34,7 +34,7 @@ extern int applib_unregister_app(const char *appname);
 #define FB_PAN_DISPLAY_IOCTL 0x4606
 #define FB_LCD_ENABLE_IOCTL 0x4611 /* 厂商 swc_enable_lcd(1) 用的开屏 ioctl，参数 0=enable */
 #define SUBTITLE_MAX 240
-#define STUB_VERSION "1.3.2" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
+#define STUB_VERSION "1.3.3" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
 
@@ -285,6 +285,15 @@ static void fb_icon(int x, int y, const struct zb_icon *ic, uint16_t color)
 }
 
 /* 图标包装：wifi/battery/mic/gear/back/sun，固定 12x12 */
+/* 12x12 图标放大 N 倍（每个点画成 N×N 方块），用于 dashboard 上醒目的入口图标 */
+static void fb_icon_scaled(int x, int y, const uint16_t *rows, int n, uint16_t c)
+{
+    if (n < 1) n = 1;
+    for (int row = 0; row < 12; row++)
+        for (int col = 0; col < 12; col++)
+            if (rows[row] & (1u << (11 - col)))
+                fb_rect(x + col * n, y + row * n, n, n, c);
+}
 static void fb_icon_wifi(int x, int y, uint16_t c)  { struct zb_icon i = {12,12,ICON_WIFI}; fb_icon(x,y,&i,c); }
 static void fb_icon_battery(int x, int y, uint16_t c) { struct zb_icon i = {12,12,ICON_BATTERY}; fb_icon(x,y,&i,c); }
 static void fb_icon_mic(int x, int y, uint16_t c)  { struct zb_icon i = {12,12,ICON_MIC}; fb_icon(x,y,&i,c); }
@@ -2433,22 +2442,37 @@ static void draw_ui(void)
     status_volume(vlab, sizeof(vlab));
     status_sair(st, sizeof(st));
     int ss = zone_scale(Z_STATUS);
-    snprintf(line, sizeof(line), "%s  %s  %s", wifi, bat, vlab);
-    int sw = (int)strlen(line) * 6 * ss - ss;
     zone_apply(Z_STATUS);
-    fb_ascii((UI_W - sw) / 2, 128, ss, zone_color(Z_STATUS), line);
+    uint16_t st_col = zone_color(Z_STATUS);
 
-    /* WIFI 字段可点击热区：画一个青色圆角框提示可点，点按直接开设置弹窗 */
-    int wx = (UI_W - sw) / 2;
-    int ww = (int)strlen(wifi) * 6 * ss - ss;
-    if (ww < 12) ww = 12;
-    g_wifi_hot_x0 = wx - 6; g_wifi_hot_x1 = wx + ww + 6;
-    g_wifi_hot_y0 = 124;    g_wifi_hot_y1 = 128 + 7 * ss + 4;
-    uint16_t hot_col = g_native_dialog_active ? 0x07FF : 0x1067;
-    fb_rect(g_wifi_hot_x0, g_wifi_hot_y0, g_wifi_hot_x1 - g_wifi_hot_x0, 1, hot_col);
-    fb_rect(g_wifi_hot_x0, g_wifi_hot_y1, g_wifi_hot_x1 - g_wifi_hot_x0, 1, hot_col);
-    fb_rect(g_wifi_hot_x0, g_wifi_hot_y0, 1, g_wifi_hot_y1 - g_wifi_hot_y0, hot_col);
-    fb_rect(g_wifi_hot_x1, g_wifi_hot_y0, 1, g_wifi_hot_y1 - g_wifi_hot_y0, hot_col);
+    /* ---- WiFi 设置入口按钮（2026-12-22 用户反馈：原细框无图标、点不中）----
+     * 放大 WiFi 图标(2x=24px) + SSID 的圆角亮边卡片，热区覆盖整卡，一眼可见可点。 */
+    const char *wlabel = wifi + 5; /* 跳过 "WIFI:" 前缀 */
+    int ico = 24;                              /* 放大图标边长 */
+    int wl_w = (int)strlen(wlabel) * 6 * ss - ss;
+    if (wl_w < 8) wl_w = 8;
+    int bw = ico + 10 + wl_w + 16;             /* 按钮宽 */
+    int bh = 34;                               /* 按钮高 */
+    char rest[64];
+    snprintf(rest, sizeof(rest), "%s  %s", bat, vlab);
+    int rest_w = (int)strlen(rest) * 6 * ss - ss;
+    int total_w = bw + 16 + rest_w;
+    int sx = (UI_W - total_w) / 2;
+    int by = 120;
+    uint16_t btn_edge = g_native_dialog_active ? 0x07FF : 0x0C99;
+    ui_card(sx, by, bw, bh, 0x0820, 0x0C99);
+    /* 亮边高亮（激活时更亮） */
+    fb_rect(sx, by, bw, 1, btn_edge);
+    fb_rect(sx, by + bh - 1, bw, 1, btn_edge);
+    fb_rect(sx, by, 1, bh, btn_edge);
+    fb_rect(sx + bw - 1, by, 1, bh, btn_edge);
+    fb_icon_scaled(sx + 8, by + 5, ICON_WIFI, 2, 0x07FF);   /* 24px WiFi 图标 */
+    fb_ascii(sx + 8 + ico + 6, by + 8, ss, st_col, wlabel); /* SSID */
+    /* 热区覆盖整卡 */
+    g_wifi_hot_x0 = sx;          g_wifi_hot_x1 = sx + bw;
+    g_wifi_hot_y0 = by;          g_wifi_hot_y1 = by + bh;
+    /* 电量/音量在按钮右侧 */
+    fb_ascii(sx + bw + 16, 128, ss, st_col, rest);
 
     fb_rect((UI_W - g_line_w) / 2, 164 + (2 - g_line_thick) / 2, g_line_w, g_line_thick, g_line_color);
 
@@ -2479,7 +2503,7 @@ static void draw_ui(void)
         /* fb_text_center 的 ASCII 宽度估算偏小，两行分开画避免长提示被右缘截断 */
         zone_apply(Z_WAIT);
         fb_text_center(216, 252, zone_color(Z_WAIT), zone_scale(Z_WAIT), "点按顶部或说智伴智伴唤醒");
-        fb_text_center(252, 288, zone_color(Z_WAIT), zone_scale(Z_WAIT), "点按上方 WiFi 框进入设置");
+        fb_text_center(252, 288, zone_color(Z_WAIT), zone_scale(Z_WAIT), "点按上方 WiFi 图标进入设置");
     }
 
     const char *foot = "ZHIBAN 1X";
