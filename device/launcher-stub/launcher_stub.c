@@ -33,7 +33,7 @@ extern int applib_unregister_app(const char *appname);
 #define FB_PAN_DISPLAY_IOCTL 0x4606
 #define FB_LCD_ENABLE_IOCTL 0x4611 /* 厂商 swc_enable_lcd(1) 用的开屏 ioctl，参数 0=enable */
 #define SUBTITLE_MAX 240
-#define STUB_VERSION "1.2.9" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
+#define STUB_VERSION "1.2.10" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
 
@@ -632,6 +632,11 @@ static uint64_t g_vol_last_ts = 0;
 static int g_vol_evt = 0; /* 有新音量事件（区别于 OSD 显隐切换），用于活动检测 */
 static uint64_t g_key_last_ts = 0; /* T5.6: /tmp/key_activity 上次时间戳 */
 static int g_key_evt = 0;          /* T5.6: 有新按键活动（HOME 等），用于熄屏态点亮 */
+/* 设备端 WiFi 弹窗入口：sair 每次 HOME 按下都会写 /tmp/key_activity "home <ts>"，
+ * 1s 内两次即双击打开弹窗（比直读 event2 更可靠，已由 T5.6 真机验证） */
+static uint64_t g_home_last_ms = 0;
+static volatile int g_native_dialog_active = 0; /* 弹窗期间视为活动，禁止 stub 熄屏 */
+static void wifi_dlg_open(void);
 
 static uint64_t mono_ms(void)
 {
@@ -692,6 +697,17 @@ static void key_activity_poll(void)
             if (ts <= now && now - (uint64_t)ts <= 3000) {
                 g_key_evt = 1;
                 logmsg("key activity (%s)", src);
+                if (strcmp(src, "home") == 0) {
+                    if (g_home_last_ms && now - g_home_last_ms <= 1000) {
+                        g_home_last_ms = 0;
+                        if (!g_native_dialog_active) {
+                            wifi_dlg_open();
+                            logmsg("wifi dialog opened by HOME double tap");
+                        }
+                    } else {
+                        g_home_last_ms = now;
+                    }
+                }
             }
         }
     }
@@ -1475,7 +1491,6 @@ static uint64_t g_poweroff_at_ms = 0; /* 非0=已排定断电，期间常驻关�
  * 触发源：/tmp/fx_event 的 "wifi_setup <ts>"（面板「设备端弹窗」按钮）。 */
 #define WIFI_DLG_MS 30000
 #define WIFI_DLG_AP_MAX 4
-static volatile int g_native_dialog_active = 0; /* 弹窗期间视为活动，禁止 stub 熄屏 */
 static uint64_t g_wifi_dlg_until_ms = 0;
 static char g_wifi_dlg_ssid[24] = "";
 static char g_wifi_dlg_ip[20] = "";
@@ -1672,6 +1687,7 @@ static void top_touch_poll(void)
                         g_wifi_key_down = 1;
                         g_wifi_key_down_ms = now;
                         g_wifi_key_fired = 0;
+                        logmsg("HOME key down (long-press entry armed)");
                     }
                 } else if (val == 0) {
                     g_wifi_key_down = 0;
@@ -2010,7 +2026,7 @@ static void draw_ui(void)
         for (int i = 0; i < sub_n; i++)
             base += sub_flow(40, 216, UI_W - 80, 440, lh, c, px, s_ascii, sub_lines[i], base, top_row);
     } else {
-        const char *hint = "点按顶部或说智伴智伴唤醒 · 长按 O 键进入 WiFi 设置";
+        const char *hint = "点按顶部或说智伴智伴唤醒 · 双击 O 键进入 WiFi 设置";
         zone_apply(Z_WAIT);
         fb_text_center(216, 440, zone_color(Z_WAIT), zone_scale(Z_WAIT), hint);
     }
