@@ -253,6 +253,19 @@ struct input_event { struct { long tv_sec; long tv_usec; } time;
   - **提示文字坑（1.2.12）**：`fb_text_center()` 按 ASCII `6*s_ascii` 估算宽度，与实际 16px 字库墨宽不一致，长提示会被屏幕右缘截断；`·`（U+00B7）字库没有显示成 `?`。提示改为更短的 ASCII 分隔符版本。
   - **教训**：「原厂有现成场景」不等于「替换 launcher 后还能用」——先看它的初始化前提（applib_init / 应用运行列表）是否还在；PTY 行缓冲是抓嵌入式进程 printf 的低成本手段。
 
+### 4.13 设置中心音量设置不生效：sair 命令必须带 `cmd:set_config` ✅ 实测（2026-12-22，1.3.2）
+
+- **用户实测**：设置中心点音量 `−/+`，界面数字变了，但 dashboard 的 `VOL:` 和真实音量都没变，怀疑「设置了没生效」。
+- **根因**：`settings_set_volume()` 写 `/tmp/sair_cmd.json` 为 `{"volume":24}`。sair 的 `api_server.c` 里**所有配置处理（含 volume）都在 `if (strcmp(cmd,"set_config")==0)` 大分支内**；只写 `{"volume":N}` 时 `cmd` 解析为空，命令被读取、打印 `收到命令: {"volume":24}` 后**直接丢弃**，既不调 `sound_set_sys_volume()` 也不回写 `sair_config.json`。
+  - 诊断关键：sair 日志只有 `[IPC] 收到命令: {"volume":24}`，**没有** `volume=24 已设置(原生音量)`；`sair_config.json` 的 `volume` 始终是旧值 → 与 dashboard 显示不一致。
+  - 验证实验：手动写 `{"cmd":"set_config","volume":28}` → sair 立刻打印 `volume=28 已设置(原生音量)` 并把 config 改成 28。
+- **正解（1.3.2）**：命令格式改为 `{"cmd":"set_config","volume":N}`。同时修「显示与权威源脱节」：
+  - 点击后乐观更新 `g_set_vol` 供连续点击累加，记 `g_vol_cmd_ms`；
+  - `settings_tick()` 每 300ms 从 `sair_config.json`（dashboard 同源）回读校准，命令发出 1.5s 保护窗口内跳过（避免 sair 未落地时把乐观值打回旧值）。
+- **顺带修亮度**：`settings_set_brightness()` 写入后 `bl_get()` 回读 sysfs 校准（驱动可能限幅），日志 `settings brightness -> N (actual=M)`；避免本地缓存与真实背光脱节。
+- **顺带修显示**：设置中心顶栏 `SETTINGS` 改中文「设置」（`fb_subtitle` 走 gb2312 点阵字库）；网络区右卡原为写死的 `launcher 1.3.0` 且与底部「关于本机」重复，改为「连接状态」读实时 SSID。
+- **教训**：IPC 命令文件不是「写字段就生效」——必须先确认接收端按什么 `cmd` 分发；`收到命令` 日志不等于「执行成功」，要看具体的成功日志和权威状态文件是否变化。
+
 ## 5. 待补充（后续任务踩坑请追加）
 
 - （暂无）
