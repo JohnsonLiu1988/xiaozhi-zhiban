@@ -34,7 +34,7 @@ extern int applib_unregister_app(const char *appname);
 #define FB_PAN_DISPLAY_IOCTL 0x4606
 #define FB_LCD_ENABLE_IOCTL 0x4611 /* 厂商 swc_enable_lcd(1) 用的开屏 ioctl，参数 0=enable */
 #define SUBTITLE_MAX 240
-#define STUB_VERSION "1.3.0" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
+#define STUB_VERSION "1.3.1" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
 
@@ -1576,6 +1576,63 @@ static int g_settings_page = 0;  /* 0=主设置页；1=WiFi 子页（复用 wifi
 static int g_set_wifi_x0=0, g_set_wifi_y0=0, g_set_wifi_x1=0, g_set_wifi_y1=0;
 static int g_set_back_x0=0, g_set_back_y0=0, g_set_back_x1=0, g_set_back_y1=0;
 static int g_set_other_x0=0, g_set_other_y0=0, g_set_other_x1=0, g_set_other_y1=0;
+/* S3 音量/亮度 +- 热区 */
+static int g_set_vol_minus_x0=0,g_set_vol_minus_y0=0,g_set_vol_minus_x1=0,g_set_vol_minus_y1=0;
+static int g_set_vol_plus_x0=0, g_set_vol_plus_y0=0, g_set_vol_plus_x1=0, g_set_vol_plus_y1=0;
+static int g_set_bl_minus_x0=0, g_set_bl_minus_y0=0, g_set_bl_minus_x1=0, g_set_bl_minus_y1=0;
+static int g_set_bl_plus_x0=0,  g_set_bl_plus_y0=0,  g_set_bl_plus_x1=0,  g_set_bl_plus_y1=0;
+static int g_set_vol = -1;  /* 当前系统音量 0..40，从 sair_config.json 读 */
+static int g_set_bl = -1;   /* 当前亮度，从 bl_get() 读 */
+
+/* 读 sair_config.json 的 "volume":N（stub 已有 status_volume，这里单独取整数值） */
+static int settings_read_volume(void)
+{
+    char buf[2048] = {0};
+    int fd = open("/tmp/sair_config.json", O_RDONLY);
+    if (fd < 0) return -1;
+    int n = (int)read(fd, buf, sizeof(buf) - 1);
+    close(fd);
+    if (n <= 0) return -1;
+    char *p = strstr(buf, "\"volume\"");
+    if (!p) return -1;
+    p = strchr(p, ':');
+    if (!p) return -1;
+    int v = atoi(p + 1);
+    return (v >= 0 && v <= 40) ? v : -1;
+}
+
+/* 写 sair 命令：音量 0..40，经 /tmp/sair_cmd.json 由 sair api_server 执行并持久化 */
+static void settings_set_volume(int v)
+{
+    if (v < 0) v = 0;
+    if (v > 40) v = 40;
+    int fd = open("/tmp/sair_cmd.json", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) { logmsg("settings volume cmd open failed errno=%d", errno); return; }
+    char cmd[96];
+    int n = snprintf(cmd, sizeof(cmd), "{\"volume\":%d}\n", v);
+    if (n > 0) (void)write(fd, cmd, (size_t)n);
+    close(fd);
+    g_set_vol = v;
+    logmsg("settings volume -> %d", v);
+}
+
+static void settings_set_brightness(int v)
+{
+    if (v < 20) v = 20;   /* 留最低可视亮度，别把屏灭了 */
+    if (v > 400) v = 400;
+    bl_set(v);
+    g_set_bl = v;
+    logmsg("settings brightness -> %d", v);
+}
+
+/* 画一个 −/+ 步进按钮，返回是否命中 */
+static void settings_step_button(int x, int y, int w, int h, const char *label,
+                                 int *hx0, int *hy0, int *hx1, int *hy1)
+{
+    ui_card(x, y, w, h, 0x0841, 0x2945);
+    *hx0 = x; *hy0 = y; *hx1 = x + w; *hy1 = y + h;
+    fb_text_center(y, y + h, 0xFFFF, 20, label);
+}
 
 static void settings_close(const char *why)
 {
@@ -1649,21 +1706,59 @@ static void settings_draw(void)
     fb_subtitle(ox + 44, gy + 16, cw - 64, 1, INK, 20, "关于本机");
     fb_subtitle(ox + 44, gy + 50, cw - 64, 1, MUTED, 16, "launcher 1.3.0");
 
-    /* 分区：声音与显示（占位，S3 接线） */
+    /* 分区：声音与显示（S3 接线：音量/亮度 −+ 步进） */
     fb_subtitle(28, 214, 400, 1, ACCENT, 16, "声音与显示");
+    if (g_set_vol < 0) g_set_vol = settings_read_volume();
+    if (g_set_bl < 0)  g_set_bl = bl_get();
     ui_card(gx, 240, cw, ch, CARD, EDGE);
-    fb_subtitle(gx + 18, 254, cw - 36, 1, INK, 20, "系统音量");
-    fb_subtitle(gx + 18, 288, cw - 36, 1, MUTED, 16, "S3 接线");
-    ui_card(ox, 240, cw, ch, CARD, EDGE);
-    fb_subtitle(ox + 18, 254, cw - 36, 1, INK, 20, "屏幕亮度");
-    fb_subtitle(ox + 18, 288, cw - 36, 1, MUTED, 16, "S3 接线");
+    fb_subtitle(gx + 18, 250, cw - 36, 1, INK, 20, "系统音量");
+    snprintf(line, sizeof(line), "%d / 40", g_set_vol < 0 ? 0 : g_set_vol);
+    fb_subtitle(gx + 18, 282, cw - 36, 1, MUTED, 16, line);
+    settings_step_button(gx + cw - 148, 254, 52, 44, "-",
+                         &g_set_vol_minus_x0,&g_set_vol_minus_y0,&g_set_vol_minus_x1,&g_set_vol_minus_y1);
+    settings_step_button(gx + cw - 88, 254, 52, 44, "+",
+                         &g_set_vol_plus_x0,&g_set_vol_plus_y0,&g_set_vol_plus_x1,&g_set_vol_plus_y1);
+    /* 音量滑块（40 格，进度条用强调色） */
+    fb_rect(gx + 18, 316, cw - 36, 6, 0x2945);
+    if (g_set_vol > 0) fb_rect(gx + 18, 316, (cw - 36) * g_set_vol / 40, 6, ACCENT);
 
-    /* 分区：系统（占位） */
+    ui_card(ox, 240, cw, ch, CARD, EDGE);
+    fb_subtitle(ox + 18, 250, cw - 36, 1, INK, 20, "屏幕亮度");
+    snprintf(line, sizeof(line), "%d / 400", g_set_bl < 0 ? 0 : g_set_bl);
+    fb_subtitle(ox + 18, 282, cw - 36, 1, MUTED, 16, line);
+    settings_step_button(ox + cw - 148, 254, 52, 44, "-",
+                         &g_set_bl_minus_x0,&g_set_bl_minus_y0,&g_set_bl_minus_x1,&g_set_bl_minus_y1);
+    settings_step_button(ox + cw - 88, 254, 52, 44, "+",
+                         &g_set_bl_plus_x0,&g_set_bl_plus_y0,&g_set_bl_plus_x1,&g_set_bl_plus_y1);
+    fb_rect(ox + 18, 316, cw - 36, 6, 0x2945);
+    if (g_set_bl > 0) fb_rect(ox + 18, 316, (cw - 36) * g_set_bl / 400, 6, ACCENT);
+
+    /* 分区：系统（关于本机读版本文件，待机读 standby.txt） */
     fb_subtitle(28, 350, 400, 1, ACCENT, 16, "系统");
     ui_card(gx, 376, cw, 80, CARD, EDGE);
-    fb_subtitle(gx + 18, 392, cw - 36, 1, INK, 20, "待机与屏保");
+    fb_subtitle(gx + 18, 386, cw - 36, 1, INK, 20, "待机与屏保");
+    {
+        char sb[64] = "默认 1 分钟";
+        char buf[256] = {0};
+        int fd = open("/mnt/card/background/standby.txt", O_RDONLY);
+        if (fd >= 0) {
+            int n = (int)read(fd, buf, sizeof(buf) - 1); close(fd);
+            if (n > 0) {
+                char *p = strstr(buf, "standby_min ");
+                if (p) snprintf(sb, sizeof(sb), "%d 分钟", atoi(p + 12));
+            }
+        }
+        fb_subtitle(gx + 18, 418, cw - 36, 1, MUTED, 16, sb);
+    }
     ui_card(ox, 376, cw, 80, CARD, EDGE);
-    fb_subtitle(ox + 18, 392, cw - 36, 1, MUTED, 20, "S3 接线");
+    {
+        char vlab[32] = {0}, vv[32] = {0};
+        if (read_trim("/var/upgrade/.launcher_version", vlab, sizeof(vlab)) <= 0) snprintf(vlab, sizeof(vlab), "?");
+        if (read_trim("/var/upgrade/.xiaozhi_version", vv, sizeof(vv)) <= 0) snprintf(vv, sizeof(vv), "?");
+        fb_subtitle(ox + 18, 386, cw - 36, 1, INK, 20, "关于本机");
+        snprintf(line, sizeof(line), "launcher %s / sair %s", vlab, vv);
+        fb_subtitle(ox + 18, 418, cw - 36, 1, MUTED, 14, line);
+    }
 }
 
 /* 设置中心点击分发（返回 / WiFi 卡） */
@@ -1678,6 +1773,31 @@ static void settings_tap(int x, int y)
         settings_close("to-wifi");
         wifi_dlg_open();
         logmsg("settings -> wifi subpage");
+        return;
+    }
+    /* S3：音量/亮度步进按钮 */
+    if (x >= g_set_vol_minus_x0 && x <= g_set_vol_minus_x1 &&
+        y >= g_set_vol_minus_y0 && y <= g_set_vol_minus_y1) {
+        if (g_set_vol < 0) g_set_vol = settings_read_volume();
+        settings_set_volume((g_set_vol < 0 ? 16 : g_set_vol) - 4);
+        return;
+    }
+    if (x >= g_set_vol_plus_x0 && x <= g_set_vol_plus_x1 &&
+        y >= g_set_vol_plus_y0 && y <= g_set_vol_plus_y1) {
+        if (g_set_vol < 0) g_set_vol = settings_read_volume();
+        settings_set_volume((g_set_vol < 0 ? 16 : g_set_vol) + 4);
+        return;
+    }
+    if (x >= g_set_bl_minus_x0 && x <= g_set_bl_minus_x1 &&
+        y >= g_set_bl_minus_y0 && y <= g_set_bl_minus_y1) {
+        if (g_set_bl < 0) g_set_bl = bl_get();
+        settings_set_brightness((g_set_bl < 0 ? 200 : g_set_bl) - 40);
+        return;
+    }
+    if (x >= g_set_bl_plus_x0 && x <= g_set_bl_plus_x1 &&
+        y >= g_set_bl_plus_y0 && y <= g_set_bl_plus_y1) {
+        if (g_set_bl < 0) g_set_bl = bl_get();
+        settings_set_brightness((g_set_bl < 0 ? 200 : g_set_bl) + 40);
         return;
     }
 }
