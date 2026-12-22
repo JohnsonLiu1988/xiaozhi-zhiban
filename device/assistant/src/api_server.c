@@ -205,6 +205,38 @@ void key_activity_notify(const char *source)
     write_file_atomic("/tmp/key_activity", buf, len);
 }
 
+/* ---- T5.8: 开机/关机/唤醒音效事件（sair -> launcher stub）----
+ * /tmp/fx_event 内容 "<event> <单调时钟ms>"，与 /tmp/key_activity 同构；
+ * stub 的 fx_event_poll() 检测新时间戳后播原厂 WAV 并绘制覆盖层。 */
+void fx_event_notify(const char *event)
+{
+    char buf[96];
+    int len = snprintf(buf, sizeof(buf), "%s %llu\n",
+                       event ? event : "wake",
+                       (unsigned long long)vol_now_ms());
+    write_file_atomic("/tmp/fx_event", buf, len);
+}
+
+/* 提示音人声防 ASR 自激：stub 起播时写 /tmp/fx_guard "<1|0> <单调时钟ms>"。
+ * 播放中(4.6s 窗口)或播完 1.2s 冷却期内忽略唤醒，借鉴 xiaozhi-1x/use_limit.c
+ * 2026-08-31 提示音自触发死循环教训。 */
+int fx_guard_active(void)
+{
+    int fd = open("/tmp/fx_guard", O_RDONLY);
+    if (fd < 0) return 0;
+    char buf[64];
+    int n = read(fd, buf, sizeof(buf) - 1);
+    close(fd);
+    if (n <= 0) return 0;
+    buf[n] = 0;
+    int active = 0;
+    unsigned long long ts = 0;
+    if (sscanf(buf, "%d %llu", &active, &ts) != 2 || !ts) return 0;
+    uint64_t elapsed = vol_now_ms() - (uint64_t)ts;
+    /* 播放中最多 3.3s(quit.wav) + 1.3s 余量；播完再静默 1.2s */
+    return (active == 1 && elapsed < 4600) || (active == 0 && elapsed < 1200);
+}
+
 /* 音量步进（原生 sound 库 0-40，11 档，步进 4）。
  * 返回实际音量值，失败返回 -1。物理音量键与 MCP 音量工具共用此入口。 */
 int volume_adjust(int delta)

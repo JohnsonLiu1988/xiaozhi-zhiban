@@ -943,6 +943,14 @@ static void on_wakeup_event(int wakeup_type, void *user_data)
         return;
     }
 
+    /* T5.8: 本地提示音(tts_hi/quit)播放期与播后冷却期静默拦截，
+     * 防无 AEC 的 ASR 把提示音人声误判为唤醒（xiaozhi-1x 实测事故） */
+    if (fx_guard_active())
+    {
+        PLOG_D("WAKEUP", "提示音播放/冷却期静默拦截唤醒");
+        return;
+    }
+
     /* 唤醒冷却期内忽略，防止连续误唤醒 */
     if (now - app->last_wakeup_ms < g_app.wakeup_cooldown_ms)
     {
@@ -2438,6 +2446,7 @@ static void process_pending_wakeup(app_context_t *app)
     }
 
     broadcast_sair_awake(app->pending_wakeup_type);
+    fx_event_notify("wake"); /* T5.8: 补回原厂唤醒语音提示 */
 
     state_machine_transition(&app->sm, kStateConnecting);
 }

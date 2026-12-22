@@ -17,6 +17,7 @@
 #include <sys/ioctl.h>
 #include <pthread.h>
 #include "applib_api.h"
+#include "sound_fx.h"
 
 extern int applib_register_app(const char *appname);
 extern int applib_unregister_app(const char *appname);
@@ -32,7 +33,7 @@ extern int applib_unregister_app(const char *appname);
 #define FB_PAN_DISPLAY_IOCTL 0x4606
 #define FB_LCD_ENABLE_IOCTL 0x4611 /* 厂商 swc_enable_lcd(1) 用的开屏 ioctl，参数 0=enable */
 #define SUBTITLE_MAX 240
-#define STUB_VERSION "1.1.9" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
+#define STUB_VERSION "1.2.0" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
 
@@ -1405,6 +1406,86 @@ static void hud_draw_wave(const char *st)
     }
 }
 
+/* ---- T5.8: 开机/关机动画 + 唤醒语音提示 ----
+ * 借鉴三个开源参考项目：
+ *  - xiaohua-os：约 3.5s 可跳过开机动画 + 复用原厂问候与告别 WAV 素材；
+ *  - zhiban-ui：自绘 framebuffer 横幅/声波 + audio_track PCM 播放链路；
+ *  - xiaozhi-1x：提示音人声防 ASR 自激（sound_fx.c 写 /tmp/fx_guard）。
+ * 事件由 sair 经 /tmp/fx_event 传入（与 T5.6 /tmp/key_activity 同构）。 */
+#define FX_EVENT_PATH "/tmp/fx_event"
+#define FX_BOOT_WAV_PATTERN "/usr/local/resource/say_hi_wav/tts_hi_%d.wav"
+#define FX_WAKE_WAV "/usr/local/resource/say_hi_wav/tts_hi_0.wav" /* 0.84s 最短，避免叠云端 TTS */
+#define FX_QUIT_WAV "/usr/local/resource/say_hi_wav/quit.wav"    /* 3.28s */
+#define FX_BOOT_MS 3500
+#define FX_SHUTDOWN_MS 3600
+
+static uint64_t g_fx_last_ts = 0;
+static uint64_t g_boot_until_ms = 0;
+static uint64_t g_shutdown_until_ms = 0;
+
+static void fx_boot_start(void)
+{
+    g_boot_until_ms = mono_ms() + FX_BOOT_MS;
+    char wav[128];
+    int idx = rand() % 6;
+    snprintf(wav, sizeof(wav), FX_BOOT_WAV_PATTERN, idx);
+    int r = sound_fx_play_wav(wav);
+    logmsg("boot fx start wav=%s ret=%d", wav, r);
+}
+
+static void fx_shutdown_start(void)
+{
+    g_shutdown_until_ms = mono_ms() + FX_SHUTDOWN_MS;
+    int r = sound_fx_play_wav(FX_QUIT_WAV);
+    logmsg("shutdown fx start wav=%s ret=%d", FX_QUIT_WAV, r);
+}
+
+static void fx_event_poll(void)
+{
+    char line[96];
+    if (read_trim(FX_EVENT_PATH, line, sizeof(line)) <= 0) return;
+    char ev[24] = "";
+    unsigned long long ts = 0;
+    if (sscanf(line, "%23s %llu", ev, &ts) != 2) return;
+    if (ts == 0 || (uint64_t)ts <= g_fx_last_ts) return;
+    g_fx_last_ts = (uint64_t)ts;
+    if (strcmp(ev, "wake") == 0) {
+        int r = sound_fx_play_wav(FX_WAKE_WAV);
+        logmsg("wake fx play wav=%s ret=%d", FX_WAKE_WAV, r);
+    } else if (strcmp(ev, "shutdown") == 0) {
+        fx_shutdown_start();
+    } else if (strcmp(ev, "boot") == 0) {
+        fx_boot_start();
+    }
+}
+
+/* 开机/关机覆盖层：深蓝紫渐变 + 居中标题 + 左右对称 7 柱声波 */
+static void fx_draw_overlay(int is_shutdown)
+{
+    for (int y = 0; y < UI_H; y += 8) {
+        int r = 10 + (y * 24) / UI_H;
+        int g = 14 + (y * 28) / UI_H;
+        int b = 46 + (y * 72) / UI_H;
+        fb_rect(0, y, UI_W, 8, rgb565(r, g, b));
+    }
+    int phase = (int)((mono_ms() / 160) % 10);
+    uint16_t col = is_shutdown ? rgb565(220, 140, 190) : rgb565(110, 210, 255);
+    for (int side = 0; side < 2; side++) {
+        for (int i = 0; i < 7; i++) {
+            int idx = side == 0 ? i : (6 - i);
+            int p = (phase + idx * 2) % 10;
+            int amp = 6 + (p < 5 ? p * 4 : (9 - p) * 4); /* 6..22 */
+            int x = side == 0 ? 150 + i * 18 : 530 + i * 18;
+            fb_rect(x, 214 - amp, 10, amp * 2, col);
+        }
+    }
+    gb_ensure(48);
+    fb_text_center(140, 200, 0xFFFF, 48, is_shutdown ? "正在关机" : "智伴");
+    gb_ensure(20);
+    fb_text_center(260, 310, 0xC618, 20,
+                   is_shutdown ? "再见" : "点按任意触摸区可跳过");
+}
+
 static void draw_ui(void)
 {
     static int lcd_on = 0;
@@ -1463,6 +1544,16 @@ static void draw_ui(void)
         cur_page = 1;
     int next_page = 1 - cur_page;
     g_fb = (uint16_t *)((char *)m + next_page * FB_BYTES);
+
+    uint64_t fx_now = mono_ms();
+    if (g_shutdown_until_ms && fx_now < g_shutdown_until_ms) {
+        fx_draw_overlay(1);
+        goto present;
+    }
+    if (g_boot_until_ms && fx_now < g_boot_until_ms) {
+        fx_draw_overlay(0);
+        goto present;
+    }
 
     char sub_lines[SUB_HIST][SUBTITLE_MAX + 1];
     int sub_n;
@@ -1629,15 +1720,33 @@ static void *ui_thread(void *arg)
         sub_clear_tick();
         int vchg = vol_osd_poll();
         key_activity_poll();              /* T5.6: HOME 键等活动信号 */
+        fx_event_poll();                  /* T5.8: 唤醒/关机音效事件 */
         int vol_evt = g_vol_evt; /* 仅新音量事件算操作，OSD 到期不算 */
         g_vol_evt = 0;
         int key_evt = g_key_evt; /* T5.6: 仅新按键活动算操作 */
         g_key_evt = 0;
-        int hud_redraw = hud_tick(mono_ms()); /* T5.7: 声波相位/状态收尾 */
+        uint64_t fx_now = mono_ms();
+        int hud_redraw = hud_tick(fx_now); /* T5.7: 声波相位/状态收尾 */
+        int need = vchg || hud_redraw;   /* 音量 OSD 或声波动画需重绘 */
+        if (g_boot_until_ms && key_evt) {
+            g_boot_until_ms = 0;
+            sound_fx_stop();
+            need = 1;
+            logmsg("boot fx skipped by touch");
+        }
+        if (g_boot_until_ms && fx_now >= g_boot_until_ms) {
+            g_boot_until_ms = 0;
+            need = 1;
+            logmsg("boot fx end");
+        }
+        if (g_shutdown_until_ms && fx_now >= g_shutdown_until_ms) {
+            g_shutdown_until_ms = 0;
+            need = 1;
+            logmsg("shutdown fx end");
+        }
         time_t now = time(NULL);
         if (!last_act) last_act = now;
         int active = vol_evt || key_evt;
-        int need = vchg || hud_redraw;   /* 音量 OSD 或声波动画需重绘 */
         if ((ticks % 5) == 0) {
             char curst[36];
             status_sair(curst, sizeof(curst));
@@ -1746,6 +1855,7 @@ int main(int argc, char **argv)
     gb_ensure(zone_scale(Z_WAIT));
     g_sub[0] = 0;
     vol_osd_poll();
+    g_boot_until_ms = mono_ms() + FX_BOOT_MS; /* T5.8: 首帧即展示开机动画 */
     draw_ui();
     logmsg("ui drawn");
 
@@ -1769,6 +1879,7 @@ int main(int argc, char **argv)
         while (g_run) sleep(1);
         return 0;
     }
+    fx_boot_start(); /* T5.8: 开机问候语音（applib 就绪后起播） */
 
     unsigned char buf[2048];
     while (g_run) {

@@ -3,6 +3,7 @@
  * @brief 平台电源/音效封装实现（白名单隔离层，见 platform_power.h）
  */
 #include "platform_power.h"
+#include "api_server.h"         /* fx_event_notify (T5.8) */
 #include "plog.h"
 #include "reverse/applib_api.h" /* broadcast_msg */
 
@@ -242,6 +243,7 @@ int platform_power_shutdown_elegant(void)
     *(int *)(msg + 4) = 200; /* 子码: 定时关机到期 */
     int ret = broadcast_msg(msg);
     PLOG_I("PW", "已广播 MSG_SHORTCUT_POWER(63,200), 弹窗+动画+关机 (ret=%d)", ret);
+    fx_event_notify("shutdown"); /* T5.8: stub 自绘关机横幅 + quit.wav */
 
     pthread_t tid;
     pthread_attr_t attr;

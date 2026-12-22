@@ -15,7 +15,7 @@ STUB_DIR="${STUB_DIR:-$SCRIPT_DIR/build/stubs}"
 mkdir -p "$STUB_DIR" "$SCRIPT_DIR/build"
 $CC -Wall -Os -g0 -mcpu=cortex-a5 -mfloat-abi=soft -no-pie --sysroot="$SYSROOT" \
     -I"$REVERSE_INCLUDE" -D_GNU_SOURCE \
-    "$SCRIPT_DIR/launcher_stub.c" \
+    "$SCRIPT_DIR/launcher_stub.c" "$SCRIPT_DIR/sound_fx.c" \
     -L"$LIB_DIR" -Wl,--no-as-needed -lapplib -lapconfig -lconfigpart -Wl,--allow-shlib-undefined -lpthread -lrt \
     -rdynamic \
     -o "$SCRIPT_DIR/build/launcher_new"
