@@ -3335,7 +3335,7 @@ static void draw_ui(void)
     fb_icon_scaled(CX0 + 16, CY0 + 12, ICON_WIFI, 2, accent);
     const char *wlabel = wifi + 5; /* 去 "WIFI:" */
     fb_subtitle(CX0 + 62, CY0 + 10, CARD_W - 76, 1, 0xFFFF, 18, wlabel);
-    fb_subtitle(CX0 + 62, CY0 + 42, CARD_W - 76, 1, 0x8C71, 14, "WiFi · 点击设置");
+    fb_subtitle(CX0 + 62, CY0 + 42, CARD_W - 76, 1, 0x8C71, 14, "WiFi, 点击设置");
     g_wifi_hot_x0 = CX0; g_wifi_hot_y0 = CY0; g_wifi_hot_x1 = CX0 + CARD_W; g_wifi_hot_y1 = CY0 + CARD_H;
 
     /* 卡2 电池（只读） */
