@@ -293,6 +293,14 @@ struct input_event { struct { long tv_sec; long tv_usec; } time;
 - **删除同样实测通过**：新建测试网络 `DELTEST_P6`（id=3）→ `remove_network`+`save_config` → reboot → 未复活、cfg md5 回基线、6-801 正常。说明 wifiNetd 的持久化会跟随 wpa 配置的删除，不会把已删网络重新写回。
 - **教训**：多组件共管配置时，别只看启动脚本的字面逻辑就下"会丢配置"的结论——先实测；闭源守护进程可能在启动脚本之后悄悄恢复状态。
 
+### 4.17 P6 长稳/回滚极端/交叉回归实测要点 ✅（2026-12-22，1.4.1）
+
+- **长稳 20 次**：循环扫描+切换（fx_event 触发），第 5/10/15/20 次采样 RSS 恒 864kB（<1MB）、crash=0、`/var/upgrade` 可用 2.6M/73% 不变、网络稳定 → detached pthread + 状态文件方案无泄漏。
+- **回滚极端分支**：把 `.wifi_cfg_bak` 换成目录使 `cp` 备份失败 → 错误密码连接 → `rolled=1` 走 `select_network old_id` 兜底，原网络/IP 保持。**reconfigure 失败与备份失败共用同一 `if(!rolled && old_id_n>=0)` 兜底分支，逻辑等价**，不必重复破坏 wpa 验证。
+- **测试残留**：备份失败兜底不删除新建的失败网络（EXTREME_TEST 残留 DISABLED），需手工 `remove_network` 清理；正常回滚（备份成功）则完整恢复、无残留。测试后务必核对网络列表与 cfg/备份 md5 一致。
+- **交叉回归**：连接线程运行中注入 wake 事件 → `wake fx play ... ret=0`，get_msg 未阻塞；弹窗期间 75s 背光仍 400/bl_power=0 不熄屏。
+- **教训**：制造"备份失败"用目录占位比 chmod 可靠（root 无视权限）；破坏性测试后必须清理残留并核对配置哈希，否则污染后续验证。
+
 ## 5. 待补充（后续任务踩坑请追加）
 
 - （暂无）
