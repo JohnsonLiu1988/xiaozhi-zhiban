@@ -513,6 +513,26 @@ static void fb_text_center(int y0, int y1, uint16_t color, int px, const char *s
     fb_subtitle(x, y, w + 4, 1, color, px, s);
 }
 
+/* 在指定矩形内水平垂直居中绘制文字（按钮标签用，fb_text_center 是全屏居中） */
+static void fb_text_box(int x, int y, int w, int h, uint16_t color, int px, const char *s)
+{
+    if (!g_fb || !s || !s[0]) return;
+    int s_ascii = (px + 3) / 7;
+    if (s_ascii < 1) s_ascii = 1;
+    int tw = 0;
+    const unsigned char *p = (const unsigned char *)s;
+    while (*p) {
+        uint32_t cp = utf8_next(&p);
+        tw += (cp < 0x80) ? 6 * s_ascii : px;
+    }
+    int tx = x + (w - tw) / 2;
+    if (tx < x) tx = x;
+    int lh = sub_line_h(px);
+    int ty = y + (h - lh) / 2;
+    if (ty < y) ty = y;
+    fb_subtitle(tx, ty, tw + 4, 1, color, px, s);
+}
+
 /* ---- system status helpers ---- */
 static int read_trim(const char *path, char *out, int n)
 {
@@ -2229,7 +2249,7 @@ static void wifi_page_info(void)
     /* 「选择网络」按钮 */
     const int abx = 250, aby = 300, abw = 300, abh = 56;
     ui_card(abx, aby, abw, abh, 0x0841, 0x07FF);
-    fb_text_center(aby, aby + abh, 0x07FF, 20, "选择网络 / 切换 WiFi");
+    fb_text_box(abx, aby, abw, abh, 0x07FF, 18, "选择网络 / 切换WiFi");
     g_set_wifi_x0 = abx; g_set_wifi_y0 = aby; g_set_wifi_x1 = abx + abw; g_set_wifi_y1 = aby + abh;
     fb_subtitle(bx + 30, by + 388, 660, 1, 0x8C71, 14, "按任意触摸键 / 30 秒后关闭");
 }
@@ -2239,7 +2259,7 @@ static void wifi_page_list(void)
 {
     wifi_page_frame("WIFI NETWORKS");
     const int bx = 40, by = 30;
-    fb_subtitle(bx + 30, by + 58, 660, 1, 0x8C71, 14, "点选网络 · 2.4G 可连接，5G 暂不支持");
+    fb_subtitle(bx + 30, by + 58, 660, 1, 0x8C71, 14, "点选网络, 2.4G 可连接, 5G 暂不支持");
     if (g_wifi_ap_n == 0) {
         fb_subtitle(bx + 30, by + 120, 660, 1, 0x8C71, 16, "暂无扫描结果，请稍后重试");
     }
@@ -2261,9 +2281,9 @@ static void wifi_page_list(void)
     }
     /* 底部功能键：返回 / 刷新 / 连接 */
     const int fy = 400;
-    ui_card(50, fy, 180, 44, 0x0841, 0x2945); fb_text_center(fy, fy + 44, 0xBDF7, 16, "返回");
-    ui_card(250, fy, 180, 44, 0x0841, 0x2945); fb_text_center(fy, fy + 44, 0xBDF7, 16, "刷新");
-    ui_card(450, fy, 280, 44, 0x0841, 0x07FF); fb_text_center(fy, fy + 44, 0x07FF, 16, "连接所选");
+    ui_card(50, fy, 180, 44, 0x0841, 0x2945);  fb_text_box(50, fy, 180, 44, 0xBDF7, 16, "返回");
+    ui_card(250, fy, 180, 44, 0x0841, 0x2945); fb_text_box(250, fy, 180, 44, 0xBDF7, 16, "刷新");
+    ui_card(450, fy, 280, 44, 0x0841, 0x07FF); fb_text_box(450, fy, 280, 44, 0x07FF, 16, "连接所选");
     /* 列表项点击热区 + 功能键热区复用 g_kb_key_* 数组 */
     g_kb_key_n = 0;
     for (int i = 0; i < g_wifi_ap_n; i++) {
@@ -2302,7 +2322,7 @@ static void wifi_page_keyboard(void)
     fb_subtitle(bx + 34, by + 90, 600, 1, 0xFFFF, 16, shown);
     /* 功能键：显示/隐藏、返回 */
     ui_card(590, by + 56, 100, 26, 0x0841, 0x2945);
-    fb_text_center(by + 56, by + 82, 0xBDF7, 12, g_wifi_kb_masked ? "显示" : "隐藏");
+    fb_text_box(590, by + 56, 100, 26, 0xBDF7, 12, g_wifi_kb_masked ? "显示" : "隐藏");
 
     /* 三套键盘布局 */
     static const char *rows_lower[3] = {"QWERTYUIOP", "ASDFGHJKL", "ZXCVBNM"};
@@ -2341,7 +2361,7 @@ static void wifi_page_keyboard(void)
     int fx = 30;
     for (unsigned i = 0; i < sizeof(fkeys)/sizeof(fkeys[0]); i++) {
         ui_card(fx, fy, fkeys[i].w, kh, 0x0841, fkeys[i].fn == KB_FN_OK ? 0x07FF : 0x2945);
-        fb_text_center(fy, fy + kh, fkeys[i].fn == KB_FN_OK ? 0x07FF : 0xBDF7, 14, fkeys[i].lab);
+        fb_text_box(fx, fy, fkeys[i].w, kh, fkeys[i].fn == KB_FN_OK ? 0x07FF : 0xBDF7, 13, fkeys[i].lab);
         int k = g_kb_key_n++;
         g_kb_key_x0[k]=fx; g_kb_key_y0[k]=fy; g_kb_key_x1[k]=fx+fkeys[i].w; g_kb_key_y1[k]=fy+kh;
         g_kb_key_ch[k] = (char)fkeys[i].fn;
@@ -2380,7 +2400,7 @@ static void wifi_page_result(void)
     fb_subtitle(bx + 30, by + 100, 660, 1, ok ? 0x07FF : 0xF81F, 24, ok ? "连接成功" : "连接失败");
     fb_subtitle(bx + 30, by + 150, 660, 1, 0xFFFF, 16, g_wifi_ctl_msg);
     ui_card(280, 300, 240, 52, 0x0841, 0x07FF);
-    fb_text_center(300, 352, 0x07FF, 18, "返回");
+    fb_text_box(280, 300, 240, 52, 0x07FF, 18, "返回");
     int k = 0;
     g_kb_key_n = 0;
     g_kb_key_x0[k]=280; g_kb_key_y0[k]=300; g_kb_key_x1[k]=520; g_kb_key_y1[k]=352; g_kb_key_ch[k]=KB_FN_BACK;
