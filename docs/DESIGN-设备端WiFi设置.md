@@ -282,12 +282,15 @@ SCAN_DONE <n>                          # 扫描结果另写 /var/upgrade/.wifi_s
 - [ ] 已保存网络页、手动 SSID 页（7 页中的 2 页）→ 归 P5
 - **验收**：抓帧覆盖信息/列表/键盘/连接中/结果 5 页；列表选网→键盘输入→连接→结果闭环 ✅；完整切网（已保存网络切换）待 P5
 
-### P5 — 切换、删除与回滚加固
+### P5 — 切换、删除与回滚加固 ✅ 已落地（1.4.1）
 
-- [ ] 已保存网络页接 `list_networks`，实现切换/删除（删除二次确认）
-- [ ] 回滚链路完整测试：备份失败、reconfigure 失败、兜底 select_network 三条分支
-- [ ] 隐藏网络手动 SSID 输入（`scan_ssid 1`）
-- **验收**：完成 §6 的 3–5 项；错误密码不失联、重启后配置正确
+- [x] 已保存网络页（page 5）接 `list_networks`：解析 id/ssid/current，点选「切换」走 `select_network <id>`+`enable_network`+`save_config`（`g_wifi_conn_mode=1` 跳过重设密码）；「删除」二次确认（第一次点击变红色「确认删除?」，第二次才 `remove_network`+`save_config`）
+- [x] 信息页加「已保存网络」入口按钮（与「扫描选网」并排）
+- [x] 隐藏网络手动 SSID 页（page 6）：复用键盘输入 SSID →「下一步」进密码页 → 连接线程加 `set_network <id> scan_ssid 1`（`g_wifi_hidden_net=1`）；从已保存页「手动加网」进入
+- [x] 连接模式区分：0=新建/复用设密码、1=切换已保存、2=隐藏网络（用 0+hidden 标志）；`wifi_test <ts> <ssid>|<pwd>[|hidden]` 测试入口支持隐藏网络验收
+- [x] 回滚链路：备份 `/tmp/wpa.cfg` + `reconfigure`，失败兜底 `select_network <old_id>`；切换/隐藏网络失败均实测回滚
+- [ ] 回滚三分支的极端测试（备份失败、reconfigure 失败同时发生）→ 归 P6
+- **验收**：切换已保存网络触发正确（`wifi switch to saved id=1`）；删除二次确认态抓帧正确；隐藏网络 `scan_ssid` 日志 `val=1` 且 `get_network` 回读 1；隐藏网络失败 20s 超时回滚（网络数 4→3、IP 保持、无裸断网、日志无密码）✅；5 分钟保持/重启保留/拔 USB 回归待 P6
 
 ### P6 — 真机回归与文档收口
 
