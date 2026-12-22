@@ -1417,7 +1417,7 @@ def _api_adb_wifi_connect(handler, xwebd, body, query):
 
 @_api_route("POST", "/api/adb/wifi-dialog")
 def _api_adb_wifi_dialog(handler, xwebd, body, query):
-    """在设备屏幕弹出原生 WiFi 设置弹窗（launcher-stub 1.2.3+ 通过 /tmp/fx_event 触发）。"""
+    """在设备屏幕弹出 WiFi 设置弹窗（launcher-stub 1.2.6+ 自绘 overlay，/tmp/fx_event 触发）。"""
     import wifi_setup as ws
     body = body or {}
     serial = body.get("serial") or (query.get("serial", [None])[0] if query else None)

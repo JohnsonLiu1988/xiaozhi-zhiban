@@ -338,11 +338,12 @@ def connect(ssid, password=None, hidden=False, serial=None, timeout=CONNECT_TIME
 
 
 def open_dialog(serial=None):
-    """在设备屏幕上弹出原厂 WiFi 设置弹窗（launcher-stub 1.2.3+）。
+    """在设备屏幕上弹出 WiFi 设置弹窗（launcher-stub 1.2.6+）。
 
-    写 /tmp/fx_event "wifi_setup <CLOCK_MONOTONIC ms>"，stub 主线程收到后
-    调 applib_run_module("setting wifi_setup") 复用原厂设置应用（含软键盘），
-    不重写 SWF/密码输入，代价最小。需设备端运行新版 launcher-stub。
+    写 /tmp/fx_event "wifi_setup <CLOCK_MONOTONIC ms>"；stub 的 ui_thread 收到后
+    自绘一张 framebuffer 卡片，展示当前 SSID/IP 与 wpa_cli 扫描到的附近 AP，
+    并引导到控制面板输密码连接。30 秒或任意触摸键关闭。
+    不依赖原厂 setting.so（其 applib 应用框架在 stub 替换后已失效）。
     """
     cmd = ("ts=$(awk '{printf \"%d\", $1*1000}' /proc/uptime); "
            "printf 'wifi_setup %s\\n' \"$ts\" > /tmp/fx_event; "

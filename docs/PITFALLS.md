@@ -233,6 +233,18 @@ struct input_event { struct { long tv_sec; long tv_usec; } time;
 - **正解**：断电责任收归 stub 与 sair 自身——物理键长按在 `fx_shutdown_start()` 排定 `FX_SHUTDOWN_MS+200ms` 后 `/sbin/poweroff -f`；MCP 写 `/tmp/fx_event shutdown_screen`（仅常驻关机画面，不叠 `quit.wav` 与云端 TTS），`launcher_stub` 5s 后断电、sair 7s 兜底。用绝对路径 `/sbin/poweroff -f` 绕过 `/var/upgrade/poweroff` 伪低电拦截脚本；关机画面在断电排期内常驻，绝不回 dashboard。
 - **注入 evdev 测试注意**：`/dev/input/event0`（`atc260x_onoff`）keybit 仅 `0x100000`（code 20），从用户态 `write()` 注入 code 116/244 会被内核 `input_inject_event` 过滤掉；电源键长按只能真机按键实测，不能靠脚本模拟。
 
+### 4.12 设备端 WiFi 弹窗：复用原厂 `setting.so` 走不通 ✅ 三轮实测（2026-12-22，T5.3 补齐）
+
+- **目标**：stub 替换 launcher 后，在设备屏幕上恢复一个 WiFi 设置弹窗，尽量复用原厂资产。
+- **逆向结论（正确但不足以落地）**：`applib_run_module("setting wifi_setup")` 会把命令解析为 argv、`dlopen("/usr/lib/setting.so")` 再 `dlsym(handle,"main")` 调用 `main(argc,argv)`；`setting.so` 的 main 支持 `argv[1]` 的 `wifi_setup` / `bind_guide` / `lock_guide` 等，其中 `wifi_setup` 映射到 `settings_scene_wifi`（场景号 0xe），看似最小代价。
+- **实测三条死路（1.2.3→1.2.5 各一轮 CI + 真机）**：
+  1. 在 stub 主线程的 `get_msg` 循环里轮询请求标志：空闲时 `get_msg` 阻塞约 **30s**，弹窗触发极慢；`setting.so` 退出时 `applib_quit()` 把 launcher 主进程变成**僵尸**，而 `resp` 用 `pidof launcher` 判断存活，僵尸不会被重拉 → 设备半死。
+  2. 改 fork+execl 独立 runner 进程：消除僵尸，但 `setting.so` 的 main 仍然秒退。用 `adb shell -t`（PTY 让 printf 行缓冲）抓到关键日志：`ERROR(errno=17)-pid:xxx-msg_loop.c,447,applib_init--- applib init failed!` / `settings_main.c,57,main--- applib_init failed` → **`applib_init` 返回 0（errno=17 EEXIST）**，整套 applib 应用框架（app_running_list / mq / dir_cfg）在 stub 替换 launcher 后已不成立；反复尝试还触发过 manager 重启设备。
+  3. `-rdynamic` 会把 stub 自己的 `main` 导出成全局符号，与 `applib_run_module` 内部的 `dlsym(...,"main")` 抢符号；`build.sh` 已去掉 `-rdynamic`（stub 无需向 dlopen 模块导出符号）。
+- **正解（1.2.6，采用）**：参考 `zhiban-ui` 纯 framebuffer 设置页 / `xiaohua-ui` 轮询式提示弹窗，在现有 `draw_ui()` 双缓冲链上叠一张自绘卡片（`wifi_dlg_draw()`），数据用与面板同源的 `wpa_cli status` / `scan_results`，显示当前 SSID/IP 与最多 4 个附近 AP（信号强度 + 2.4G 标注），引导到控制面板输密码连接；30s 或任意触摸键关闭，弹窗期间视为活动禁止 stub 熄屏。不接闭源 SWF、不碰 applib 消息循环。
+- **1.2.7 补强**：`wakeup_trigger_from_off()` 在 `!owner_is_active() && bl_get()==0` 时补一次 `bl_set()`，覆盖「背光被别的路径置 0 但 stub 状态仍是亮屏态」时按顶部触摸键只唤醒不点亮的边角情况（sair 占用屏幕时不写 brightness）。
+- **教训**：「原厂有现成场景」不等于「替换 launcher 后还能用」——先看它的初始化前提（applib_init / 应用运行列表）是否还在；PTY 行缓冲是抓嵌入式进程 printf 的低成本手段。
+
 ## 5. 待补充（后续任务踩坑请追加）
 
 - （暂无）

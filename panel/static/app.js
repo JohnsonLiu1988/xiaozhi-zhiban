@@ -1010,7 +1010,7 @@ async function wifiDialog() {
             body: JSON.stringify({ serial: serial }),
         });
         if (r && r.ok) {
-            _wifiMsg('已在设备屏幕弹出原厂 WiFi 设置界面（' + (r.event || 'wifi_setup') + '）');
+            _wifiMsg('已在设备屏幕弹出 WiFi 设置弹窗（' + (r.event || 'wifi_setup') + '），30 秒后自动关闭');
             toast('设备端 WiFi 设置弹窗已触发', 'success');
         } else {
             _wifiMsg('弹窗触发失败: ' + ((r && r.error) || '未知错误'), true);

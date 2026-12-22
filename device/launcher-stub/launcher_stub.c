@@ -33,7 +33,7 @@ extern int applib_unregister_app(const char *appname);
 #define FB_PAN_DISPLAY_IOCTL 0x4606
 #define FB_LCD_ENABLE_IOCTL 0x4611 /* 厂商 swc_enable_lcd(1) 用的开屏 ioctl，参数 0=enable */
 #define SUBTITLE_MAX 240
-#define STUB_VERSION "1.2.6" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
+#define STUB_VERSION "1.2.7" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
 
@@ -1587,6 +1587,11 @@ static void wakeup_trigger_from_off(void)
 {
     int fd = open("/tmp/xiaozhi_wakeup_trigger", O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (fd >= 0) { (void)write(fd, "1\n", 2); close(fd); }
+    /* g_key_evt 只在 g_stby_state!=0 时走 draw_ui 的恢复分支；若背光是被别的
+     * 路径置 0（stub 状态仍为亮屏态），这里补一次点亮，避免「唤醒了但屏还是黑的」。
+     * sair 占用屏幕时由它独占 bl_power，stub 不写 brightness。 */
+    if (!owner_is_active() && bl_get() == 0)
+        bl_set(g_bl_saved > 0 ? g_bl_saved : 200);
 }
 static void top_touch_poll(int screen_off)
 {

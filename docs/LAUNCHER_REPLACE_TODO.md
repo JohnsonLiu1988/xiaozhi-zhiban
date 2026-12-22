@@ -415,6 +415,16 @@
 - **✅ 用户面板实测通过（2026-12-22 10:xx）**：三项方法（正确密码真实切网并获取新 IP、5 分钟后仍保持新连接 / `wifiNetd` 未覆盖、错误密码超时失败自动回滚且不失联）全部通过。
 - **三参考项目对比调研与微调**：用户拷贝 `xiaohua-os` / `xiaozhi-zhiban-1x` / `zhiban-ui` 至 `/Users/johnson/Documents/zhiban` 后逐项核对（详见 `RESEARCH-WiFi设置与表情交互规划.md` §1.5）：本项目与 `xiaohua-ui` 的 `wifi_setup` 命令集同源且多出备份回滚；`zhiban-ui` 的 `PREWIFI_SH` 为刷机期 2.4G 兜底、`xiaozhi-zhiban-1x` 仅只读诊断。吸收两处低风险改进：`WPA_CLI` 显式 `-p /var/run/wpa_supplicant`；扫描结果增加 `band`/`supported`，前端对 5G AP 禁用「连接」并提示仅支持 2.4G。微调后实测 `/api/adb/wifi-status`、`/api/adb/wifi-scan` 正常。T5.3 收口。
 
+#### 设备端弹窗 / dashboard SSID / 熄屏顶部触摸唤醒（2026-12-22 11:xx，用户三项反馈）
+
+- **用户反馈**：① WiFi 设置弹窗仍需要，参考其他项目用最小代价实现；② dashboard 要显示 WiFi SSID 而不是 `UP`；③ 熄屏时按头顶语音触摸区只点亮屏幕、不直接唤醒语音助手，需优化。
+- **① 弹窗（1.2.6 定案）**：`launcher_stub.c` 新增 `wifi_dlg_collect/open/close/tick/draw`，在 `draw_ui()` 双缓冲链上叠自绘卡片（标题 `WIFI SETUP`、当前 SSID/IP、`wpa_cli scan_results` 最多 4 个 AP + dBm/2.4G 标注、到面板输密码引导），30s 或任意触摸键关闭；触发沿用 `/tmp/fx_event "wifi_setup <ts>"`，面板按钮「设备端弹窗」+ `/api/adb/wifi-dialog`（`wifi_setup.open_dialog`）不变，仅同步文案与版本注释。
+  - **放弃复用原厂 `setting.so`**：三轮实测确认 `applib_run_module("setting wifi_setup")` 在此架构下不可用（`get_msg` 30s 阻塞、applib_quit 制造僵尸、`applib_init` errno=17 秒退、甚至引发 manager 重启），详见 PITFALLS §4.12。
+  - **真机验收（1.2.6，CI `50962501217`，launcher md5 `3ca64154`）**：`wifi dialog open ssid=6-801 ip=192.168.88.116 ap=4`；framebuffer 抓帧转正后卡片排版完整、中文与 AP 列表无乱码；`wifi dialog close (timeout)` 29s 后自动恢复 dashboard；模拟 `/tmp/key_activity` 触摸 → `wifi dialog close (touch)` 即时关闭。
+- **② dashboard SSID（1.2.3 起）**：`status_wifi()` 用 `wpa_cli -i wlan0 -p /var/run/wpa_supplicant status` 取 `ssid=`，3s 缓存避免每秒 fork，非 ASCII 用 `?` 替代，降级显示 `WIFI:CONNECTED` / `WIFI:DOWN`。真机抓帧确认显示 `WIFI:6-801`（不再是 `WIFI:UP`）。
+- **③ 熄屏顶部触摸唤醒（1.2.3 起，1.2.7 补强）**：`top_touch_poll()` 直读 `/dev/input/event2` 的 key 167，`screen_off_wake_check()` 接 IPC 0x39；熄屏态写 sair 已支持的 `/tmp/xiaozhi_wakeup_trigger` 并置 `g_key_evt` 点亮。真机日志 `top touch wake from screen off` → `wake fx play ... tts_hi_0.wav` → `voice hud start state=STATE:CONNECTING` 闭环。1.2.7 在 `wakeup_trigger_from_off()` 补 `bl_set()` 覆盖背光被外部置 0 的边角态。
+- **编译环境**：README §编译 明确要求 Linux + uClibc soft-float 交叉工具链；macOS 本地无工具链（TODO T0.3 已定案），全部改动经 `git push origin dev:develop` → GitHub Actions `build-and-sync` → `gh run download -n launcher-stub` → 按 PITFALLS §4.3/§4.5 原地 `cat tmp > launcher_new` + `reboot` 部署。
+
 ---
 
 ## Phase 6 — 长稳压测与验收
