@@ -216,10 +216,10 @@ dashboard ──长按 HOME 1.5s──▶ 设置中心 ──点 WiFi 卡──�
 - [x] `fb_round_rect()`（整数半径圆角，扫描线 + 勾股近似）+ 卡片发丝边（`ui_card()`）
 - [x] 点阵图标集：`ICON_WIFI / ICON_BATTERY / ICON_MIC / ICON_GEAR / ICON_BACK / ICON_SUN`（12×12 单色位图 + `fb_icon_*` 包装）
 - [x] 大字号时钟 96px（1.4.2）：`theme.txt` 的 `clock_scale`（放宽上限 6→16）设 13 即 5×7 点阵 ×13 ≈ 91px；时钟上移贴顶、日期自动下移避让。真机抓帧确认青色大时钟清晰、日期不重叠、`theme loaded ... clock=13/1` ✅
-- [x] 预生成深色渐变 BMP（Bayer 抖动）：`device/launcher-stub/bg_gradient.bmp`（800×480 24bpp，深绿→近黑 + 4×4 Bayer），部署到 `/mnt/card/background/bg.bmp` 即生效，替代纯色背景。真机 `background loaded ... w=800 h=480 bpp=24` + 抓帧确认渐变层次 ✅
-  - ⚠️ **部署与限制**：主题/背景资源读取自 `/mnt/card/background/`（代码 `BG_DIR`/`THEME_PATH` 硬编码）。部署方法：把 `device/launcher-stub/bg_gradient.bmp` 改名为 `bg.bmp` + 写 `theme.txt`（内容 `clock_scale 13`）一起放到该目录，stub 每秒检测 mtime 自动生效（日志 `background loaded ...` / `theme loaded ... clock=13/1`）。
-  - **两台设备场景**：① 有存储 SD 卡的真机：卡在位即自动挂载，资源持久；② 本测试机（GS705B）：`mmc0` 是 SDIO WiFi 模块（rtl8189fs），**没有存储卡**，`/mnt/card` 实际是 nand0p5 的 bind mount，reboot 后丢失 → 需重新 bind（`/var/upgrade/cardbg` → `/mnt/card`）。另注意 `/var/upgrade` 仅 9.8M，1MB 的 BMP 会挤占空间，部署前先清理临时文件（日志/sair.tmp 等）。
-  - 若需所有场景都持久，后续优化：把 `BG_DIR`/`THEME_PATH`/`STANDBY_PATH` 迁到 `/var/upgrade/background`（需改代码 + CI）。
+- [x] 预生成深色渐变 BMP（Bayer 抖动）：`device/launcher-stub/bg_gradient.bmp`（800×480 24bpp，深绿→近黑 + 4×4 Bayer），部署到 `/var/upgrade/background/bg.bmp` 即生效，替代纯色背景。真机 `background loaded ... w=800 h=480 bpp=24` + 抓帧确认渐变层次 ✅
+  - **部署**：把 `device/launcher-stub/bg_gradient.bmp` 改名为 `bg.bmp` + 写 `theme.txt`（内容 `clock_scale 13`）一起放到 `/var/upgrade/background/`，stub 每秒检测 mtime 自动生效（日志 `background loaded ...` / `theme loaded ... clock=13/1`）。
+  - **1.4.4 路径迁移**：资源目录从 `/mnt/card/background` 迁到 **`/var/upgrade/background`**（`BG_DIR` 宏一处改，`BG_PATH`/`SAVER_DIR`/`THEME_PATH`/`STANDBY_PATH` 自动跟随，另修了设置中心读 standby.txt 的硬编码路径）。原因：`mmc0` 是 SDIO WiFi 模块（无存储卡），`/mnt/card` 只是 nand0p5 的 bind mount、reboot 即丢失；`/var/upgrade` 是持久分区。**真机 reboot 验证：资源仍在、自动加载 ✅**。
+  - 注意 `/var/upgrade` 仅 9.8M，1MB BMP 会挤占空间（部署后约 87%），部署前先清理临时文件（日志/sair.tmp 等）。
 - **验收**：设置中心抓帧确认圆角卡片/图标/发丝边清晰无花屏；大时钟与渐变背景真机验证通过 ✅
 
 ### S2 — 设置中心框架 ✅ 已落地（1.3.0）
