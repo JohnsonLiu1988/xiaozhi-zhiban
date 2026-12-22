@@ -34,7 +34,7 @@ extern int applib_unregister_app(const char *appname);
 #define FB_PAN_DISPLAY_IOCTL 0x4606
 #define FB_LCD_ENABLE_IOCTL 0x4611 /* 厂商 swc_enable_lcd(1) 用的开屏 ioctl，参数 0=enable */
 #define SUBTITLE_MAX 240
-#define STUB_VERSION "1.5.4" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
+#define STUB_VERSION "1.5.5" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
 
@@ -858,11 +858,14 @@ static int wifi_rssi(void)
 static int wifi_bars(void)
 {
     int r = wifi_rssi();
+    if (r == -127) {
+        /* RSSI 未就绪：若已关联(有 SSID)按满格显示，避免刚重启短暂误显示断连斜杠 */
+        return g_ssid_cache[0] ? 3 : 0;
+    }
     if (r >= -60) return 3;
     if (r >= -70) return 2;
     if (r >= -80) return 1;
-    if (r > -127) return 1; /* 极弱仍连着，保底 1 格 */
-    return 0;
+    return 1; /* 极弱仍连着，保底 1 格 */
 }
 
 static void status_sair(char *out, int n)
