@@ -34,7 +34,7 @@ extern int applib_unregister_app(const char *appname);
 #define FB_PAN_DISPLAY_IOCTL 0x4606
 #define FB_LCD_ENABLE_IOCTL 0x4611 /* 厂商 swc_enable_lcd(1) 用的开屏 ioctl，参数 0=enable */
 #define SUBTITLE_MAX 240
-#define STUB_VERSION "1.5.6" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
+#define STUB_VERSION "1.5.7" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
 
@@ -3201,8 +3201,8 @@ static int screen_wake_gesture(void)
  * 而不向 sair 广播 0x39。stub 直读 event2 捕获该键，点亮屏幕并写入 sair
  * 已支持的 /tmp/xiaozhi_wakeup_trigger，直接拉起语音会话。 */
 #define TOP_TOUCH_KEY_CODE 167
-#define WIFI_ENTRY_KEY_CODE 102 /* HOME「O」键：长按 1.5s 打开 WiFi 设置弹窗（备选入口） */
-#define WIFI_ENTRY_HOLD_MS 1500
+#define WIFI_ENTRY_KEY_CODE 102 /* HOME「O」键：长按 1s 打开设置中心 */
+#define WIFI_ENTRY_HOLD_MS 1000
 static int g_top_fd = -1;
 static uint64_t g_top_last_ms = 0;
 static int g_wifi_key_down = 0;        /* HOME 键当前是否按住 */
@@ -3262,7 +3262,7 @@ static void wifi_hot_tap(int x, int y)
     }
     if (screen_is_off()) return;               /* 熄屏态触摸只点亮、不进设置 */
     /* S5.2：dashboard 卡片改为纯状态展示，不再作为设置/WiFi 入口。
-     * 进入设置中心的唯一用户入口 = 长按 HOME 1.5s（wifi_entry_tick）。
+     * 进入设置中心的唯一用户入口 = 长按 HOME 1s（wifi_entry_tick）。
      * 面板/ADB 的 fx_event "settings" 是自动化通道，保留。 */
     (void)x; (void)y;
 }
@@ -3820,7 +3820,7 @@ static void *ui_thread(void *arg)
         int vchg = vol_osd_poll();
         key_activity_poll();              /* T5.6: HOME 键等活动信号 */
         top_touch_poll();                 /* 熄屏顶部触摸区：点亮 + 唤醒助手 + HOME 长按 */
-        wifi_entry_tick();                /* HOME 长按 1.5s → 设置中心 */
+        wifi_entry_tick();                /* HOME 长按 1s → 设置中心 */
         fx_event_poll();                  /* T5.8: 唤醒/关机音效事件 + WiFi 弹窗触发 */
         power_key_poll();                 /* T5.8: 物理电源键长按触发关机音效/动画 */
         int vol_evt = g_vol_evt; /* 仅新音量事件算操作，OSD 到期不算 */
