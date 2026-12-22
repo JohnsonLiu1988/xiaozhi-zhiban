@@ -388,6 +388,12 @@
   - 唤醒：`/tmp/sair_cmd.json wakeup` → `/tmp/fx_event=wake` → `wake fx play wav=tts_hi_0.wav` → `FX_OK`/`FX_DONE`（0.69s），T5.7 声波 HUD 同步正常，无 ASR 自激循环；
   - 关机：`/tmp/fx_event=shutdown` → `shutdown fx start wav=quit.wav` → `FX_OK:quit.wav sr=16000 bits=32`；`T5.8-shutdown-banner.png` 显示「正在关机」+ 粉色对称声波 +「再见」。
 - **坑（新增 PITFALLS §4.7/§4.8）**：`tinyplay` 直占 ALSA 会阻塞，必须用 `audio_track_*`；重启后 `/tmp/key_activity` 等单调时钟文件残留会误触发开机跳过，需按时间差过滤；`/var/upgrade` 仅 9.8M，部署前先把旧 `.bak` 移到 tmpfs。
+- **✅ 音质修订（2026-12-22 08:34，用户反馈「测试过程中声音很刺耳」）**：
+  - **根因**：① `audio_track_flush()` 只标记缓冲结束、不等待播完，紧接着 `s_stop()` 把尾音硬切（`tts_hi_5` 0.869s 音频只播 0.589s）产生爆音；② 原厂 32-bit S32_LE WAV 满幅直通（rms≈-14dBFS、峰值 -2.2dBFS），无 track 音量/淡入淡出，系统音量 12/40 下小喇叭易削波。
+  - **改动**：`sound_fx.c` 四点——`flush` 后轮询 `audio_track_get_samples_left()` 归零（带超时）再 `stop/delete`；PCM 统一右移 1 位（-6dB）+ 10ms 淡入 / 25ms 淡出（正常结束与 abort 均淡出）；检查 `audio_track_write_data()` 返回值防静默丢块。
+  - **CI**：run `50936008015` 成功，launcher md5 `5493325d`（`e_flags=0x05000200`），sair 未变。
+  - **真机验证**（`dmesg` `FX_OK`→`FX_DRAIN:left=0`→`FX_DONE` 时长与音频实际时长一致，`written=全部采样`，无 `FX_ERR`、无自激）：开机 `tts_hi_5` 0.895s（音频 0.869s）、唤醒 `tts_hi_0` 0.994s（0.835s）、关机 `quit.wav` 3.426s（3.276s）；待用户复听确认主观听感。
+  - **测试干扰说明**：排查中曾用 `mp_cli pcm <rate>` 以 8000/16000/24000/32000/48000 播同一份 32kHz 数据做采样率对比，非 32000 的几组刻意变速变调，属测试声、非正式音效；临时文件已清理，音量恢复 12。
 
 ---
 

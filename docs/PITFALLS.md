@@ -203,6 +203,19 @@ struct input_event { struct { long tv_sec; long tv_usec; } time;
 - **正解**：`key_activity_poll()` / `fx_event_poll()` 对时间戳做新鲜度校验——`ts > now || now - ts > 3000` 视为重启残留，只记录 `g_*_last_ts` 不产生事件。
 - **另**：`/var/upgrade` 仅 9.8M，多次部署后旧 `sair.bak-*` 会占满导致 `adb push` 报 `No space left on device`；把旧备份移到 `/tmp/zb_old_bak/`（tmpfs 24M）即可，本地已有完整 `backup/device-snapshot-20261221-1835/`。
 
+### 4.9 `audio_track_flush()` 不等待播完 + 满幅 WAV 直推会爆音/刺耳 ✅ 实测（2026-12-22，T5.8 音质修订）
+
+- **现象**：用户复听 T5.8 提示音反馈「声音很刺耳」。
+- **根因（两条叠加）**：
+  1. `audio_track_flush()` 只是把共享缓冲标记为结束并唤醒 `audio_service`，**并不等待剩余数据播完**；紧接 `audio_track_stop()` 直接发停止消息，尾音被硬切。实测 `tts_hi_5.wav` 27820 samples @32kHz = 0.869s，但 `FX_OK 4.381 → FX_DONE 4.970` 仅 0.589s；`tts_hi_0.wav` 0.836s 只播 0.692s。反汇编 `libaudio_service_api.so` 确认 `audio_track_get_samples_left()` 可查询剩余量，原厂 `/usr/bin/msg_server` 也导入了该符号。
+  2. 原厂 WAV 是 32-bit S32_LE 满幅录音（rms≈-14dBFS、峰值 -2.2dBFS，`tts_hi_2/3/5` 有 1.75%–3.63% 采样 ≥2³⁰）。硬件 `SNDRV_PCM_FORMAT_S32_LE`，`shift_bits=0` 时 `audio_track_write_data()` 原样写入；无 track 音量/淡入淡出直推 + 系统音量 VOL 12/40，小喇叭易过驱削波。原厂 `msg_server` 另有 `audio_set_soft_volume_enable` / `audio_volume_enhance` / `audio_track_set_volume` 控制提示音音量。
+- **正解**（`device/launcher-stub/sound_fx.c`）：
+  1. `s_flush()` 后轮询 `audio_track_get_samples_left(h)` 到 0（超时 = 音频时长 + 1s，上限 8s）再 `s_stop()/s_delete()`；
+  2. PCM 统一右移 1 位（-6dB）+ 起播 10ms 线性淡入、正常结束/abort 25ms 线性淡出（纯整数，适配 soft-float）；
+  3. 检查 `audio_track_write_data()` 返回值，失败即中止并打 `FX_ERR:write`。
+- **验证**：CI `50936008015`（launcher md5 `5493325d`），`dmesg` 三路均 `FX_DRAIN ... left=0` 且 `FX_OK→FX_DONE` 覆盖完整音频时长：开机 0.895s/0.869s、唤醒 0.994s/0.835s、关机 3.426s/3.276s，`written=全部采样`，无 `FX_ERR`。
+- **顺带排除**：`mp_cli pcm <rate>` 实测 8000/16000/24000/32000/48000 耗时与 `samples/rate` 精确吻合，`audio_service` 按传入采样率播放、不重采样不变调；但用该命令做跨采样率对比时，非原始采样率的那几组本身就是刻意变速变调，别把它当正式音效判断依据。
+
 ## 5. 待补充（后续任务踩坑请追加）
 
 - （暂无）
