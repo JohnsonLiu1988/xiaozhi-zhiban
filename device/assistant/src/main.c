@@ -1166,11 +1166,19 @@ static int extract_pronounce_word(const char *text, char *out, size_t out_n)
                 unsigned char c = *p++;
                 out[n++] = (c >= 'A' && c <= 'Z') ? (char)(c - 'A' + 'a') : (char)c;
             }
-            /* 命中常见询问词则跳过（如 "how pronounce hello" 里的 how） */
-            if ((n - start == 3 && memcmp(out + start, "how", 3) == 0) ||
-                (n - start == 4 && memcmp(out + start, "what", 4) == 0)) {
-                n = start;
-                continue;
+            /* 跳过询问句中的虚词/关键词（如 "how to pronounce coffee" 里的 how/to/pronounce） */
+            {
+                const char *skip[] = {"how", "to", "what", "the", "a", "an",
+                                      "pronounce", "pronunciation", "word", "say",
+                                      "is", "of", "for", "me", "please"};
+                int is_skip = 0;
+                size_t wlen = n - start;
+                for (size_t s = 0; s < sizeof(skip)/sizeof(skip[0]); s++) {
+                    if (wlen == strlen(skip[s]) && memcmp(out + start, skip[s], wlen) == 0) {
+                        is_skip = 1; break;
+                    }
+                }
+                if (is_skip) { n = start; continue; }
             }
             out[n] = '\0';
             return 1;
