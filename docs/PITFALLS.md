@@ -285,6 +285,13 @@ struct input_event { struct { long tv_sec; long tv_usec; } time;
 - **结论**：设备端沿用 `wpa_cli` + `save_config` 命令序列即可，**不启用** `libwifi_client.so` 备选方案。
 - **教训**：共享配置文件的多守护进程协同，最可靠的验证是「写完后长时采样配置哈希 + 连接状态」，比看守护进程日志更直接（本设备 dmesg 无 `[netd] last_netid` 输出）。
 
+### 4.16 重启后 WiFi 配置保留：wifiNetd 内部持久化，不必同步 `/etc` ✅ 实测（2026-12-22，1.4.1）
+
+- **疑点**：`/tmp` 是 tmpfs（重启清空），`/etc/init.d/rcS:61` 开机 `cp /etc/wpa_supplicant.conf /tmp/wpa.cfg`；而 `/etc/wpa_supplicant.conf` 是出厂单网络 `611`（md5 `75a204e6`），`/tmp/wpa.cfg` 是设备端切网后的 3 网络（md5 `95f7e520`）。按 rcS 逻辑，重启后应该退回单网络 611 → 疑似"切网配置重启丢失"。
+- **实测**：切网到 6-801 后 reboot，重启前/后 `/tmp/wpa.cfg` md5 均 `95f7e520…`、3 网络完整、自动重连 6-801 拿到 IP；`/etc/wpa_supplicant.conf` 仍是旧的 `75a204e6`。`/var/upgrade` 下脚本无引用 `.wifi_cfg_bak`，说明不是本项目脚本恢复的。
+- **结论**：**wifiNetd 有闭源内部持久化机制**，开机后把网络列表恢复进 `/tmp/wpa.cfg`（覆盖 rcS 的出厂拷贝）。设备端 `wpa_cli` + `save_config` 序列足够，**不需要**同步写 `/etc/wpa_supplicant.conf`；面板侧"重启后保留"实测也源于同一机制。
+- **教训**：多组件共管配置时，别只看启动脚本的字面逻辑就下"会丢配置"的结论——先实测；闭源守护进程可能在启动脚本之后悄悄恢复状态。
+
 ## 5. 待补充（后续任务踩坑请追加）
 
 - （暂无）
