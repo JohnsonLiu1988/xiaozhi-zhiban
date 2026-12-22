@@ -211,21 +211,22 @@ dashboard ──长按 HOME 1.5s──▶ 设置中心 ──点 WiFi 卡──�
 
 > 每项对应一次 CI 编译 + 真机部署 + 抓帧/日志验收（沿用既有流程）。建议把设置中心与 dashboard 合并为一次大版本（1.3.0），内部按 PR 分步。
 
-### S1 — 绘制原语补齐
+### S1 — 绘制原语补齐 ✅ 已落地（1.3.0）
 
-- [ ] `fb_round_rect()` + `fb_hairline()`（发丝线）
-- [ ] 点阵图标集：`ic_wifi / ic_battery / ic_mic / ic_gear / ic_back / ic_sun`（单色 16×16 或 24×24）
-- [ ] 大字号时钟：生成或放大字库，96px 数字清晰不稀疏
+- [x] `fb_round_rect()`（整数半径圆角，扫描线 + 勾股近似）+ 卡片发丝边（`ui_card()`）
+- [x] 点阵图标集：`ICON_WIFI / ICON_BATTERY / ICON_MIC / ICON_GEAR / ICON_BACK / ICON_SUN`（12×12 单色位图 + `fb_icon_*` 包装）
+- [ ] 大字号时钟 96px：留待 S4 Dashboard 改版（当前 dashboard 时钟已是 scale 6，可平滑过渡）
 - [ ] 可选：预生成深色渐变 BMP（Bayer 抖动）替换纯色背景
-- **验收**：静态测试页抓帧，圆角/图标/大时钟无锯齿错位、无花屏
+- **验收**：设置中心抓帧确认圆角卡片/图标/发丝边清晰无花屏 ✅
 
-### S2 — 设置中心框架
+### S2 — 设置中心框架 ✅ 已落地（1.3.0）
 
-- [ ] `settings.c/.h`：页面栈、`settings_open/close()`、顶栏绘制、分区/卡片绘制、点击分发（复用 1.2.14 的 TAP 坐标）
-- [ ] 长按 HOME 改为 `settings_open()`；点 WIFI 卡改为进设置中心并高亮 WiFi 条目
-- [ ] 顶栏返回 / 短按 HOME / 30s 超时关闭；退出后恢复 dashboard
-- [ ] 「网络」区：WiFi 卡（副标题接 `status_wifi()`）+ 设备 IP 只读卡
-- **验收**：长按 HOME 弹出设置中心，WiFi 卡显示当前 SSID；返回/超时正常；抓帧确认顶栏+分区+卡片
+- [x] `settings_open/close/tick/draw/tap()` 内置于 `launcher_stub.c`（未拆独立文件，保持单文件构建链最小改动）
+- [x] 长按 HOME（1.5s）与点状态行 WIFI 框 → `settings_open()`；双击 HOME 保留为备选
+- [x] 新增 `/tmp/fx_event "settings <ts>"` 通道（面板/ADB 可稳定触发，便于自动化与无障碍）
+- [x] 顶栏返回键 / 短按 HOME 按键活动 / 30s 超时关闭；退出后恢复 dashboard
+- [x] 「网络」区：WiFi 卡（副标题 `wifi_dlg_collect()` 实时采集 SSID/IP）+ 关于本机只读卡；「声音与显示」「系统」区占位（S3 接线）
+- **验收**：真机 `settings opened ssid=6-801 ip=192.168.88.116`；抓帧确认顶栏+分区+双列卡片；点 WiFi 卡 → `settings close (to-wifi)` + `wifi dialog open ssid=6-801`（子页跳转正确）✅
 
 ### S3 — 设置项接线
 
