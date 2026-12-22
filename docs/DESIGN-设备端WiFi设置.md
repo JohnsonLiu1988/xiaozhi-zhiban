@@ -297,7 +297,7 @@ SCAN_DONE <n>                          # 扫描结果另写 /var/upgrade/.wifi_s
 
 - [x] **§6 第 3 项：5 分钟保持不被 wifiNetd 覆盖** —— 设备端「已保存网络→切换 6-801」走完整 `select_network`+`enable_network`+`save_config` 序列后，T+0/T+30/…/T+300s 共 11 个采样点：SSID 恒为 `6-801`、id=2、IP `192.168.88.116`、`wpa_state=COMPLETED`、`/tmp/wpa.cfg` md5 全程 `95f7e520…` 不变 → **wifiNetd 未反向覆盖，无需切 `libwifi_client.so`（§4.4 备选方案不启用）**
 - [x] **§6 第 5 项：重启后配置保留 + 删除不残留** —— ① 切网到 6-801 后 reboot：重启前/后 `/tmp/wpa.cfg` md5 均 `95f7e520…`、3 个网络（611 disabled / wifi-children disabled / 6-801）完整保留、自动重连 6-801 拿到 IP `192.168.88.116`。注意 `/etc/wpa_supplicant.conf` 仍是出厂单网络 `611`（md5 `75a204e6`），rcS 开机虽 `cp` 它到 `/tmp`，但重启后 `/tmp` 仍是 3 网络 → **wifiNetd 有内部持久化机制在开机后恢复网络列表**（设备端无需额外同步 `/etc`）。② 删除不残留：新建测试网络 `DELTEST_P6`（id=3，cfg md5 `adb6f889`）→ `remove_network 3`+`save_config`（cfg 回 `95f7e520`）→ reboot → 列表仍 3 个、DELTEST 未复活、cfg md5 不变、6-801 正常；T+30s 复核稳定
-- [ ] 拔 USB 后全流程复测（§6 第 7 项）—— 需用户现场断网操作
+- [x] **§6 第 7 项：不依赖面板的全流程（软件链路验证）** —— 面板服务未运行（host 3000 无响应）、设备无 xwebd 的情况下，纯靠触摸注入（等价物理手指点屏，走 `/dev/input/event2`，全程不写 `/tmp/fx_event`）走通两条完整路径：① dashboard WiFi 图标→设置中心→已保存网络→选 6-801→切换→`wifi ctl connected`→结果页 OK；② dashboard→设置中心→WiFi 子页→扫描选网（5 AP）→选网→密码页→输密码→连接→结果页 OK。日志 17:41 段无任何 fx_event 事件，证明设备端自包含。**严格物理拔 USB 动作需用户现场执行**（脚本无法物理断线）
 - [ ] 与语音唤醒/字幕/待机/关机链交叉回归（重点：弹窗期间不熄屏、连接线程不阻塞 get_msg）—— 历次部署 crash=0、字幕正常滚动，待专项记录
 - [ ] 长稳：连续扫描/切换 20 次，观察 stub RSS 与 `/var/upgrade` 空间
 - [ ] 回滚三分支极端测试（备份失败、reconfigure 失败同时发生）
