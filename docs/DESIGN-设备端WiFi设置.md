@@ -256,29 +256,31 @@ SCAN_DONE <n>                          # 扫描结果另写 /var/upgrade/.wifi_s
 - [ ] 后续 P4 做软键盘时，把 TAP 事件从 `wifi_hot_tap()` 扩展为通用 `wifi_ui_dispatch(x,y)` 分发到各页面按钮
 - **验收**：点按状态行 WIFI 框进入设置弹窗、坐标映射正确、不误触发顶部 167 / HOME 逻辑 —— ✅ 已通过（1.2.14）
 
-### P2 — 软键盘
+### P2 — 软键盘 ✅ 已落地（1.4.0，单文件实现）
 
-- [ ] 新增 `wifi_kb.c/.h`：`kb_rows[3]` 字母页 + 数字页 + 符号页，`kb_buf[64]`，显示/隐藏掩码
-- [ ] 实现 `kb_draw()`（复用 `fb_rect`/`fb_subtitle`/`fb_ascii`）与 `kb_hit(x,y)`（矩形判定）
-- [ ] 功能键：⌫删除、清空、空格、大小写、123/符号切换、连接确认
-- [ ] 页面退出清零 `kb_buf`，日志不打印密码
-- **验收**：抓帧确认三套键盘布局清晰无重叠；点击各键后输入框内容正确；密码显示为 `*`；切换明文可见
+- [x] 在 `launcher_stub.c` 内实现（不新建 .c/.h，避免改 build.sh）：`kb_rows[3]` 字母页 + 数字页 + 符号页，`g_wifi_kb_buf[64]`，显示/隐藏掩码
+- [x] `wifi_page_keyboard()` 绘制（复用 `fb_rect`/`fb_subtitle`/`fb_ascii`/新增 `fb_text_box` 框内居中）、`wifi_page_tap()` 矩形判定分发
+- [x] 功能键：Del/Clr/Space/Aa 大小写/123/Sym/连接/返回/显示隐藏；点击命中记入 `g_kb_key_*[]`
+- [x] 页面退出清零 `kb_buf`，日志不打印密码（只打印 ssid）
+- **验收**：抓帧确认三套键盘布局清晰无重叠（修过功能键行超界、按钮文字全屏居中导致的重叠）；注入点击 Q → 密码框显示掩码 `*` → 点「显示」→ 明文 `Q` ✅
 
-### P3 — WiFi 控制层与后台线程
+### P3 — WiFi 控制层与后台线程 ✅ 已落地（1.4.0，单文件实现）
 
-- [ ] 新增 `wifi_ctl.c/.h`，实现 `wpa()`（双层转义 + FAIL 检测）、`scan()`、`connect()`、`switch_to()`、`remove()`、`rollback()`
-- [ ] 连接/扫描在 pthread 工作线程执行，写 `/var/upgrade/.wifi_ctl_state`；ui_thread 只读状态文件刷新界面
-- [ ] 单次标志位防止并发连接；线程结束自动回收
-- **验收**：从 adb shell 手工触发控制层，状态文件按协议推进；错误密码触发回滚且日志无密码
+- [x] 在 `launcher_stub.c` 内实现 `wpa_quote()`/`sh_quote()` 双层转义、`wpa_cmd()` FAIL 检测、`wpa_status_get()`、`wifi_scan_fill()`、`wifi_connect_thread()`（含备份+reconfigure 回滚、old_id 兜底）
+- [x] 连接跑 detached pthread，写 `/var/upgrade/.wifi_ctl_state`（`CONNECT n`/`OK`/`FAIL`）；ui_thread 只读状态文件刷新连接页/结果页
+- [x] `g_wifi_ctl_busy` 标志位防并发连接；线程结束自动回收
+- [x] 测试入口 `wifi_test <ts> <ssid>|<pwd>` 经 fx_event 触发（验收用，面板/ADB 可复用）
+- **验收**：`wifi_test FAKE_NETWORK_XYZ|wrongpass123` → 状态文件 `CONNECT 4 等待连接` → 20s 超时 → `FAIL 2 rollback` → 结果页「连接失败，已回滚」；网络数 4→3（备份恢复），IP 保持，无裸断网，日志无密码 ✅
 
-### P4 — 页面状态机与集成
+### P4 — 页面状态机与集成 ◐ 部分落地（1.4.0，5 页已做）
 
-- [ ] `wifi_ui.c/.h` 实现 §3.2 的 7 个页面与按钮分发，在 `draw_ui()` 双缓冲链上叠加（复用 `wifi_dlg_draw()` 的 present 路径）
-- [ ] 状态页数据接 `status_wifi()` 缓存与 `wifi_ctl` 状态
-- [ ] 扫描结果接 `.wifi_scan` 文本行，按 RSSI 排序、5G 灰显
-- [ ] 结果页展示成功/失败与回滚信息；30s 无操作退回 dashboard
-- [ ] 保留双击 HOME / 面板 `/tmp/fx_event` 两个入口
-- **验收**：完成 §6 的 1–2 项；抓帧覆盖状态页/列表页/键盘页/连接中/结果页
+- [x] 在 `launcher_stub.c` 内实现 5 个页面（信息/列表/密码键盘/连接中/结果）与 `wifi_page_tap()` 按钮分发，在 `draw_ui()` 双缓冲链上叠加（复用 present 路径）
+- [x] 信息页数据接 `status_wifi()` 缓存；连接页/结果页读 `wifi_ctl` 状态文件
+- [x] 扫描结果 `wifi_scan_fill()` 填列表，5G 灰显不可选；列表项/功能键矩形判定
+- [x] 结果页展示成功/失败与回滚信息；30s 无操作退回 dashboard（每次点击续期，避免打字被打断）
+- [x] 保留双击 HOME / 点状态行 WiFi 图标 / 面板 `/tmp/fx_event` 三个入口
+- [ ] 已保存网络页、手动 SSID 页（7 页中的 2 页）→ 归 P5
+- **验收**：抓帧覆盖信息/列表/键盘/连接中/结果 5 页；列表选网→键盘输入→连接→结果闭环 ✅；完整切网（已保存网络切换）待 P5
 
 ### P5 — 切换、删除与回滚加固
 
