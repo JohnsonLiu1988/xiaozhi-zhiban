@@ -188,6 +188,21 @@ struct input_event { struct { long tv_sec; long tv_usec; } time;
 
 ---
 
+
+### 4.7 设备播 WAV 不能用 `tinyplay`，必须走 `audio_track_*` ✅ 实测（2026-12-22，T5.8）
+
+- **现象**：`tinyplay /usr/local/resource/say_hi_wav/tts_hi_0.wav` 直接卡死不返回、无声音（2 分钟后台超时被杀）。
+- **根因**：`audio_service` 已独占 ALSA PCM 设备，`tinyplay` 直开 `/dev/snd/pcmC0D0p` 阻塞。原厂 `libcommonui.so` 与各开源项目均通过 `libaudio_service_api.so` 的 `audio_track_create/init/play/write_data/flush/stop/delete` 送 PCM（s16le→s32le 数组，采样率 8000/16000/32000 均已实测 `PCM_OK/PCM_DONE`）。
+- **正解**：`device/launcher-stub/sound_fx.c` 照搬 `zhiban-ui/mp_cli.c` 的 `audio_track_*` 链路，解析原厂 WAV（16/32-bit mono）后分块送 `audio_service`；与 sair TTS 共存，播放结果在 `dmesg` 可见 `FX_OK/FX_DONE`。
+- **配套坑**：原生提示音是人声，无 AEC 的 ASR 会把它误判为唤醒并形成重播死循环（`xiaozhi-1x/use_limit.c` 2026-08-31 事故）。起播时写 `/tmp/fx_guard "<1|0> <CLOCK_MONOTONIC ms>"`，sair `on_wakeup_event()` 调 `fx_guard_active()` 在播放期 4.6s + 播完 1.2s 内静默拦截。
+
+### 4.8 重启后 `/tmp` 下单调时钟文件残留会误触发开机动作 ✅ 实测（2026-12-22，T5.8）
+
+- **现象**：首次开机动画启动瞬间日志出现 `boot fx skipped by touch`，3.5s 动画被跳过。
+- **根因**：`/tmp/key_activity` 是上次开机 wrote 的 `CLOCK_MONOTONIC` 时间戳；重启后时钟归零，新 stub 进程 `g_key_last_ts=0` 读到旧时间戳 ≠ 0，误判为「新按键活动」，并入 `active` 后触发跳过开机动画。
+- **正解**：`key_activity_poll()` / `fx_event_poll()` 对时间戳做新鲜度校验——`ts > now || now - ts > 3000` 视为重启残留，只记录 `g_*_last_ts` 不产生事件。
+- **另**：`/var/upgrade` 仅 9.8M，多次部署后旧 `sair.bak-*` 会占满导致 `adb push` 报 `No space left on device`；把旧备份移到 `/tmp/zb_old_bak/`（tmpfs 24M）即可，本地已有完整 `backup/device-snapshot-20261221-1835/`。
+
 ## 5. 待补充（后续任务踩坑请追加）
 
 - （暂无）

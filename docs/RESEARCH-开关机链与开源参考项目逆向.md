@@ -217,3 +217,36 @@ zhiban-ui 实证熄屏还写 `/sys/class/input/input2/bl_onoff`（按键背光�
 - 本项目：`device/assistant/src/mcp_handler.c`、`platform_power.c`、`device/launcher-stub/launcher_stub.c`
 - zhiban-ui：`src/main.c`、`src/touch_input.c`、`src/voice_hud.c`、`src/sound_fx.c`、`src/fb_gfx.c`、`mp_cli/mp_cli.c`、`deploy.py`
 - xiaohua-os：`install.py`、`manifest.json`、`payload/upgrade/test.sh`、`payload/upgrade/boot_watchdog.sh`、`payload/upgrade/pure_launcher`、`使用指南.md`
+
+---
+
+## 七、T5.8 落地：三开源项目借鉴对照（2026-12-22）
+
+用户要求「借鉴提供过的三个开源产品的实现」，对齐如下：
+
+| 项目 | 借鉴点 | 本项目落地 |
+|---|---|---|
+| **xiaozhi-zhiban-1x** | ① 原厂音效素材 `say_hi_wav/tts_hi_0..5.wav`、`quit.wav`、`keytone1.wav`；② `use_limit.c` 2026-08-31 提示音人声被无 AEC ASR 误判唤醒的死循环教训 | 全部 8 个 WAV 补备到 `backup/boot-logo/audio/`；`sound_fx.c` 起播写 `/tmp/fx_guard`，sair `fx_guard_active()` 在播放 4.6s + 播后 1.2s 内静默拦截唤醒 |
+| **zhiban-ui** | `mp_cli.c` 的 `libaudio_service_api!audio_track_create/init/play/write_data/flush/stop/delete` 链路；自绘 framebuffer 关机横幅 | 新增 `device/launcher-stub/sound_fx.c/.h`（PCM 16/32-bit mono 解析 + int32 分块送 audio_service）；stub `fx_draw_overlay()` 自绘开机/关机横幅与 7 柱声波 |
+| **xiaohua-os** | `test.sh` 复用原厂 `say_hi_wav` 问候/告别音 + `xiaohua_boot.mp4` 约 5s 可跳过开机动画 | stub 3.5s 可跳过开机动画（点按任一触摸区跳过）+ 随机 `tts_hi_0..5.wav` 开机问候；不替换 `/usr/local/resource`，不动 bind 架构 |
+
+### 7.1 事件与音频链路
+
+```
+sair 新会话 ── fx_event_notify("wake") ──┐
+sair 优雅关机 ─ fx_event_notify("shutdown")┼─> /tmp/fx_event ─> stub fx_event_poll()
+sair 启动 ───── 无（stub 自主 boot）      │                    ├─ wake: tts_hi_0.wav (0.84s)
+                                         └────────────────────├─ shutdown: 横幅 + quit.wav (3.28s)
+                                                              └─ boot: 3.5s 动画 + 随机 tts_hi_0..5.wav
+stub sound_fx.c ── audio_track_* ──> audio_service (pid 176) ──> speaker
+                └── /tmp/fx_guard ──> sair on_wakeup_event() 静默拦截
+```
+
+### 7.2 实测结论
+
+- `tinyplay` 直占 ALSA 会阻塞（audio_service 已占用）；`audio_track_*` 实测 8000/16000/32000 Hz 全部 `FX_OK/FX_DONE`，与 TTS 共存。
+- `start.swf` 含 2 个 StartSound + 96 个 SoundStreamBlock 内嵌流音频；`shut_down.swf` 无音轨，告别音来自 `quit.wav`。
+- 原厂 `libcommonui.so` 引用 `/usr/local/resource/say_hi_wav/tts_hi_%d.wav`、`SAY_HI`、`/usr/local/resource/key_tones/keytone1.wav`，调用 `sound_sys_tone_play`（定义于 `libmsg_server_api.so`）。
+- 未采用方案 C（SIGSTOP 恢复原厂 SWF）：需推翻 S1/S2 bind 架构并重跑全量回归，成本高；当前自绘降级已覆盖可见/可闻体验。
+
+---
