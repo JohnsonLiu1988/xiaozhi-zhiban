@@ -34,7 +34,7 @@ extern int applib_unregister_app(const char *appname);
 #define FB_PAN_DISPLAY_IOCTL 0x4606
 #define FB_LCD_ENABLE_IOCTL 0x4611 /* 厂商 swc_enable_lcd(1) 用的开屏 ioctl，参数 0=enable */
 #define SUBTITLE_MAX 240
-#define STUB_VERSION "1.4.1" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
+#define STUB_VERSION "1.4.2" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
 
@@ -1164,7 +1164,10 @@ static void theme_reload_if_changed(void)
                     m = (int)strlen(k);
                     if (strncmp(line, k, (size_t)m) == 0 && sscanf(line + m, "%d", &v) == 1) {
                         int is_px = (i == Z_SUB || i == Z_WAIT);
-                        int lo = is_px ? 16 : 1, hi = is_px ? 64 : 8;
+                        int lo = is_px ? 16 : 1;
+                        /* S1 大字号时钟：clock 允许放大到 96px（5×7 点阵 scale≈13），
+                         * 其余 ASCII 区域仍限 8，避免误配撑破布局 */
+                        int hi = is_px ? 64 : (i == Z_CLOCK ? 16 : 8);
                         if (v >= lo && v <= hi) {
                             g_zone[i].has_scale = 1;
                             g_zone[i].scale = v;
@@ -3301,14 +3304,18 @@ static void draw_ui(void)
     int sc = zone_scale(Z_CLOCK);
     snprintf(line, sizeof(line), "%02d:%02d:%02d", tmv.tm_hour, tmv.tm_min, tmv.tm_sec);
     int tw = (int)strlen(line) * 6 * sc - sc;
+    /* S1 大字号时钟（clock_scale>8）：时钟上移贴顶，日期下移到时钟下方，避免重叠 */
+    int big_clock = (sc > 8);
+    int clock_y = big_clock ? 8 : 36;
+    int date_y  = big_clock ? (8 + 7 * sc + 6) : 100;
     zone_apply(Z_CLOCK);
-    fb_ascii((UI_W - tw) / 2, 36, sc, zone_color(Z_CLOCK), line);
+    fb_ascii((UI_W - tw) / 2, clock_y, sc, zone_color(Z_CLOCK), line);
 
     int ds = zone_scale(Z_DATE);
     snprintf(line, sizeof(line), "%04d-%02d-%02d", tmv.tm_year + 1900, tmv.tm_mon + 1, tmv.tm_mday);
     int dw = (int)strlen(line) * 6 * ds - ds;
     zone_apply(Z_DATE);
-    fb_ascii((UI_W - dw) / 2, 100, ds, zone_color(Z_DATE), line);
+    fb_ascii((UI_W - dw) / 2, date_y, ds, zone_color(Z_DATE), line);
 
     char wifi[32], bat[24], vlab[16], st[36];
     status_wifi(wifi, sizeof(wifi));
