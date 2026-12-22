@@ -34,7 +34,7 @@ extern int applib_unregister_app(const char *appname);
 #define FB_PAN_DISPLAY_IOCTL 0x4606
 #define FB_LCD_ENABLE_IOCTL 0x4611 /* 厂商 swc_enable_lcd(1) 用的开屏 ioctl，参数 0=enable */
 #define SUBTITLE_MAX 240
-#define STUB_VERSION "1.4.0" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
+#define STUB_VERSION "1.4.1" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
 
@@ -1626,7 +1626,7 @@ static uint64_t g_vol_last_poll_ms = 0; /* 上次回读权威源时刻 */
 #define WIFI_SCAN_FILE "/var/upgrade/.wifi_scan"   /* 每行 netid|ssid|rssi|flags|band */
 #define WIFI_CFG_BAK   "/var/upgrade/.wifi_cfg_bak"
 
-/* 子页枚举：0=仅展示(旧弹窗) 1=AP列表 2=密码键盘 3=连接中 4=结果 */
+/* 子页枚举：0=信息 1=AP列表 2=密码键盘 3=连接中 4=结果 5=已保存网络 6=手动SSID */
 static int g_wifi_page = 0;
 static char g_wifi_kb_buf[WIFI_KB_BUF] = "";
 static int g_wifi_kb_page = 0;         /* 0=字母小写 1=字母大写 2=数字 3=符号 */
@@ -1634,6 +1634,18 @@ static int g_wifi_kb_masked = 1;       /* 1=密码显示 * */
 static char g_wifi_target_ssid[64] = "";
 static char g_wifi_target_flags[64] = ""; /* 含 WPA/OPEN 标记 */
 static int g_wifi_target_band = 0;     /* 1=2.4G 可连 */
+/* P5：连接模式 0=新建/复用设密码 1=切换已保存(不重设密码) 2=隐藏网络(scan_ssid 1) */
+static int g_wifi_conn_mode = 0;
+static char g_wifi_conn_netid[16] = "";      /* 切换模式的目标 net id */
+static int g_wifi_hidden_net = 0;            /* 1=隐藏网络，连接线程加 scan_ssid 1 */
+static int g_wifi_pwd_from_manual = 0;       /* 1=密码页从手动SSID页进入，返回回页面6 */
+/* P5：已保存网络列表 */
+typedef struct { char id[8]; char ssid[40]; int current; } wifi_saved_t;
+static wifi_saved_t g_wifi_saved[WIFI_AP_MAX];
+static int g_wifi_saved_n = 0;
+static int g_wifi_saved_sel = 0;
+static int g_wifi_del_confirm = -1;    /* >=0 等待二次确认的已保存项索引 */
+static int g_wifi_saved_btn_x0=0, g_wifi_saved_btn_y0=0, g_wifi_saved_btn_x1=0, g_wifi_saved_btn_y1=0; /* 信息页「已保存网络」按钮 */
 
 /* AP 列表项（扫描结果），键盘页上方也显示目标 SSID */
 typedef struct { char ssid[40]; int rssi; int band; int secured; } wifi_ap_t;
@@ -2019,10 +2031,21 @@ static void *wifi_connect_thread(void *arg)
 
     snprintf(step, sizeof(step), "CONNECT 1 配置网络"); wifi_ctl_state(step);
 
-    /* 复用已保存网络 or 新建：先 list_networks 找同名 id */
     char netid[32] = "";
     int new_created = 0;
-    {
+    int switch_mode = (g_wifi_conn_mode == 1); /* 切换已保存：不重设密码 */
+    if (switch_mode) {
+        /* P5 切换已保存网络：直接用点选的 net id */
+        snprintf(netid, sizeof(netid), "%s", g_wifi_conn_netid);
+        if (!netid[0] || !isdigit((unsigned char)netid[0])) {
+            wifi_ctl_state("FAIL 1 bad_netid");
+            snprintf(g_wifi_ctl_result, sizeof(g_wifi_ctl_result), "FAIL");
+            snprintf(g_wifi_ctl_msg, sizeof(g_wifi_ctl_msg), "无效网络 id");
+            g_wifi_ctl_done_ms = mono_ms(); g_wifi_ctl_busy = 0;
+            return NULL;
+        }
+    } else {
+        /* 复用已保存网络 or 新建：先 list_networks 找同名 id */
         char lines[4096] = "";
         snprintf(cmd, sizeof(cmd), "%s list_networks 2>/dev/null", WPA_CLI);
         FILE *fp = popen(cmd, "r");
@@ -2034,36 +2057,43 @@ static void *wifi_connect_thread(void *arg)
                 snprintf(netid, sizeof(netid), "%s", id); break;
             }
         }
-    }
-    if (!netid[0]) {
-        if (wpa_cmd("add_network", netid, sizeof(netid)) != 0 || !isdigit((unsigned char)netid[0])) {
-            snprintf(g_wifi_ctl_result, sizeof(g_wifi_ctl_result), "FAIL");
-            snprintf(g_wifi_ctl_msg, sizeof(g_wifi_ctl_msg), "add_network 失败");
-            wifi_ctl_state("FAIL 1 add_network");
-            g_wifi_ctl_done_ms = mono_ms(); g_wifi_ctl_busy = 0;
-            return NULL;
+        if (!netid[0]) {
+            if (wpa_cmd("add_network", netid, sizeof(netid)) != 0 || !isdigit((unsigned char)netid[0])) {
+                snprintf(g_wifi_ctl_result, sizeof(g_wifi_ctl_result), "FAIL");
+                snprintf(g_wifi_ctl_msg, sizeof(g_wifi_ctl_msg), "add_network 失败");
+                wifi_ctl_state("FAIL 1 add_network");
+                g_wifi_ctl_done_ms = mono_ms(); g_wifi_ctl_busy = 0;
+                return NULL;
+            }
+            new_created = 1;
         }
-        new_created = 1;
     }
 
     snprintf(step, sizeof(step), "CONNECT 2 设置凭据"); wifi_ctl_state(step);
-    wpa_quote(g_wifi_target_ssid, ssid_q, sizeof(ssid_q));
-    wpa_quote(g_wifi_kb_buf, pwd_q, sizeof(pwd_q));
-    char ssid_sq[200], pwd_sq[200];
-    sh_quote(ssid_q, ssid_sq, sizeof(ssid_sq));
-    sh_quote(pwd_q, pwd_sq, sizeof(pwd_sq));
-
     int failed = 0;
-    snprintf(cmd, sizeof(cmd), "set_network %s ssid %s", netid, ssid_sq);
-    if (wpa_cmd(cmd, NULL, 0)) failed = 1;
-    if (!failed) {
-        snprintf(cmd, sizeof(cmd), "set_network %s psk %s", netid, pwd_sq);
+    if (!switch_mode) {
+        /* 正常连接/隐藏网络：设 ssid + psk + key_mgmt */
+        wpa_quote(g_wifi_target_ssid, ssid_q, sizeof(ssid_q));
+        wpa_quote(g_wifi_kb_buf, pwd_q, sizeof(pwd_q));
+        char ssid_sq[200], pwd_sq[200];
+        sh_quote(ssid_q, ssid_sq, sizeof(ssid_sq));
+        sh_quote(pwd_q, pwd_sq, sizeof(pwd_sq));
+        snprintf(cmd, sizeof(cmd), "set_network %s ssid %s", netid, ssid_sq);
         if (wpa_cmd(cmd, NULL, 0)) failed = 1;
-    }
-    if (!failed) {
-        snprintf(cmd, sizeof(cmd), "set_network %s key_mgmt WPA-PSK", netid);
-        if (wpa_cmd(cmd, NULL, 0)) failed = 1;
-    }
+        if (!failed) {
+            snprintf(cmd, sizeof(cmd), "set_network %s psk %s", netid, pwd_sq);
+            if (wpa_cmd(cmd, NULL, 0)) failed = 1;
+        }
+        if (!failed) {
+            snprintf(cmd, sizeof(cmd), "set_network %s key_mgmt WPA-PSK", netid);
+            if (wpa_cmd(cmd, NULL, 0)) failed = 1;
+        }
+        /* P5 隐藏网络：set_network <id> scan_ssid 1 */
+        if (!failed && g_wifi_hidden_net) {
+            snprintf(cmd, sizeof(cmd), "set_network %s scan_ssid 1", netid);
+            if (wpa_cmd(cmd, NULL, 0)) failed = 1;
+        }
+    } /* switch_mode 跳过凭据设置，直接用已保存配置 */
 
     snprintf(step, sizeof(step), "CONNECT 3 选择网络"); wifi_ctl_state(step);
     if (!failed) {
@@ -2196,6 +2226,10 @@ static void wifi_dlg_open(void)
     wifi_dlg_collect();
     g_wifi_page = 0;             /* 从信息页开始 */
     g_wifi_kb_buf[0] = 0;
+    g_wifi_conn_mode = 0;        /* 重置连接模式，避免上次残留 */
+    g_wifi_hidden_net = 0;
+    g_wifi_pwd_from_manual = 0;
+    g_wifi_del_confirm = -1;
     g_wifi_dlg_until_ms = mono_ms() + WIFI_DLG_MS;
     g_native_dialog_active = 1;
     if (!owner_is_active() && bl_get() == 0) bl_set(200); /* 熄屏态先点亮，弹窗才可见 */
@@ -2246,11 +2280,16 @@ static void wifi_page_info(void)
         fb_subtitle(bx + 44, by + 152, 640, 1, 0x8C71, 16, "暂无扫描结果");
     for (int i = 0; i < g_wifi_dlg_nap && i < 4; i++)
         fb_subtitle(bx + 44, by + 152 + i * 24, 640, 1, 0xFFFF, 16, g_wifi_dlg_aps[i]);
-    /* 「选择网络」按钮 */
-    const int abx = 250, aby = 300, abw = 300, abh = 56;
-    ui_card(abx, aby, abw, abh, 0x0841, 0x07FF);
-    fb_text_box(abx, aby, abw, abh, 0x07FF, 18, "选择网络 / 切换WiFi");
-    g_set_wifi_x0 = abx; g_set_wifi_y0 = aby; g_set_wifi_x1 = abx + abw; g_set_wifi_y1 = aby + abh;
+    /* 两个入口按钮：扫描选网 / 已保存网络 */
+    const int aby = 300, abw = 320, abh = 56;
+    const int abx1 = 68, abx2 = 412;
+    ui_card(abx1, aby, abw, abh, 0x0841, 0x07FF);
+    fb_text_box(abx1, aby, abw, abh, 0x07FF, 18, "扫描选网");
+    g_set_wifi_x0 = abx1; g_set_wifi_y0 = aby; g_set_wifi_x1 = abx1 + abw; g_set_wifi_y1 = aby + abh;
+    ui_card(abx2, aby, abw, abh, 0x0841, 0xBDF7);
+    fb_text_box(abx2, aby, abw, abh, 0xBDF7, 18, "已保存网络");
+    g_wifi_saved_btn_x0 = abx2; g_wifi_saved_btn_y0 = aby;
+    g_wifi_saved_btn_x1 = abx2 + abw; g_wifi_saved_btn_y1 = aby + abh;
     fb_subtitle(bx + 30, by + 388, 660, 1, 0x8C71, 14, "按任意触摸键 / 30 秒后关闭");
 }
 
@@ -2408,6 +2447,128 @@ static void wifi_page_result(void)
     g_kb_key_n = 1;
 }
 
+/* P5：填充已保存网络列表（wpa_cli list_networks），并记当前连接 id */
+static void wifi_saved_fill(const char *cur_id)
+{
+    g_wifi_saved_n = 0;
+    g_wifi_saved_sel = 0;
+    g_wifi_del_confirm = -1;
+    char lines[4096] = "";
+    char cmd[256];
+    snprintf(cmd, sizeof(cmd), "%s list_networks 2>/dev/null", WPA_CLI);
+    FILE *fp = popen(cmd, "r");
+    if (fp) { size_t got = fread(lines, 1, sizeof(lines)-1, fp); lines[got]=0; pclose(fp); }
+    char *save = NULL;
+    for (char *ln = strtok_r(lines, "\n", &save); ln; ln = strtok_r(NULL, "\n", &save)) {
+        char id[16], nm[64], flags[64] = "";
+        if (sscanf(ln, "%15s\t%63[^\t]\t%*s\t%63s", id, nm, flags) < 2) continue;
+        if (!isdigit((unsigned char)id[0])) continue; /* 跳过表头 */
+        wifi_saved_t *s = &g_wifi_saved[g_wifi_saved_n];
+        snprintf(s->id, sizeof(s->id), "%s", id);
+        snprintf(s->ssid, sizeof(s->ssid), "%s", nm);
+        s->current = (cur_id && !strcmp(id, cur_id)) ? 1 : 0;
+        if (s->current) g_wifi_saved_sel = g_wifi_saved_n;
+        if (++g_wifi_saved_n >= WIFI_AP_MAX) break;
+    }
+    logmsg("wifi saved fill n=%d", g_wifi_saved_n);
+}
+
+/* 页面5：已保存网络（切换 / 删除二次确认） */
+static void wifi_page_saved(void)
+{
+    wifi_page_frame("SAVED NETWORKS");
+    const int bx = 40, by = 30;
+    fb_subtitle(bx + 30, by + 56, 660, 1, 0x8C71, 14, "点选网络后按「切换」或「删除」");
+    if (g_wifi_saved_n == 0)
+        fb_subtitle(bx + 30, by + 110, 660, 1, 0x8C71, 16, "暂无已保存网络");
+    for (int i = 0; i < g_wifi_saved_n; i++) {
+        int ry = by + 84 + i * 34;
+        uint16_t col = (i == g_wifi_saved_sel) ? 0x07FF : (g_wifi_saved[i].current ? 0xBDF7 : 0xFFFF);
+        if (i == g_wifi_saved_sel) {
+            fb_rect(bx + 22, ry - 2, 660, 32, 0x0820);
+            fb_rect(bx + 22, ry - 2, 660, 1, 0x07FF);
+            fb_rect(bx + 22, ry + 29, 660, 1, 0x07FF);
+        }
+        char line[96];
+        snprintf(line, sizeof(line), "%c %-24s id=%s%s", i == g_wifi_saved_sel ? '>' : ' ',
+                 g_wifi_saved[i].ssid, g_wifi_saved[i].id,
+                 g_wifi_saved[i].current ? " [当前]" : "");
+        fb_subtitle(bx + 30, ry, 640, 1, col, 15, line);
+    }
+    g_kb_key_n = 0;
+    /* 列表项热区 */
+    for (int i = 0; i < g_wifi_saved_n; i++) {
+        int ry = by + 82 + i * 34;
+        int k = g_kb_key_n++;
+        g_kb_key_x0[k]=bx+22; g_kb_key_y0[k]=ry; g_kb_key_x1[k]=bx+682; g_kb_key_y1[k]=ry+32;
+        g_kb_key_ch[k]=(char)(0xA0 + i); /* 0xA0+=已保存项 */
+    }
+    /* 底部功能键 */
+    const int fy = 400;
+    ui_card(40, fy, 150, 44, 0x0841, 0x2945);  fb_text_box(40, fy, 150, 44, 0xBDF7, 15, "返回");
+    ui_card(210, fy, 170, 44, 0x0841, 0x07FF); fb_text_box(210, fy, 170, 44, 0x07FF, 15, "切换");
+    ui_card(400, fy, 170, 44, 0x0841, (g_wifi_del_confirm>=0)?0xF81F:0x2945);
+    fb_text_box(400, fy, 170, 44, (g_wifi_del_confirm>=0)?0xF81F:0xBDF7, 15,
+                (g_wifi_del_confirm>=0) ? "确认删除?" : "删除");
+    ui_card(590, fy, 170, 44, 0x0841, 0x2945); fb_text_box(590, fy, 170, 44, 0xBDF7, 15, "手动加网");
+    int k;
+    k=g_kb_key_n++; g_kb_key_x0[k]=40;  g_kb_key_y0[k]=fy; g_kb_key_x1[k]=190;  g_kb_key_y1[k]=fy+44; g_kb_key_ch[k]=KB_FN_BACK;
+    k=g_kb_key_n++; g_kb_key_x0[k]=210; g_kb_key_y0[k]=fy; g_kb_key_x1[k]=380;  g_kb_key_y1[k]=fy+44; g_kb_key_ch[k]=0x91; /* 切换 */
+    k=g_kb_key_n++; g_kb_key_x0[k]=400; g_kb_key_y0[k]=fy; g_kb_key_x1[k]=570;  g_kb_key_y1[k]=fy+44; g_kb_key_ch[k]=0x92; /* 删除 */
+    k=g_kb_key_n++; g_kb_key_x0[k]=590; g_kb_key_y0[k]=fy; g_kb_key_x1[k]=760;  g_kb_key_y1[k]=fy+44; g_kb_key_ch[k]=0x93; /* 手动加网 */
+}
+
+/* 页面6：手动 SSID 输入（隐藏网络）——共用键盘，输完 SSID 后进入密码页 */
+static void wifi_page_manual_ssid(void)
+{
+    wifi_page_frame("MANUAL SSID");
+    const int bx = 40, by = 30;
+    fb_subtitle(bx + 30, by + 56, 660, 1, 0xBDF7, 16, "输入隐藏网络的 SSID（区分大小写）");
+    char shown[WIFI_KB_BUF + 2] = "";
+    if (g_wifi_kb_buf[0]) snprintf(shown, sizeof(shown), "%s", g_wifi_kb_buf);
+    else snprintf(shown, sizeof(shown), "(输入 SSID)");
+    fb_rect(bx + 24, by + 84, 672, 36, 0x0820);
+    fb_rect(bx + 24, by + 84, 672, 1, 0x5AEB);
+    fb_rect(bx + 24, by + 119, 672, 1, 0x5AEB);
+    fb_ascii(bx + 34, by + 92, 2, 0xFFFF, shown);
+    /* 键位复用键盘布局（与 wifi_page_keyboard 相同，这里只画字母/数字/符号三页之一） */
+    static const char *rows_lower[3] = {"QWERTYUIOP", "ASDFGHJKL", "ZXCVBNM"};
+    static const char *rows_upper[3] = {"QWERTYUIOP", "ASDFGHJKL", "ZXCVBNM"};
+    static const char *rows_num[3]   = {"1234567890", "-@/:()&?!", ".,#$%*+_;"};
+    static const char *rows_sym[3]   = {"!@#$%^&*()", "[]{}<>?/~", "\\|;:'\",.=+"};
+    const char **rows = (g_wifi_kb_page==0)?rows_lower:(g_wifi_kb_page==1)?rows_upper:(g_wifi_kb_page==2)?rows_num:rows_sym;
+    const int kh=44, gap=6, kw=62, ky0=by+132;
+    g_kb_key_n = 0;
+    for (int r=0; r<3; r++) {
+        const char *rs=rows[r]; int len=(int)strlen(rs);
+        int total=len*kw+(len-1)*gap, ox=(UI_W-total)/2, ky=ky0+r*(kh+gap);
+        for (int c=0;c<len;c++) {
+            int kx=ox+c*(kw+gap);
+            ui_card(kx,ky,kw,kh,0x0841,0x2945);
+            char lab[2]={rs[c],0};
+            fb_ascii(kx+(kw-6)/2,ky+(kh-7)/2,1,0xFFFF,lab);
+            int k=g_kb_key_n++;
+            g_kb_key_x0[k]=kx;g_kb_key_y0[k]=ky;g_kb_key_x1[k]=kx+kw;g_kb_key_y1[k]=ky+kh;
+            g_kb_key_ch[k]=(g_wifi_kb_page==1)?(char)rs[c]:rs[c];
+        }
+    }
+    const int fy=ky0+3*(kh+gap)+4;
+    struct { const char *lab; unsigned char fn; int w; } fkeys[] = {
+        {"Del",KB_FN_DEL,80},{"Clr",KB_FN_CLR,80},{"Space",KB_FN_SPACE,100},
+        {"A/a",KB_FN_SHIFT,80},{"123",KB_FN_NUM,80},{"Sym",KB_FN_SYMBOL,80},
+        {"下一步",KB_FN_OK,110},{"返回",KB_FN_BACK,90},
+    };
+    int fx=29;
+    for (unsigned i=0;i<sizeof(fkeys)/sizeof(fkeys[0]);i++) {
+        ui_card(fx,fy,fkeys[i].w,kh,0x0841,fkeys[i].fn==KB_FN_OK?0x07FF:0x2945);
+        fb_text_box(fx,fy,fkeys[i].w,kh,fkeys[i].fn==KB_FN_OK?0x07FF:0xBDF7,13,fkeys[i].lab);
+        int k=g_kb_key_n++;
+        g_kb_key_x0[k]=fx;g_kb_key_y0[k]=fy;g_kb_key_x1[k]=fx+fkeys[i].w;g_kb_key_y1[k]=fy+kh;
+        g_kb_key_ch[k]=(char)fkeys[i].fn;
+        fx+=fkeys[i].w+gap;
+    }
+}
+
 static void wifi_dlg_draw(void)
 {
     switch (g_wifi_page) {
@@ -2415,6 +2576,8 @@ static void wifi_dlg_draw(void)
         case 2: wifi_page_keyboard(); break;
         case 3: wifi_page_connecting(); break;
         case 4: wifi_page_result(); break;
+        case 5: wifi_page_saved(); break;
+        case 6: wifi_page_manual_ssid(); break;
         default: wifi_page_info(); break;
     }
 }
@@ -2460,6 +2623,9 @@ static void wifi_goto_password(void)
     g_wifi_kb_buf[0] = 0;
     g_wifi_kb_page = 0;
     g_wifi_kb_masked = 1;
+    g_wifi_conn_mode = 0;       /* 正常连接模式 */
+    g_wifi_hidden_net = 0;      /* 列表选网不是隐藏网络 */
+    g_wifi_pwd_from_manual = 0; /* 返回回列表页 */
     g_wifi_page = 2;
     logmsg("wifi password page ssid=%s secured=%d", g_wifi_target_ssid, ap->secured);
 }
@@ -2469,12 +2635,21 @@ static int wifi_page_tap(int x, int y)
 {
     /* 每次有效点击都续期：用户慢慢输密码/选网时不能被打开时的 30s 超时打断 */
     g_wifi_dlg_until_ms = mono_ms() + WIFI_DLG_MS;
-    /* 页面0：信息页的「选择网络」按钮 */
+    /* 页面0：信息页两个入口（扫描选网 / 已保存网络） */
     if (g_wifi_page == 0) {
         if (x >= g_set_wifi_x0 && x <= g_set_wifi_x1 && y >= g_set_wifi_y0 && y <= g_set_wifi_y1) {
             wifi_scan_fill();
             g_wifi_page = 1;
             logmsg("wifi -> list page");
+            return 1;
+        }
+        if (x >= g_wifi_saved_btn_x0 && x <= g_wifi_saved_btn_x1 &&
+            y >= g_wifi_saved_btn_y0 && y <= g_wifi_saved_btn_y1) {
+            char cur_id[32] = "";
+            wpa_status_get("id", cur_id, sizeof(cur_id));
+            wifi_saved_fill(cur_id);
+            g_wifi_page = 5;
+            logmsg("wifi -> saved page");
             return 1;
         }
         return 0;
@@ -2500,6 +2675,84 @@ static int wifi_page_tap(int x, int y)
             if (ch == KB_FN_OK) { wifi_goto_password(); return 1; }
             return 1;
         }
+        /* 页面5：已保存网络（切换 / 删除二次确认 / 手动加网） */
+        if (g_wifi_page == 5) {
+            if (ch >= 0xA0) { g_wifi_saved_sel = ch - 0xA0; g_wifi_del_confirm = -1; return 1; }
+            if (ch == KB_FN_BACK) { g_wifi_page = 0; return 1; }
+            if (ch == 0x91) { /* 切换 */
+                if (g_wifi_saved_sel < g_wifi_saved_n) {
+                    snprintf(g_wifi_target_ssid, sizeof(g_wifi_target_ssid), "%s", g_wifi_saved[g_wifi_saved_sel].ssid);
+                    snprintf(g_wifi_conn_netid, sizeof(g_wifi_conn_netid), "%s", g_wifi_saved[g_wifi_saved_sel].id);
+                    g_wifi_conn_mode = 1; /* 切换已保存，不重设密码 */
+                    g_wifi_hidden_net = 0;
+                    g_wifi_page = 3;
+                    wifi_ctl_start();
+                    logmsg("wifi switch to saved id=%s ssid=%s", g_wifi_conn_netid, g_wifi_target_ssid);
+                }
+                return 1;
+            }
+            if (ch == 0x92) { /* 删除（二次确认） */
+                if (g_wifi_saved_sel >= g_wifi_saved_n) return 1;
+                if (g_wifi_del_confirm == g_wifi_saved_sel) {
+                    /* 确认删除 */
+                    char cmd[128];
+                    snprintf(cmd, sizeof(cmd), "remove_network %s", g_wifi_saved[g_wifi_saved_sel].id);
+                    wpa_cmd(cmd, NULL, 0);
+                    wpa_cmd("save_config", NULL, 0);
+                    logmsg("wifi remove saved id=%s", g_wifi_saved[g_wifi_saved_sel].id);
+                    char cur_id[32] = "";
+                    wpa_status_get("id", cur_id, sizeof(cur_id));
+                    wifi_saved_fill(cur_id);
+                    g_wifi_del_confirm = -1;
+                } else {
+                    g_wifi_del_confirm = g_wifi_saved_sel; /* 等第二次点击 */
+                }
+                return 1;
+            }
+            if (ch == 0x93) { /* 手动加网（隐藏网络） */
+                g_wifi_kb_buf[0] = 0;
+                g_wifi_kb_page = 0;
+                g_wifi_hidden_net = 1;
+                g_wifi_page = 6;
+                logmsg("wifi -> manual ssid page");
+                return 1;
+            }
+            return 1;
+        }
+        /* 页面6：手动 SSID 输入（共用键盘逻辑，OK 进入密码页） */
+        if (g_wifi_page == 6) {
+            if (ch == KB_FN_DEL) {
+                size_t n = strlen(g_wifi_kb_buf); if (n) g_wifi_kb_buf[n-1] = 0;
+            } else if (ch == KB_FN_CLR) {
+                g_wifi_kb_buf[0] = 0;
+            } else if (ch == KB_FN_SPACE) {
+                size_t n = strlen(g_wifi_kb_buf);
+                if (n + 1 < WIFI_KB_BUF) { g_wifi_kb_buf[n] = ' '; g_wifi_kb_buf[n+1] = 0; }
+            } else if (ch == KB_FN_SHIFT) {
+                g_wifi_kb_page = (g_wifi_kb_page == 0) ? 1 : 0;
+            } else if (ch == KB_FN_NUM) {
+                g_wifi_kb_page = (g_wifi_kb_page == 2) ? 0 : 2;
+            } else if (ch == KB_FN_SYMBOL) {
+                g_wifi_kb_page = (g_wifi_kb_page == 3) ? 0 : 3;
+            } else if (ch == KB_FN_BACK) {
+                g_wifi_hidden_net = 0;
+                g_wifi_page = 5; return 1;
+            } else if (ch == KB_FN_OK) {
+                if (!g_wifi_kb_buf[0]) return 1;
+                snprintf(g_wifi_target_ssid, sizeof(g_wifi_target_ssid), "%s", g_wifi_kb_buf);
+                g_wifi_kb_buf[0] = 0;      /* 清键盘缓冲，留给密码输入 */
+                g_wifi_kb_masked = 1;
+                g_wifi_conn_mode = 0;      /* 正常连接（新建网络） */
+                g_wifi_pwd_from_manual = 1;/* 返回回手动SSID页 */
+                g_wifi_page = 2;           /* 进入密码页，g_wifi_hidden_net 已置 1 */
+                logmsg("wifi manual ssid=%s -> password", g_wifi_target_ssid);
+                return 1;
+            } else if (ch >= 32 && ch < 127) {
+                size_t n = strlen(g_wifi_kb_buf);
+                if (n + 1 < WIFI_KB_BUF) { g_wifi_kb_buf[n] = (char)ch; g_wifi_kb_buf[n+1] = 0; }
+            }
+            return 1;
+        }
         /* 页面2 键盘 */
         if (ch == KB_FN_DEL) {
             size_t n = strlen(g_wifi_kb_buf); if (n) g_wifi_kb_buf[n-1] = 0;
@@ -2517,7 +2770,8 @@ static int wifi_page_tap(int x, int y)
         } else if (ch == KB_FN_EYE) {
             g_wifi_kb_masked = !g_wifi_kb_masked;
         } else if (ch == KB_FN_BACK) {
-            g_wifi_page = 1; return 1;
+            g_wifi_page = g_wifi_pwd_from_manual ? 6 : 1;
+            return 1;
         } else if (ch == KB_FN_OK) {
             if (!g_wifi_kb_buf[0]) return 1; /* 空密码不允许连接（WPA 需密码） */
             g_wifi_page = 3;
