@@ -34,7 +34,7 @@ extern int applib_unregister_app(const char *appname);
 #define FB_PAN_DISPLAY_IOCTL 0x4606
 #define FB_LCD_ENABLE_IOCTL 0x4611 /* 厂商 swc_enable_lcd(1) 用的开屏 ioctl，参数 0=enable */
 #define SUBTITLE_MAX 240
-#define STUB_VERSION "1.4.4" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
+#define STUB_VERSION "1.5.0" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
 
@@ -1537,7 +1537,7 @@ static int hud_tick(uint64_t now_ms)
     return redraw;
 }
 
-/* 在 draw_ui() 画完 STATE 标签后调用：左右对称 7 柱声波 */
+/* S4：声波画在语音状态卡右侧（卡 x=24..388, y=214..294），7 柱小声波 */
 static void hud_draw_wave(const char *st)
 {
     if (!g_hud_active) return;
@@ -1554,21 +1554,13 @@ static void hud_draw_wave(const char *st)
         if (fade < 0) fade = 0;
     }
 
-    int ls = zone_scale(Z_LABEL);
-    int lw = (int)strlen(st) * 6 * ls - ls;
-    int lx = (UI_W - lw) / 2;
-    int step = 12, bw = 8, cy = 184;
-    int wing = 7 * step - (step - bw); /* 80px 单侧宽度 */
-
-    for (int side = 0; side < 2; side++) {
-        int base_x = side == 0 ? lx - 26 - wing : lx + lw + 26;
-        for (int i = 0; i < 7; i++) {
-            int idx = side == 0 ? i : (6 - i); /* 左右镜像 */
-            int p = (g_wave_phase + idx * 2) % 10;
-            int amp = 3 + (p < 5 ? p * 2 : (9 - p) * 2); /* 3..11 */
-            if (fade < 100) amp = 3 + (amp - 3) * fade / 100;
-            fb_rect(base_x + i * step, cy - amp, bw, amp * 2, col);
-        }
+    int step = 12, bw = 8, cy = 254;
+    int base_x = 280; /* 语音卡右侧 */
+    for (int i = 0; i < 7; i++) {
+        int p = (g_wave_phase + i * 2) % 10;
+        int amp = 3 + (p < 5 ? p * 2 : (9 - p) * 2); /* 3..11 */
+        if (fade < 100) amp = 3 + (amp - 3) * fade / 100;
+        fb_rect(base_x + i * step, cy - amp, bw, amp * 2, col);
     }
 }
 
@@ -2868,6 +2860,7 @@ static int g_tp_down = 0, g_tp_start_x = 0, g_tp_start_y = 0;
 static int g_tp_absinfo_done = 0;
 /* 状态行 WIFI 字段点击热区（draw_ui 每帧更新，逻辑坐标） */
 static int g_wifi_hot_x0 = 0, g_wifi_hot_y0 = 0, g_wifi_hot_x1 = 0, g_wifi_hot_y1 = 0;
+static int g_settings_hot_x0 = 0, g_settings_hot_y0 = 0, g_settings_hot_x1 = 0, g_settings_hot_y1 = 0; /* S4 设置卡热区 */
 
 static void tp_map_logical(int *lx, int *ly)
 {
@@ -2911,10 +2904,13 @@ static void wifi_hot_tap(int x, int y)
         return;
     }
     if (screen_is_off()) return;               /* 熄屏态触摸只点亮、不进设置 */
-    if (x < g_wifi_hot_x0 || x > g_wifi_hot_x1 || y < g_wifi_hot_y0 || y > g_wifi_hot_y1) return;
+    /* S4：WiFi 卡与设置卡都进设置中心 */
+    int in_wifi = (x >= g_wifi_hot_x0 && x <= g_wifi_hot_x1 && y >= g_wifi_hot_y0 && y <= g_wifi_hot_y1);
+    int in_set  = (x >= g_settings_hot_x0 && x <= g_settings_hot_x1 && y >= g_settings_hot_y0 && y <= g_settings_hot_y1);
+    if (!in_wifi && !in_set) return;
     g_key_evt = 0; /* 本次触摸已用于打开弹窗，别被同轮 key_activity 秒关 */
     settings_open();
-    logmsg("settings opened by status tap (%d,%d)", x, y);
+    logmsg("settings opened by %s card tap (%d,%d)", in_wifi ? "wifi" : "settings", x, y);
 }
 static void wakeup_trigger_from_off(void)
 {
@@ -3328,72 +3324,67 @@ static void draw_ui(void)
     zone_apply(Z_STATUS);
     uint16_t st_col = zone_color(Z_STATUS);
 
-    /* ---- WiFi 设置入口按钮（2026-12-22 用户反馈：原细框无图标、点不中）----
-     * 放大 WiFi 图标(3x=36px) + SSID 的圆角亮边卡片，热区覆盖整卡，一眼可见可点。 */
-    const char *wlabel = wifi + 5; /* 跳过 "WIFI:" 前缀 */
-    int ico = 36;                              /* 放大图标边长(3x) */
-    int wl_w = (int)strlen(wlabel) * 6 * ss - ss;
-    if (wl_w < 8) wl_w = 8;
-    int bw = 10 + ico + 8 + wl_w + 14;         /* 按钮宽 */
-    int bh = 44;                               /* 按钮高 */
-    char rest[64];
-    snprintf(rest, sizeof(rest), "%s  %s", bat, vlab);
-    int rest_w = (int)strlen(rest) * 6 * ss - ss;
-    int total_w = bw + 16 + rest_w;
-    int sx = (UI_W - total_w) / 2;
-    int by = 114;
-    uint16_t btn_edge = g_native_dialog_active ? 0x07FF : 0x0C99;
-    ui_card(sx, by, bw, bh, 0x0820, 0x0C99);
-    /* 亮边高亮（激活时更亮） */
-    fb_rect(sx, by, bw, 1, btn_edge);
-    fb_rect(sx, by + bh - 1, bw, 1, btn_edge);
-    fb_rect(sx, by, 1, bh, btn_edge);
-    fb_rect(sx + bw - 1, by, 1, bh, btn_edge);
-    fb_icon_scaled(sx + 10, by + 4, ICON_WIFI, 3, 0x07FF);      /* 36px WiFi 图标 */
-    fb_ascii(sx + 10 + ico + 8, by + (bh - 7 * ss) / 2, ss, st_col, wlabel); /* SSID */
-    /* 热区覆盖整卡 */
-    g_wifi_hot_x0 = sx;          g_wifi_hot_x1 = sx + bw;
-    g_wifi_hot_y0 = by;          g_wifi_hot_y1 = by + bh;
-    /* 电量/音量在按钮右侧 */
-    fb_ascii(sx + bw + 16, 128, ss, st_col, rest);
+    /* ---- S4 Dashboard：2×2 四卡（WiFi / 电池 / 语音 / 设置）----
+     * 布局 y=124..204 与 214..294，两列 x=24..388 / 412..776，字幕区下移到 306。 */
+    const int CARD_W = 364, CARD_H = 80;
+    const int CX0 = 24, CX1 = 412, CY0 = 124, CY1 = 214;
+    uint16_t card_fill = 0x10A2, card_edge = 0x2945, accent = 0x07FF;
 
-    fb_rect((UI_W - g_line_w) / 2, 164 + (2 - g_line_thick) / 2, g_line_w, g_line_thick, g_line_color);
+    /* 卡1 WiFi（可点 → 设置中心） */
+    ui_card(CX0, CY0, CARD_W, CARD_H, card_fill, card_edge);
+    fb_icon_scaled(CX0 + 16, CY0 + 12, ICON_WIFI, 2, accent);
+    const char *wlabel = wifi + 5; /* 去 "WIFI:" */
+    fb_subtitle(CX0 + 62, CY0 + 10, CARD_W - 76, 1, 0xFFFF, 18, wlabel);
+    fb_subtitle(CX0 + 62, CY0 + 42, CARD_W - 76, 1, 0x8C71, 14, "WiFi · 点击设置");
+    g_wifi_hot_x0 = CX0; g_wifi_hot_y0 = CY0; g_wifi_hot_x1 = CX0 + CARD_W; g_wifi_hot_y1 = CY0 + CARD_H;
 
-    const char *lab = st; /* 原 DIALOGUE 位置显示 STATE:xxx */
-    int ls = zone_scale(Z_LABEL);
-    int lw = (int)strlen(lab) * 6 * ls - ls;
-    zone_apply(Z_LABEL);
-    fb_ascii((UI_W - lw) / 2, 180, ls, zone_color(Z_LABEL), lab);
-    hud_draw_wave(st); /* T5.7: 语音活动时在状态标签两侧跳动 7 柱声波 */
+    /* 卡2 电池（只读） */
+    ui_card(CX1, CY0, CARD_W, CARD_H, card_fill, card_edge);
+    fb_icon_scaled(CX1 + 16, CY0 + 12, ICON_BATTERY, 2, accent);
+    const char *batv = bat + 4; /* 去 "BAT:" */
+    fb_subtitle(CX1 + 62, CY0 + 10, CARD_W - 76, 1, 0xFFFF, 18, batv);
+    fb_subtitle(CX1 + 62, CY0 + 42, CARD_W - 76, 1, 0x8C71, 14, "电池电量");
 
+    /* 卡3 语音状态（HUD 声波在卡内） */
+    ui_card(CX0, CY1, CARD_W, CARD_H, card_fill, card_edge);
+    fb_icon_scaled(CX0 + 16, CY1 + 12, ICON_MIC, 2, accent);
+    const char *lab = st;
+    const char *slabel = lab + 6; /* 去 "STATE:" */
+    fb_subtitle(CX0 + 62, CY1 + 10, CARD_W - 76, 1, 0xFFFF, 18, slabel);
+    fb_subtitle(CX0 + 62, CY1 + 42, CARD_W - 76, 1, 0x8C71, 14, "语音助手");
+    hud_draw_wave(st); /* T5.7 声波（位置在语音卡内，见下） */
+
+    /* 卡4 设置（可点 → 设置中心） */
+    ui_card(CX1, CY1, CARD_W, CARD_H, card_fill, card_edge);
+    fb_icon_scaled(CX1 + 16, CY1 + 12, ICON_GEAR, 2, accent);
+    fb_subtitle(CX1 + 62, CY1 + 10, CARD_W - 76, 1, 0xFFFF, 18, "设置");
+    {
+        char setsub[48];
+        snprintf(setsub, sizeof(setsub), "音量 %s", vlab + 4); /* vlab="VOL:N" → "音量 N" */
+        fb_subtitle(CX1 + 62, CY1 + 42, CARD_W - 76, 1, 0x8C71, 14, setsub);
+    }
+    g_settings_hot_x0 = CX1; g_settings_hot_y0 = CY1;
+    g_settings_hot_x1 = CX1 + CARD_W; g_settings_hot_y1 = CY1 + CARD_H;
+
+    /* 字幕区：卡片下方 y=306..470；无字幕时留白（S4：不再画唤醒提示/ZHIBAN 1X） */
     if (sub_n > 0) {
         int px = zone_scale(Z_SUB);
         int s_ascii = (px + 3) / 7;
         if (s_ascii < 1) s_ascii = 1;
         int lh = sub_line_h(px);
-        int max_lines = (440 - 216) / lh;
+        int top = 306, bottom = 470;
+        int max_lines = (bottom - top) / lh;
         if (max_lines < 1) max_lines = 1;
         zone_apply(Z_SUB);
         uint16_t c = zone_color(Z_SUB);
         int total = 0;
         for (int i = 0; i < sub_n; i++)
-            total += sub_flow(40, 216, UI_W - 80, 440, lh, c, px, s_ascii, sub_lines[i], 0, 1 << 30);
-        int top_row = total > max_lines ? total - max_lines : 0;
+            total += sub_flow(40, top, UI_W - 80, bottom, lh, c, px, s_ascii, sub_lines[i], 0, 1 << 30);
+        int skip = total > max_lines ? total - max_lines : 0;
         int base = 0;
         for (int i = 0; i < sub_n; i++)
-            base += sub_flow(40, 216, UI_W - 80, 440, lh, c, px, s_ascii, sub_lines[i], base, top_row);
-    } else {
-        /* fb_text_center 的 ASCII 宽度估算偏小，两行分开画避免长提示被右缘截断 */
-        zone_apply(Z_WAIT);
-        fb_text_center(216, 252, zone_color(Z_WAIT), zone_scale(Z_WAIT), "点按顶部或说智伴智伴唤醒");
-        fb_text_center(252, 288, zone_color(Z_WAIT), zone_scale(Z_WAIT), "点按上方无线图标进入设置");
+            base += sub_flow(40, top, UI_W - 80, bottom, lh, c, px, s_ascii, sub_lines[i], base, skip);
     }
-
-    const char *foot = "ZHIBAN 1X";
-    int fs = zone_scale(Z_FOOT);
-    int fw = (int)strlen(foot) * 6 * fs - fs;
-    zone_apply(Z_FOOT);
-    fb_ascii((UI_W - fw) / 2, 446, fs, zone_color(Z_FOOT), foot);
 
     /* 音量 OSD（物理音量键/面板/语音调音量后显示约 2 秒） */
     if (g_osd_active && g_osd_vol >= 0) {
