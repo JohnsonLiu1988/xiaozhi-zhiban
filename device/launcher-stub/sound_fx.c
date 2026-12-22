@@ -223,6 +223,7 @@ done:
     s_busy = 0;
     s_abort = 0;
     pthread_mutex_unlock(&s_lock);
+    fx_guard_write(0); /* 播完进入 1.2s 冷却窗，防提示音尾音自激 */
     return NULL;
 }
 

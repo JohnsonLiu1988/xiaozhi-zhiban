@@ -649,11 +649,16 @@ static void key_activity_poll(void)
         close(fd);
         char src[32] = {0};
         unsigned long long ts = 0;
+        uint64_t now = mono_ms();
         if (n > 0 && sscanf(b, "%31s %llu", src, &ts) == 2 &&
             ts != (unsigned long long)g_key_last_ts) {
+            /* 重启后单调时钟归零：旧文件时间戳可能大于当前值或过期，忽略，
+             * 否则开机瞬间会把残留的 /tmp/key_activity 当成按键，误跳过开机动画 */
             g_key_last_ts = (uint64_t)ts;
-            g_key_evt = 1;
-            logmsg("key activity (%s)", src);
+            if (ts <= now && now - (uint64_t)ts <= 3000) {
+                g_key_evt = 1;
+                logmsg("key activity (%s)", src);
+            }
         }
     }
 }
@@ -1449,6 +1454,8 @@ static void fx_event_poll(void)
     if (sscanf(line, "%23s %llu", ev, &ts) != 2) return;
     if (ts == 0 || (uint64_t)ts <= g_fx_last_ts) return;
     g_fx_last_ts = (uint64_t)ts;
+    uint64_t now = mono_ms();
+    if ((uint64_t)ts > now || now - (uint64_t)ts > 3000) return; /* 重启残留事件 */
     if (strcmp(ev, "wake") == 0) {
         int r = sound_fx_play_wav(FX_WAKE_WAV);
         logmsg("wake fx play wav=%s ret=%d", FX_WAKE_WAV, r);
