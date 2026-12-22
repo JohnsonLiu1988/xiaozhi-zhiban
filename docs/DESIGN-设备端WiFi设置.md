@@ -212,8 +212,9 @@ SCAN_DONE <n>                          # 扫描结果另写 /var/upgrade/.wifi_s
 
 - `/tmp/wpa.cfg` 有 `update_config=1`，`save_config` 会写回，`wifiNetd` 与 wpa 共享该文件；
 - 面板侧已实测「切网后 5 分钟仍保持新连接」，`wifiNetd` 未反向覆盖；
+- **设备端 1.4.1 已实测（2026-12-22）**：经「已保存网络→切换」（`select_network`+`save_config`）后连续 5 分钟采样，SSID/IP/wpa.cfg md5 全程不变，wifiNetd 未覆盖 → 与面板侧结论一致；
 - 设备端沿用同一命令序列，**不新增** `libwifi_client.so` / `send_service_cmd` 依赖；
-- 若后续实测出现覆盖，再按既有备选方案切到 `libwifi_client.so`（P2 风险项）。
+- 若后续（如长时间待机/重启后）实测出现覆盖，再按既有备选方案切到 `libwifi_client.so`（P2 风险项）。
 
 ---
 
@@ -292,13 +293,15 @@ SCAN_DONE <n>                          # 扫描结果另写 /var/upgrade/.wifi_s
 - [ ] 回滚三分支的极端测试（备份失败、reconfigure 失败同时发生）→ 归 P6
 - **验收**：切换已保存网络触发正确（`wifi switch to saved id=1`）；删除二次确认态抓帧正确；隐藏网络 `scan_ssid` 日志 `val=1` 且 `get_network` 回读 1；隐藏网络失败 20s 超时回滚（网络数 4→3、IP 保持、无裸断网、日志无密码）✅；5 分钟保持/重启保留/拔 USB 回归待 P6
 
-### P6 — 真机回归与文档收口
+### P6 — 真机回归与文档收口 ◐ 部分落地（1.4.1）
 
-- [ ] 拔 USB 后全流程复测（§6 第 7 项）
-- [ ] 与语音唤醒/字幕/待机/关机链交叉回归（重点：弹窗期间不熄屏、连接线程不阻塞 get_msg）
+- [x] **§6 第 3 项：5 分钟保持不被 wifiNetd 覆盖** —— 设备端「已保存网络→切换 6-801」走完整 `select_network`+`enable_network`+`save_config` 序列后，T+0/T+30/…/T+300s 共 11 个采样点：SSID 恒为 `6-801`、id=2、IP `192.168.88.116`、`wpa_state=COMPLETED`、`/tmp/wpa.cfg` md5 全程 `95f7e520…` 不变 → **wifiNetd 未反向覆盖，无需切 `libwifi_client.so`（§4.4 备选方案不启用）**
+- [ ] 拔 USB 后全流程复测（§6 第 7 项）—— 需用户现场断网操作
+- [ ] 与语音唤醒/字幕/待机/关机链交叉回归（重点：弹窗期间不熄屏、连接线程不阻塞 get_msg）—— 历次部署 crash=0、字幕正常滚动，待专项记录
 - [ ] 长稳：连续扫描/切换 20 次，观察 stub RSS 与 `/var/upgrade` 空间
-- [ ] 更新 `docs/PITFALLS.md`、`docs/LAUNCHER_REPLACE_TODO.md`，同步 README 设备端能力说明
-- **验收**：全部通过，版本号递增（当前 1.2.13 → 1.3.0），CI 产物 md5 与源码一致
+- [ ] 回滚三分支极端测试（备份失败、reconfigure 失败同时发生）
+- [x] 更新 `docs/PITFALLS.md`、`docs/LAUNCHER_REPLACE_TODO.md`，同步 README 设备端能力说明
+- **验收**：5 分钟保持项通过 ✅；其余待现场验证。版本号 1.2.13 → 1.4.1，CI 产物 md5 与源码一致
 
 ---
 

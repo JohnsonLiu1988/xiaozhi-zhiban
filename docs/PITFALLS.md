@@ -277,6 +277,14 @@ struct input_event { struct { long tv_sec; long tv_usec; } time;
 - **验收**：抓帧确认 WiFi 弧线图标清晰可见；注入点击卡片中心 (269,135) → `settings opened by status tap` → 设置中心 WiFi 卡正常。
 - **教训**：「功能能用」不等于「用户找得到」——嵌入式 UI 的入口必须有明确图标/大热区，且要检查待机/屏保态是否隐藏了入口；用户说「点了很久没反应」先分清是响应问题还是可见性问题（看日志有无 tap/open 记录即可判定）。
 
+### 4.15 设备端切网后 5 分钟不被 wifiNetd 覆盖 ✅ 实测（2026-12-22，1.4.1）
+
+- **背景**：设计阶段最大风险是 `wifiNetd` 定时状态机覆盖 `wpa_cli` 写入的 `/tmp/wpa.cfg`（两者共享配置），备选方案是切 `libwifi_client.so` 的 `send_service_cmd`。
+- **验证方法**：走设备端「已保存网络→切换 6-801」完整命令序列（`select_network`+`enable_network`+`save_config`），之后每 30s 采样 SSID/id/IP/`wpa_state`/`/tmp/wpa.cfg` md5，共 11 点覆盖 T+0~T+300s。
+- **结果**：SSID 恒 `6-801`、id=2、IP `192.168.88.116`、`COMPLETED`、cfg md5 恒 `95f7e520…`，全程无变化 → **wifiNetd 未反向覆盖**，与面板侧实测结论一致。
+- **结论**：设备端沿用 `wpa_cli` + `save_config` 命令序列即可，**不启用** `libwifi_client.so` 备选方案。
+- **教训**：共享配置文件的多守护进程协同，最可靠的验证是「写完后长时采样配置哈希 + 连接状态」，比看守护进程日志更直接（本设备 dmesg 无 `[netd] last_netid` 输出）。
+
 ## 5. 待补充（后续任务踩坑请追加）
 
 - （暂无）
