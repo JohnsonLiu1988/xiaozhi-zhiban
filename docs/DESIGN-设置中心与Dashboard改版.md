@@ -228,14 +228,15 @@ dashboard ──长按 HOME 1.5s──▶ 设置中心 ──点 WiFi 卡──�
 - [x] 「网络」区：WiFi 卡（副标题 `wifi_dlg_collect()` 实时采集 SSID/IP）+ 关于本机只读卡；「声音与显示」「系统」区占位（S3 接线）
 - **验收**：真机 `settings opened ssid=6-801 ip=192.168.88.116`；抓帧确认顶栏+分区+双列卡片；点 WiFi 卡 → `settings close (to-wifi)` + `wifi dialog open ssid=6-801`（子页跳转正确）✅
 
-### S3 — 设置项接线
+### S3 — 设置项接线 ✅ 已落地（1.3.1）
 
-- [ ] 音量卡：`−/+` 调音量（复用 sair `volume_osd` / `mp_cli` 或现有音量通道），滑块显示当前值
-- [ ] 亮度卡：`−/+` 调 `bl_set()`，显示当前亮度
-- [ ] 关于本机：`.launcher_version` / `.xiaozhi_version` / IP 只读展示
-- [ ] 待机时长：读/写 `standby.txt`（若有）
-- [ ] 高级项（回原厂桌面 / 重启关机）先占位不接线，标「后续」
-- **验收**：音量/亮度调节真机生效并显示；只读项数值正确；无越权操作
+- [x] 音量卡：`−/+` 各 44×44，每次 ±4；写 `/tmp/sair_cmd.json` 的 `{"volume":N}`（sair api_server 已验证通道），当前值从 `/tmp/sair_config.json` 读，滑块（40 格）同步显示
+- [x] 亮度卡：`−/+` 每次 ±40，直接 `bl_set()`（20–400 限幅避免灭屏），当前值 `bl_get()`，滑块（400 格）同步显示
+- [x] 关于本机：`.launcher_version` / `.xiaozhi_version` 只读展示（真机 `launcher 1.3.1 / sair 4.1.6`）
+- [x] 待机时长：读 `/mnt/card/background/standby.txt` 的 `standby_min`，无文件显示「默认 1 分钟」（只读，写操作留后续）
+- [x] 高级项（回原厂桌面 / 重启关机）不在本轮范围，未接线、无越权操作
+- [x] 补 `+` 字形到 `g_font`（原 5×7 字库无 `+`）；音量/亮度未就绪显示 `--` 而非 `0`
+- **验收**：真机点音量 `−` → `settings volume -> 12` 且 sair 日志 `收到命令: {"volume":12}`；点亮度 `−` → `400 → 360` 且日志 `settings brightness -> 360`；抓帧确认两张卡数值与滑块同步 ✅
 
 ### S4 — Dashboard 改版
 
