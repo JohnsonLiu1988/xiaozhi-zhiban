@@ -1142,6 +1142,44 @@ static void on_proto_audio(audio_packet_t *packet, void *user_data)
     }
 }
 
+/* T5.12-P2：从 ASR 识别文本中提取「查单词+发音」意图的英文单词。
+ * 命中中文问法（怎么发音/怎么读/读音/发音/怎么念）或英文 pronounce 后，
+ * 取字符串中第一个连续英文单词（长度 1..32），归一成小写。
+ * 返回 1 表示命中并写入 out；0 表示非查词请求。 */
+static int extract_pronounce_word(const char *text, char *out, size_t out_n)
+{
+    if (!text || !out || out_n < 2) return 0;
+    const char *kw[] = {"怎么发音", "怎么读", "怎么念", "的发音", "读音",
+                        "发音", "念一下", "读一下", "pronounce", "pronunciation"};
+    int hit = 0;
+    for (size_t k = 0; k < sizeof(kw)/sizeof(kw[0]); k++) {
+        if (strstr(text, kw[k])) { hit = 1; break; }
+    }
+    if (!hit) return 0;
+    /* 扫描 UTF-8 文本中的连续 ASCII 字母段，取第一个；跳过纯中文/标点 */
+    const unsigned char *p = (const unsigned char *)text;
+    size_t n = 0;
+    while (*p && n < out_n - 1) {
+        if ((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z')) {
+            size_t start = n;
+            while (*p && ((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z')) && n < out_n - 1) {
+                unsigned char c = *p++;
+                out[n++] = (c >= 'A' && c <= 'Z') ? (char)(c - 'A' + 'a') : (char)c;
+            }
+            /* 命中常见询问词则跳过（如 "how pronounce hello" 里的 how） */
+            if ((n - start == 3 && memcmp(out + start, "how", 3) == 0) ||
+                (n - start == 4 && memcmp(out + start, "what", 4) == 0)) {
+                n = start;
+                continue;
+            }
+            out[n] = '\0';
+            return 1;
+        }
+        p++;
+    }
+    return 0;
+}
+
 /**
  * @brief 协议JSON消息回调
  *        处理服务端发来的各类JSON消息：hello/tts/stt/llm/goodbye/mcp/iot
@@ -1281,6 +1319,19 @@ static void on_proto_json(const char *json, size_t len, void *user_data)
         if (stt_text[0])
         {
             subtitle_set(SUBTITLE_TYPE_ASR, stt_text);
+            /* T5.12-P2：查词意图 → 转发英文单词给 stub（3s 内同词去重，防流式重复触发） */
+            char word[40];
+            if (extract_pronounce_word(stt_text, word, sizeof(word))) {
+                static char s_last_word[40] = "";
+                static uint64_t s_last_word_ms = 0;
+                uint64_t now = get_time_ms();
+                if (strcmp(s_last_word, word) != 0 || now - s_last_word_ms > 3000) {
+                    snprintf(s_last_word, sizeof(s_last_word), "%s", word);
+                    s_last_word_ms = now;
+                    PLOG_I("WORD", "查词意图命中: word='%s' (stt='%.64s')", word, stt_text);
+                    fx_event_notify_word(word);
+                }
+            }
         }
     }
     else if (strcmp(type_str, "llm") == 0)

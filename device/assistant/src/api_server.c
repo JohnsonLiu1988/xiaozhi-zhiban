@@ -217,6 +217,17 @@ void fx_event_notify(const char *event)
     write_file_atomic("/tmp/fx_event", buf, len);
 }
 
+/* T5.12-P2：查单词 ASR 事件，写 "word <mono_ms> <word>" 供 stub 的 fx_event_poll 解析。
+ * 时间戳与 stub mono_ms() 同为 CLOCK_MONOTONIC，避免过期事件被丢弃。 */
+void fx_event_notify_word(const char *word)
+{
+    if (!word || !word[0]) return;
+    char buf[160];
+    int len = snprintf(buf, sizeof(buf), "word %llu %s\n",
+                       (unsigned long long)vol_now_ms(), word);
+    write_file_atomic("/tmp/fx_event", buf, len);
+}
+
 /* 提示音人声防 ASR 自激：stub 起播时写 /tmp/fx_guard "<1|0> <单调时钟ms>"。
  * 播放中(4.6s 窗口)或播完 1.2s 冷却期内忽略唤醒，借鉴 xiaozhi-1x/use_limit.c
  * 2026-08-31 提示音自触发死循环教训。 */

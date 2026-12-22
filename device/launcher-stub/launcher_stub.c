@@ -34,7 +34,7 @@ extern int applib_unregister_app(const char *appname);
 #define FB_PAN_DISPLAY_IOCTL 0x4606
 #define FB_LCD_ENABLE_IOCTL 0x4611 /* 厂商 swc_enable_lcd(1) 用的开屏 ioctl，参数 0=enable */
 #define SUBTITLE_MAX 240
-#define STUB_VERSION "1.5.8" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
+#define STUB_VERSION "1.5.9" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
 
@@ -3445,6 +3445,15 @@ static void fx_event_poll(void)
     } else if (strcmp(ev, "settings") == 0) {
         logmsg("settings requested via fx_event");
         settings_open(); /* 面板/ADB 可稳定触发设置中心，便于自动化与无障碍入口 */
+    } else if (strcmp(ev, "word") == 0) {
+        /* T5.12-P2：sair 转发的查词 ASR 事件 "word <ts> <word>"，本阶段先打通通道 */
+        char w[40] = "";
+        if (sscanf(line, "%23s %llu %39s", ev, &ts, w) == 3) {
+            logmsg("word lookup requested via fx_event: %s", w);
+            /* 写状态文件供面板/测试核对，P3 起由此触发查词结果卡 */
+            int fd = open("/var/upgrade/.word_req", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+            if (fd >= 0) { write(fd, w, strlen(w)); close(fd); }
+        }
     } else if (strcmp(ev, "wifi_test") == 0) {
         /* 测试/自动化入口：wifi_test <ts> <ssid>|<pwd>[|hidden]，绕过触摸跑控制层。
          * 第三段=1 表示隐藏网络（scan_ssid 1），用于验收 P5。 */
