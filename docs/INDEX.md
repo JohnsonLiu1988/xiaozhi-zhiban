@@ -63,7 +63,7 @@
 | `S5-theme-graphite-dashboard.png` / `S5-theme-paper-dashboard.png` | S5 石墨 / 纸白主题四卡 |
 | `S5-dynamic-icons-dashboard.png` / `S5-settings-clean-topbar.png` | S5.1 实时图标 / 精简顶栏 |
 | `S5-wifi-subpage-graphite.png` | S5 WiFi 子页 |
-| `*.miora` | 设计稿源文件（非截图，供对照） |
+| [`design-src/`](screenshots/design-src/) | 设计稿源文件 `.miora`（非截图，供对照） |
 
 ---
 
