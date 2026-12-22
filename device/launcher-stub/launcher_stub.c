@@ -2446,19 +2446,19 @@ static void draw_ui(void)
     uint16_t st_col = zone_color(Z_STATUS);
 
     /* ---- WiFi 设置入口按钮（2026-12-22 用户反馈：原细框无图标、点不中）----
-     * 放大 WiFi 图标(2x=24px) + SSID 的圆角亮边卡片，热区覆盖整卡，一眼可见可点。 */
+     * 放大 WiFi 图标(3x=36px) + SSID 的圆角亮边卡片，热区覆盖整卡，一眼可见可点。 */
     const char *wlabel = wifi + 5; /* 跳过 "WIFI:" 前缀 */
-    int ico = 24;                              /* 放大图标边长 */
+    int ico = 36;                              /* 放大图标边长(3x) */
     int wl_w = (int)strlen(wlabel) * 6 * ss - ss;
     if (wl_w < 8) wl_w = 8;
-    int bw = ico + 10 + wl_w + 16;             /* 按钮宽 */
-    int bh = 34;                               /* 按钮高 */
+    int bw = 10 + ico + 8 + wl_w + 14;         /* 按钮宽 */
+    int bh = 44;                               /* 按钮高 */
     char rest[64];
     snprintf(rest, sizeof(rest), "%s  %s", bat, vlab);
     int rest_w = (int)strlen(rest) * 6 * ss - ss;
     int total_w = bw + 16 + rest_w;
     int sx = (UI_W - total_w) / 2;
-    int by = 120;
+    int by = 114;
     uint16_t btn_edge = g_native_dialog_active ? 0x07FF : 0x0C99;
     ui_card(sx, by, bw, bh, 0x0820, 0x0C99);
     /* 亮边高亮（激活时更亮） */
@@ -2466,8 +2466,8 @@ static void draw_ui(void)
     fb_rect(sx, by + bh - 1, bw, 1, btn_edge);
     fb_rect(sx, by, 1, bh, btn_edge);
     fb_rect(sx + bw - 1, by, 1, bh, btn_edge);
-    fb_icon_scaled(sx + 8, by + 5, ICON_WIFI, 2, 0x07FF);   /* 24px WiFi 图标 */
-    fb_ascii(sx + 8 + ico + 6, by + 8, ss, st_col, wlabel); /* SSID */
+    fb_icon_scaled(sx + 10, by + 4, ICON_WIFI, 3, 0x07FF);      /* 36px WiFi 图标 */
+    fb_ascii(sx + 10 + ico + 8, by + (bh - 7 * ss) / 2, ss, st_col, wlabel); /* SSID */
     /* 热区覆盖整卡 */
     g_wifi_hot_x0 = sx;          g_wifi_hot_x1 = sx + bw;
     g_wifi_hot_y0 = by;          g_wifi_hot_y1 = by + bh;
