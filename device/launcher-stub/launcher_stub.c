@@ -34,7 +34,7 @@ extern int applib_unregister_app(const char *appname);
 #define FB_PAN_DISPLAY_IOCTL 0x4606
 #define FB_LCD_ENABLE_IOCTL 0x4611 /* 厂商 swc_enable_lcd(1) 用的开屏 ioctl，参数 0=enable */
 #define SUBTITLE_MAX 240
-#define STUB_VERSION "1.5.1" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
+#define STUB_VERSION "1.5.2" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
 
@@ -491,6 +491,9 @@ static void ui_card(int x, int y, int w, int h, uint16_t fill, uint16_t edge)
 }
 
 static int bg_active(void);
+/* S5 主题：0=graphite 石墨（默认深色），1=paper 纸白（浅色渐变）。
+ * 由 theme.txt 的 `theme graphite|paper` 键驱动，bg_render 据此选背景。 */
+static int g_ui_theme = 0;
 static uint16_t g_shadow_col = 0x0000; /* 当前绘制区域阴影色 */
 static uint16_t g_theme_shadow = 0x0000; /* 全局默认阴影色，可由 SD 卡 theme.txt 配置 */
 static int g_draw_shadow = 0; /* 当前绘制区域是否加阴影（按区域配置） */
@@ -1188,6 +1191,28 @@ static void bg_reload_if_changed(const char *path)
 static void bg_render(void)
 {
     if (!g_fb) return;
+    /* S5 纸白主题：程序化浅灰渐变（顶 #F2F5F8 -> 底 #E4E9EE），
+     * 不依赖 bg.bmp，切换零文件改动；4x4 Bayer 抖动抑制 RGB565 色带。 */
+    if (g_ui_theme == 1) {
+        static const uint8_t bayer[4][4] = {{0,8,2,10},{12,4,14,6},{3,11,1,9},{15,7,13,5}};
+        for (int y = 0; y < UI_H; y++) {
+            int t = y * 255 / (UI_H - 1);              /* 0..255 */
+            int r = 242 - t * 14 / 255;                /* 242 -> 228 */
+            int g = 245 - t * 12 / 255;                /* 245 -> 233 */
+            int b = 248 - t * 10 / 255;                /* 248 -> 238 */
+            int px = FB_PHYS_W - 1 - y;
+            for (int x = 0; x < UI_W; x++) {
+                int d = bayer[y & 3][x & 3] - 8;       /* -8..7 */
+                int rr = r + d / 2, gg = g + d / 2, bb = b + d / 2;
+                if (rr < 0) rr = 0; if (rr > 255) rr = 255;
+                if (gg < 0) gg = 0; if (gg > 255) gg = 255;
+                if (bb < 0) bb = 0; if (bb > 255) bb = 255;
+                uint16_t c = (uint16_t)(((rr & 0xF8) << 8) | ((gg & 0xFC) << 3) | (bb >> 3));
+                g_fb[x * FB_PHYS_W + px] = c;
+            }
+        }
+        return;
+    }
     if (!g_bg_map || !g_bg_px) { fb_fill(0x0841); return; }
     int bytes = g_bg_bpp / 8;
     for (int y = 0; y < UI_H; y++) {
@@ -1241,6 +1266,19 @@ static int g_line_thick = 2;
 static int g_line_w = UI_W - 80;
 static char g_theme_raw[1024];
 
+/* S5 UI 调色板：dashboard 四卡、设置中心、顶栏、字幕底共用。
+ * 石墨=原厂深色；纸白=浅底深字，强调色加深保证对比度。 */
+struct ui_palette {
+    uint16_t card, edge, ink, muted, accent, topbar, track, shadow;
+};
+static const struct ui_palette PAL_GRAPHITE = {
+    0x10A2, 0x2945, 0xFFFF, 0x8C71, 0x07FF, 0x0841, 0x2945, 0x0000
+};
+static const struct ui_palette PAL_PAPER = {
+    0xFFFF, 0xA69A, 0x1820, 0x6B4A, 0x008C, 0xD5E6, 0xBDF7, 0x8C71
+};
+static struct ui_palette g_pal = {0x10A2, 0x2945, 0xFFFF, 0x8C71, 0x07FF, 0x0841, 0x2945, 0x0000};
+
 static uint16_t rgb565(int r, int g, int b)
 {
     return (uint16_t)(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3));
@@ -1293,6 +1331,8 @@ static void theme_reset(void)
     g_line_color = 0x2945;
     g_line_thick = 2;
     g_line_w = UI_W - 80;
+    g_ui_theme = 0; /* 默认石墨；下方解析到 theme paper 再切 */
+    g_pal = PAL_GRAPHITE;
     for (int i = 0; i < Z_COUNT; i++) {
         g_zone[i].has_color = 0;
         g_zone[i].has_scale = 0;
@@ -1323,7 +1363,22 @@ static void theme_reload_if_changed(void)
         if (nl) *nl = 0;
         if (line[0] && line[0] != '#') {
             int r, g, b, v;
-            if (parse_rgb(line, "fg ", &r, &g, &b)) g_theme_fg = rgb565(r, g, b);
+            /* S5 主题键：graphite=石墨(默认) / paper=纸白；纸白同步覆盖 zone 文字色 */
+            if (strncmp(line, "theme ", 6) == 0) {
+                if (strstr(line + 6, "paper")) {
+                    g_ui_theme = 1; g_pal = PAL_PAPER;
+                    g_zone[Z_CLOCK].has_color = 1; g_zone[Z_CLOCK].color = 0x008C;
+                    g_zone[Z_DATE].has_color  = 1; g_zone[Z_DATE].color  = 0x4A52;
+                    g_zone[Z_SUB].has_color   = 1; g_zone[Z_SUB].color   = 0x1820;
+                    g_zone[Z_STATUS].has_color= 1; g_zone[Z_STATUS].color= 0x1820;
+                    g_zone[Z_LABEL].has_color = 1; g_zone[Z_LABEL].color = 0x6B4A;
+                    g_zone[Z_WAIT].has_color  = 1; g_zone[Z_WAIT].color  = 0x6B4A;
+                    g_zone[Z_FOOT].has_color  = 1; g_zone[Z_FOOT].color  = 0x6B4A;
+                    g_zone[Z_OSD].has_color   = 1; g_zone[Z_OSD].color   = 0x1820;
+                    g_line_color = 0xA69A;
+                }
+            }
+            else if (parse_rgb(line, "fg ", &r, &g, &b)) g_theme_fg = rgb565(r, g, b);
             else if (parse_rgb(line, "shadow ", &r, &g, &b)) sh = rgb565(r, g, b);
             else if (parse_rgb(line, "line_color ", &r, &g, &b)) g_line_color = rgb565(r, g, b);
             else if (sscanf(line, "line_thick %d", &v) == 1 && v >= 1 && v <= 20) g_line_thick = v;
@@ -1375,7 +1430,7 @@ static void theme_reload_if_changed(void)
     }
     g_theme_shadow = (uint16_t)(sh >= 0 ? sh : 0x0000);
     g_shadow_col = g_theme_shadow;
-    logmsg("theme loaded fg=%d sh=%d sub=%d clock=%d/%d", g_theme_fg, sh, zone_scale(Z_SUB), zone_scale(Z_CLOCK), zone_shadow(Z_CLOCK));
+    logmsg("theme loaded mode=%s fg=%d sh=%d sub=%d clock=%d/%d", g_ui_theme ? "paper" : "graphite", g_theme_fg, sh, zone_scale(Z_SUB), zone_scale(Z_CLOCK), zone_shadow(Z_CLOCK));
 }
 
 /* ---- 待机配置 /var/upgrade/background/standby.txt ----
@@ -1782,6 +1837,8 @@ static int g_settings_page = 0;  /* 0=主设置页；1=WiFi 子页（复用 wifi
 static int g_set_wifi_x0=0, g_set_wifi_y0=0, g_set_wifi_x1=0, g_set_wifi_y1=0;
 static int g_set_back_x0=0, g_set_back_y0=0, g_set_back_x1=0, g_set_back_y1=0;
 static int g_set_other_x0=0, g_set_other_y0=0, g_set_other_x1=0, g_set_other_y1=0;
+/* S5 主题卡热区（点击切换石墨/纸白） */
+static int g_set_theme_x0=0, g_set_theme_y0=0, g_set_theme_x1=0, g_set_theme_y1=0;
 /* S3 音量/亮度 +- 热区 */
 static int g_set_vol_minus_x0=0,g_set_vol_minus_y0=0,g_set_vol_minus_x1=0,g_set_vol_minus_y1=0;
 static int g_set_vol_plus_x0=0, g_set_vol_plus_y0=0, g_set_vol_plus_x1=0, g_set_vol_plus_y1=0;
@@ -1903,7 +1960,7 @@ static void settings_set_brightness(int v)
 static void settings_step_button(int x, int y, int w, int h, const char *label,
                                  int *hx0, int *hy0, int *hx1, int *hy1)
 {
-    ui_card(x, y, w, h, 0x0841, 0x2945);
+    ui_card(x, y, w, h, g_pal.topbar, g_pal.edge);
     *hx0 = x; *hy0 = y; *hx1 = x + w; *hy1 = y + h;
     /* 用 fb_ascii 直接画 ± 号居中（fb_text_center 传的是垂直区间，不适合小按钮） */
     int sc = 3;
@@ -1958,16 +2015,48 @@ static void settings_tick(int key_activity)
     if (key_activity) settings_close("key");
 }
 
+/* S5 主题切换：改写 theme.txt 的 theme 行（保留 clock_scale 等其它键），强制重载生效 */
+static void settings_toggle_theme(void)
+{
+    char buf[1024] = {0}, out[1024] = {0};
+    int n = 0, fd = open(THEME_PATH, O_RDONLY);
+    if (fd >= 0) {
+        n = (int)read(fd, buf, sizeof(buf) - 1);
+        close(fd);
+        if (n < 0) n = 0;
+        buf[n] = 0;
+    }
+    /* 逐行复制，跳过旧的 theme 行 */
+    int pos = 0;
+    char *line = buf;
+    int want = g_ui_theme ? 0 : 1; /* 当前石墨->切纸白，当前纸白->切石墨 */
+    while (line && *line) {
+        char *nl = strchr(line, '\n');
+        if (nl) *nl = 0;
+        if (strncmp(line, "theme ", 6) != 0 && line[0]) {
+            pos += snprintf(out + pos, sizeof(out) - (size_t)pos, "%s\n", line);
+            if (pos >= (int)sizeof(out) - 32) break;
+        }
+        line = nl ? nl + 1 : NULL;
+    }
+    pos += snprintf(out + pos, sizeof(out) - (size_t)pos, "theme %s\n", want ? "paper" : "graphite");
+    fd = open(THEME_PATH, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd >= 0) { write(fd, out, (size_t)pos); close(fd); }
+    g_theme_raw[0] = 0; /* 强制 theme_reload_if_changed 下次重读 */
+    theme_reload_if_changed();
+    logmsg("theme switched to %s", want ? "paper" : "graphite");
+}
+
 /* 主设置页绘制（顶栏 + 分区 + 双列卡片） */
 static void settings_draw(void)
 {
-    const uint16_t BG = 0x0000, CARD = 0x10A2, EDGE = 0x2945;
-    const uint16_t INK = 0xFFFF, MUTED = 0x8C71, ACCENT = 0x07FF;
+    const uint16_t BG = g_ui_theme ? 0xE4E9 : 0x0000, CARD = g_pal.card, EDGE = g_pal.edge;
+    const uint16_t INK = g_pal.ink, MUTED = g_pal.muted, ACCENT = g_pal.accent;
     g_draw_shadow = 0;
     fb_fill(BG);
 
     /* 顶栏 64px：返回键 + 标题「设置」 + 电量/亮度图标 */
-    fb_rect(0, 0, UI_W, 64, 0x0841);
+    fb_rect(0, 0, UI_W, 64, g_pal.topbar);
     fb_rect(0, 63, UI_W, 1, EDGE);
     g_set_back_x0 = 16; g_set_back_y0 = 8; g_set_back_x1 = 64; g_set_back_y1 = 56;
     fb_icon_back(24, 24, INK);
@@ -2013,7 +2102,7 @@ static void settings_draw(void)
     settings_step_button(gx + cw - 88, 254, 52, 44, "+",
                          &g_set_vol_plus_x0,&g_set_vol_plus_y0,&g_set_vol_plus_x1,&g_set_vol_plus_y1);
     /* 音量滑块（40 格，进度条用强调色） */
-    fb_rect(gx + 18, 316, cw - 36, 6, 0x2945);
+    fb_rect(gx + 18, 316, cw - 36, 6, g_pal.track);
     if (g_set_vol > 0) fb_rect(gx + 18, 316, (cw - 36) * g_set_vol / 40, 6, ACCENT);
 
     ui_card(ox, 240, cw, ch, CARD, EDGE);
@@ -2025,26 +2114,17 @@ static void settings_draw(void)
                          &g_set_bl_minus_x0,&g_set_bl_minus_y0,&g_set_bl_minus_x1,&g_set_bl_minus_y1);
     settings_step_button(ox + cw - 88, 254, 52, 44, "+",
                          &g_set_bl_plus_x0,&g_set_bl_plus_y0,&g_set_bl_plus_x1,&g_set_bl_plus_y1);
-    fb_rect(ox + 18, 316, cw - 36, 6, 0x2945);
+    fb_rect(ox + 18, 316, cw - 36, 6, g_pal.track);
     if (g_set_bl > 0) fb_rect(ox + 18, 316, (cw - 36) * g_set_bl / 400, 6, ACCENT);
 
-    /* 分区：系统（关于本机读版本文件，待机读 standby.txt） */
+    /* 分区：系统（S5 外观主题切换 + 关于本机读版本文件） */
     fb_subtitle(28, 350, 400, 1, ACCENT, 16, "系统");
+    g_set_theme_x0 = gx;          g_set_theme_y0 = 376;
+    g_set_theme_x1 = gx + cw;     g_set_theme_y1 = 456;
     ui_card(gx, 376, cw, 80, CARD, EDGE);
-    fb_subtitle(gx + 18, 386, cw - 36, 1, INK, 20, "待机与屏保");
-    {
-        char sb[64] = "默认 1 分钟";
-        char buf[256] = {0};
-        int fd = open(STANDBY_PATH, O_RDONLY);
-        if (fd >= 0) {
-            int n = (int)read(fd, buf, sizeof(buf) - 1); close(fd);
-            if (n > 0) {
-                char *p = strstr(buf, "standby_min ");
-                if (p) snprintf(sb, sizeof(sb), "%d 分钟", atoi(p + 12));
-            }
-        }
-        fb_subtitle(gx + 18, 418, cw - 36, 1, MUTED, 16, sb);
-    }
+    fb_subtitle(gx + 18, 386, cw - 36, 1, INK, 20, "外观主题");
+    fb_subtitle(gx + 18, 418, cw - 36, 1, MUTED, 16,
+                g_ui_theme ? "纸白 · 点击切石墨" : "石墨 · 点击切纸白");
     ui_card(ox, 376, cw, 80, CARD, EDGE);
     {
         char vlab[32] = {0}, vv[32] = {0};
@@ -2068,6 +2148,11 @@ static void settings_tap(int x, int y)
         settings_close("to-wifi");
         wifi_dlg_open();
         logmsg("settings -> wifi subpage");
+        return;
+    }
+    /* S5：外观主题卡（点击切换石墨/纸白，保持设置页不关） */
+    if (x >= g_set_theme_x0 && x <= g_set_theme_x1 && y >= g_set_theme_y0 && y <= g_set_theme_y1) {
+        settings_toggle_theme();
         return;
     }
     /* S3：音量/亮度步进按钮 */
@@ -3507,40 +3592,40 @@ static void draw_ui(void)
      * 布局 y=124..204 与 214..294，两列 x=24..388 / 412..776，字幕区下移到 306。 */
     const int CARD_W = 364, CARD_H = 80;
     const int CX0 = 24, CX1 = 412, CY0 = 124, CY1 = 214;
-    uint16_t card_fill = 0x10A2, card_edge = 0x2945, accent = 0x07FF;
+    uint16_t card_fill = g_pal.card, card_edge = g_pal.edge, accent = g_pal.accent;
 
     /* 卡1 WiFi（可点 → 设置中心） */
     ui_card(CX0, CY0, CARD_W, CARD_H, card_fill, card_edge);
     fb_icon_v(CX0 + 16, CY0 + 24, 32, accent, IC_WIFI);
     const char *wlabel = wifi + 5; /* 去 "WIFI:" */
-    fb_subtitle(CX0 + 62, CY0 + 10, CARD_W - 76, 1, 0xFFFF, 18, wlabel);
-    fb_subtitle(CX0 + 62, CY0 + 42, CARD_W - 76, 1, 0x8C71, 14, "WiFi, 点击设置");
+    fb_subtitle(CX0 + 62, CY0 + 10, CARD_W - 76, 1, g_pal.ink, 18, wlabel);
+    fb_subtitle(CX0 + 62, CY0 + 42, CARD_W - 76, 1, g_pal.muted, 14, "WiFi, 点击设置");
     g_wifi_hot_x0 = CX0; g_wifi_hot_y0 = CY0; g_wifi_hot_x1 = CX0 + CARD_W; g_wifi_hot_y1 = CY0 + CARD_H;
 
     /* 卡2 电池（只读） */
     ui_card(CX1, CY0, CARD_W, CARD_H, card_fill, card_edge);
     fb_icon_v(CX1 + 16, CY0 + 24, 32, accent, IC_BATTERY);
     const char *batv = bat + 4; /* 去 "BAT:" */
-    fb_subtitle(CX1 + 62, CY0 + 10, CARD_W - 76, 1, 0xFFFF, 18, batv);
-    fb_subtitle(CX1 + 62, CY0 + 42, CARD_W - 76, 1, 0x8C71, 14, "电池电量");
+    fb_subtitle(CX1 + 62, CY0 + 10, CARD_W - 76, 1, g_pal.ink, 18, batv);
+    fb_subtitle(CX1 + 62, CY0 + 42, CARD_W - 76, 1, g_pal.muted, 14, "电池电量");
 
     /* 卡3 语音状态（HUD 声波在卡内） */
     ui_card(CX0, CY1, CARD_W, CARD_H, card_fill, card_edge);
     fb_icon_v(CX0 + 16, CY1 + 24, 32, accent, IC_MIC);
     const char *lab = st;
     const char *slabel = lab + 6; /* 去 "STATE:" */
-    fb_subtitle(CX0 + 62, CY1 + 10, CARD_W - 76, 1, 0xFFFF, 18, slabel);
-    fb_subtitle(CX0 + 62, CY1 + 42, CARD_W - 76, 1, 0x8C71, 14, "语音助手");
+    fb_subtitle(CX0 + 62, CY1 + 10, CARD_W - 76, 1, g_pal.ink, 18, slabel);
+    fb_subtitle(CX0 + 62, CY1 + 42, CARD_W - 76, 1, g_pal.muted, 14, "语音助手");
     hud_draw_wave(st); /* T5.7 声波（位置在语音卡内，见下） */
 
     /* 卡4 设置（可点 → 设置中心） */
     ui_card(CX1, CY1, CARD_W, CARD_H, card_fill, card_edge);
     fb_icon_v(CX1 + 16, CY1 + 24, 32, accent, IC_GEAR);
-    fb_subtitle(CX1 + 62, CY1 + 10, CARD_W - 76, 1, 0xFFFF, 18, "设置");
+    fb_subtitle(CX1 + 62, CY1 + 10, CARD_W - 76, 1, g_pal.ink, 18, "设置");
     {
         char setsub[48];
         snprintf(setsub, sizeof(setsub), "音量 %s", vlab + 4); /* vlab="VOL:N" → "音量 N" */
-        fb_subtitle(CX1 + 62, CY1 + 42, CARD_W - 76, 1, 0x8C71, 14, setsub);
+        fb_subtitle(CX1 + 62, CY1 + 42, CARD_W - 76, 1, g_pal.muted, 14, setsub);
     }
     g_settings_hot_x0 = CX1; g_settings_hot_y0 = CY1;
     g_settings_hot_x1 = CX1 + CARD_W; g_settings_hot_y1 = CY1 + CARD_H;
