@@ -2090,8 +2090,12 @@ static void *wifi_connect_thread(void *arg)
         }
         /* P5 隐藏网络：set_network <id> scan_ssid 1 */
         if (!failed && g_wifi_hidden_net) {
+            char ssval[16] = "";
             snprintf(cmd, sizeof(cmd), "set_network %s scan_ssid 1", netid);
             if (wpa_cmd(cmd, NULL, 0)) failed = 1;
+            snprintf(cmd, sizeof(cmd), "get_network %s scan_ssid", netid);
+            wpa_cmd(cmd, ssval, sizeof(ssval));
+            logmsg("wifi hidden scan_ssid set: netid=%s val=%s", netid, ssval);
         }
     } /* switch_mode 跳过凭据设置，直接用已保存配置 */
 
@@ -2743,6 +2747,7 @@ static int wifi_page_tap(int x, int y)
                 g_wifi_kb_buf[0] = 0;      /* 清键盘缓冲，留给密码输入 */
                 g_wifi_kb_masked = 1;
                 g_wifi_conn_mode = 0;      /* 正常连接（新建网络） */
+                g_wifi_target_band = 1;    /* 隐藏网络按 2.4G 处理（显示与列表筛选一致） */
                 g_wifi_pwd_from_manual = 1;/* 返回回手动SSID页 */
                 g_wifi_page = 2;           /* 进入密码页，g_wifi_hidden_net 已置 1 */
                 logmsg("wifi manual ssid=%s -> password", g_wifi_target_ssid);
@@ -3086,21 +3091,25 @@ static void fx_event_poll(void)
         logmsg("settings requested via fx_event");
         settings_open(); /* 面板/ADB 可稳定触发设置中心，便于自动化与无障碍入口 */
     } else if (strcmp(ev, "wifi_test") == 0) {
-        /* 测试/自动化入口：wifi_test <ts> <ssid>|<pwd>，绕过触摸直接跑连接控制层。
-         * 用于验收 wpa 命令序列与回滚（设计文档 P3 验收项）。 */
+        /* 测试/自动化入口：wifi_test <ts> <ssid>|<pwd>[|hidden]，绕过触摸跑控制层。
+         * 第三段=1 表示隐藏网络（scan_ssid 1），用于验收 P5。 */
         char arg[160] = "";
         if (sscanf(line, "%23s %llu %159s", ev, &ts, arg) == 3) {
             char *bar = strchr(arg, '|');
             if (bar) {
                 *bar = 0;
+                char *bar2 = strchr(bar + 1, '|');
+                if (bar2) { *bar2 = 0; g_wifi_hidden_net = (atoi(bar2 + 1) == 1); }
+                else g_wifi_hidden_net = 0;
                 snprintf(g_wifi_target_ssid, sizeof(g_wifi_target_ssid), "%s", arg);
                 snprintf(g_wifi_kb_buf, sizeof(g_wifi_kb_buf), "%s", bar + 1);
+                g_wifi_conn_mode = 0;
                 g_wifi_target_band = 1;
                 g_wifi_page = 3;
                 g_wifi_dlg_until_ms = mono_ms() + 60000;
                 g_native_dialog_active = 1;
                 wifi_ctl_start();
-                logmsg("wifi_test start ssid=%s", g_wifi_target_ssid);
+                logmsg("wifi_test start ssid=%s hidden=%d", g_wifi_target_ssid, g_wifi_hidden_net);
             }
         }
     }
