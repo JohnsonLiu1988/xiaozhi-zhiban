@@ -15,6 +15,7 @@
 #include <sys/mman.h>
 #include <sys/mount.h>
 #include <sys/ioctl.h>
+#include <sys/wait.h>
 #include <pthread.h>
 #include "applib_api.h"
 #include "sound_fx.h"
@@ -34,7 +35,7 @@ extern int applib_run_module(const char *cmd);
 #define FB_PAN_DISPLAY_IOCTL 0x4606
 #define FB_LCD_ENABLE_IOCTL 0x4611 /* 厂商 swc_enable_lcd(1) 用的开屏 ioctl，参数 0=enable */
 #define SUBTITLE_MAX 240
-#define STUB_VERSION "1.2.3" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
+#define STUB_VERSION "1.2.4" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
 
@@ -1466,12 +1467,68 @@ static uint64_t g_boot_until_ms = 0;
 static uint64_t g_shutdown_until_ms = 0;
 static uint64_t g_poweroff_at_ms = 0; /* 非0=已排定断电，期间常驻关机画面不回 dashboard */
 
-/* 原生 WiFi 设置弹窗：复用原厂 /usr/lib/setting.so 的 wifi_setup 场景，
- * 经 applib_run_module("setting wifi_setup") 在主线程内 dlopen + main，
- * 不重写 SWF/输入/密码键盘，代价最小。弹窗期间 ui_thread 暂停 draw_ui，
- * 结束后自动恢复自绘。触发源为 /tmp/fx_event 的 "wifi_setup <ts>"。 */
-static volatile int g_wifi_setup_req = 0;
+/* ---- 设备端原生 WiFi 设置弹窗 ----
+ * 复用原厂 /usr/lib/setting.so 的 wifi_setup 场景：applib_run_module("setting wifi_setup")
+ * 会解析成 argv、dlopen setting.so 并调用其 main(2, ["setting","wifi_setup"])，
+ * 由 setting.so 自己加载 settings_scene_wifi 场景（含扫描/软键盘/密码输入）。
+ * 不重写 SWF、输入与密码键盘，代价最小。触发源为 /tmp/fx_event 的 "wifi_setup <ts>"。
+ *
+ * ⚠️ 不能在 stub 主线程里直接调 applib_run_module（1.2.3 实测失败）：
+ *   ① get_msg 空闲时阻塞约 30s，等主线程轮询到标志位才有响应；
+ *   ② setting.so 的 main 退出时走 applib_quit()→exit()，把 launcher 主进程变僵尸，
+ *      而 resp 用 pidof 判断存活性，僵尸不会被重拉，设备卡在半死状态。
+ * 故 fork + execl 以「runner 模式」重新执行自身二进制，在干净进程里加载原厂模块；
+ * stub 只需暂停自绘，等子进程退出后恢复 dashboard（与原厂「应用退出即进程退出」语义一致）。 */
+#define WIFI_DIALOG_TIMEOUT_MS 180000
 static volatile int g_native_dialog_active = 0;
+static pid_t g_dialog_pid = -1;          /* 仅 ui_thread 读写 */
+static uint64_t g_dialog_start_ms = 0;
+
+static void wifi_dialog_launch(void)
+{
+    if (g_native_dialog_active || g_dialog_pid > 0) return;
+    if (g_shutdown_until_ms || g_poweroff_at_ms) return; /* 关机流程优先 */
+    if (!owner_is_active() && bl_get() == 0) bl_set(200); /* 熄屏态先点亮，弹窗才可见 */
+    pid_t pid = fork();
+    if (pid == 0) {
+        execl("/usr/bin/launcher", "setting", "--run-module", "setting wifi_setup", (char *)NULL);
+        _exit(127);
+    }
+    if (pid < 0) { logmsg("wifi dialog fork failed errno=%d", errno); return; }
+    g_dialog_pid = pid;
+    g_dialog_start_ms = mono_ms();
+    g_native_dialog_active = 1;
+    logmsg("wifi dialog launched pid=%d", (int)pid);
+}
+
+static void wifi_dialog_tick(void)
+{
+    if (g_dialog_pid <= 0) return;
+    int st = 0;
+    pid_t r = waitpid(g_dialog_pid, &st, WNOHANG);
+    if (r == 0 && mono_ms() - g_dialog_start_ms > WIFI_DIALOG_TIMEOUT_MS) {
+        kill(g_dialog_pid, SIGTERM);
+        logmsg("wifi dialog timeout, kill pid=%d", (int)g_dialog_pid);
+        r = waitpid(g_dialog_pid, &st, WNOHANG);
+        if (r == 0) return; /* 下一轮回收 */
+    }
+    if (r == g_dialog_pid || r < 0) {
+        logmsg("wifi dialog closed pid=%d st=%d", (int)g_dialog_pid, st);
+        g_dialog_pid = -1;
+        g_native_dialog_active = 0;
+    }
+}
+
+/* 退出兜底：不让 setting 子进程变成孤儿占着 framebuffer */
+static void wifi_dialog_cleanup(void)
+{
+    if (g_dialog_pid > 0) {
+        kill(g_dialog_pid, SIGTERM);
+        waitpid(g_dialog_pid, NULL, WNOHANG);
+        g_dialog_pid = -1;
+    }
+    g_native_dialog_active = 0;
+}
 
 /* 熄屏按顶部语音触摸区（event2 key 167）：msg_server 在熄屏态可能只亮屏
  * 而不向 sair 广播 0x39。stub 直读 event2 捕获该键，点亮屏幕并写入 sair
@@ -1588,8 +1645,8 @@ static void fx_event_poll(void)
     } else if (strcmp(ev, "boot") == 0) {
         fx_boot_start();
     } else if (strcmp(ev, "wifi_setup") == 0) {
-        g_wifi_setup_req = 1;
         logmsg("wifi_setup dialog requested");
+        wifi_dialog_launch(); /* 在 ui_thread 直接起子进程，绕开主线程 get_msg 的 30s 阻塞 */
     }
 }
 
@@ -1907,7 +1964,8 @@ static void *ui_thread(void *arg)
         int vchg = vol_osd_poll();
         key_activity_poll();              /* T5.6: HOME 键等活动信号 */
         top_touch_poll(screen_off_at_tick); /* 熄屏顶部触摸区：点亮 + 唤醒助手 */
-        fx_event_poll();                  /* T5.8: 唤醒/关机音效事件 */
+        wifi_dialog_tick();               /* 回收已退出的原生设置弹窗子进程 */
+        fx_event_poll();                  /* T5.8: 唤醒/关机音效事件 + WiFi 弹窗触发 */
         power_key_poll();                 /* T5.8: 物理电源键长按触发关机音效/动画 */
         int vol_evt = g_vol_evt; /* 仅新音量事件算操作，OSD 到期不算 */
         g_vol_evt = 0;
@@ -1938,7 +1996,9 @@ static void *ui_thread(void *arg)
         }
         time_t now = time(NULL);
         if (!last_act) last_act = now;
-        int active = vol_evt || key_evt;
+        /* 原生设置弹窗期间视为活动：setting.so 的触摸/输入 stub 感知不到，
+         * 否则 60s 后 stub 会自作主张熄屏把弹窗盖掉 */
+        int active = vol_evt || key_evt || g_native_dialog_active;
         if ((ticks % 5) == 0) {
             char curst[36];
             status_sair(curst, sizeof(curst));
@@ -2022,6 +2082,16 @@ static void *ui_thread(void *arg)
 
 int main(int argc, char **argv)
 {
+    /* runner 模式：由 wifi_dialog_launch() fork+execl 出来的独立进程。
+     * 不做任何 stub 初始化（不 applib_init、不注册 launcher、不开 ui_thread、不碰 fb0），
+     * 只把原厂模块交给 applib_run_module；模块 main 自己完成 applib_init 与消息循环。
+     * 子进程退出（含 setting.so 内部 exit）完全不影响父 stub。 */
+    if (argc >= 3 && strcmp(argv[1], "--run-module") == 0) {
+        signal(SIGPIPE, SIG_IGN);
+        int r = applib_run_module(argv[2]);
+        _exit(r == 0 ? 0 : 1);
+    }
+
     const char *name = getenv("STUB_NAME");
     if (!name || !name[0]) name = "launcher";
 
@@ -2076,19 +2146,6 @@ int main(int argc, char **argv)
 
     unsigned char buf[2048];
     while (g_run) {
-        /* 设备端原生 WiFi 设置弹窗：主线程独占 applib 消息循环，
-         * 弹窗期间 ui_thread 暂停自绘，退出后恢复 dashboard。 */
-        if (g_wifi_setup_req) {
-            g_wifi_setup_req = 0;
-            if (!g_native_dialog_active && !g_shutdown_until_ms && !g_poweroff_at_ms) {
-                if (!owner_is_active() && bl_get() == 0) bl_set(200);
-                g_native_dialog_active = 1;
-                logmsg("open native wifi_setup dialog via applib_run_module");
-                int r = applib_run_module("setting wifi_setup");
-                logmsg("native wifi_setup dialog returned %d", r);
-                g_native_dialog_active = 0;
-            }
-        }
         int n = get_msg(buf);
         if (n > 0) {
             /* get_msg 返回 1=收到消息（非长度），buf 有效载荷 1032 字节 */
@@ -2103,6 +2160,7 @@ int main(int argc, char **argv)
         bl_set(g_bl_saved > 0 ? g_bl_saved : 200);
         g_bl_off = 0;
     }
+    wifi_dialog_cleanup();
     applib_unregister_app(name);
     applib_quit();
     logmsg("exit clean");
