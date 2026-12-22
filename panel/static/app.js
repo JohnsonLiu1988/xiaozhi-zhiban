@@ -1000,6 +1000,28 @@ function wifiPickAp(ssidEnc, hidden) {
     }
 }
 
+async function wifiDialog() {
+    var serial = _wifiSerial();
+    if (serial === null) { toast('请先连接 ADB 设备', 'error'); return; }
+    try {
+        var r = await api('/api/adb/wifi-dialog', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ serial: serial }),
+        });
+        if (r && r.ok) {
+            _wifiMsg('已在设备屏幕弹出原厂 WiFi 设置界面（' + (r.event || 'wifi_setup') + '）');
+            toast('设备端 WiFi 设置弹窗已触发', 'success');
+        } else {
+            _wifiMsg('弹窗触发失败: ' + ((r && r.error) || '未知错误'), true);
+            toast('设备端弹窗失败', 'error');
+        }
+    } catch (e) {
+        _wifiMsg('弹窗触发异常: ' + (e && e.message ? e.message : e), true);
+        toast('设备端弹窗失败', 'error');
+    }
+}
+
 async function wifiConnect() {
     var serial = _wifiSerial();
     if (serial === null) { toast('请先连接 ADB 设备', 'error'); return; }

@@ -1415,6 +1415,20 @@ def _api_adb_wifi_connect(handler, xwebd, body, query):
     return r, 400
 
 
+@_api_route("POST", "/api/adb/wifi-dialog")
+def _api_adb_wifi_dialog(handler, xwebd, body, query):
+    """在设备屏幕弹出原生 WiFi 设置弹窗（launcher-stub 1.2.3+ 通过 /tmp/fx_event 触发）。"""
+    import wifi_setup as ws
+    body = body or {}
+    serial = body.get("serial") or (query.get("serial", [None])[0] if query else None)
+    if not is_adb_available():
+        return {"error": get_adb_status()["error"]}, 503
+    r = ws.open_dialog(serial=serial)
+    if r.get("ok"):
+        return r
+    return r, 400
+
+
 @_api_route("POST", "/api/adb/wifi-network-action")
 def _api_adb_wifi_network_action(handler, xwebd, body, query):
     """管理已保存网络：select / disable / enable / remove。"""
