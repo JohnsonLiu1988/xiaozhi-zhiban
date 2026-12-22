@@ -5,9 +5,13 @@
 #include "platform_power.h"
 /* T5.8 修订：MCP 关机不再调 fx_event_notify("shutdown") 播 quit.wav ——
  * sair 自身已有 TTS 告别语（"关机啦，晚安～"），两路提示音重叠；
- * quit.wav 与自绘关机动画改由 launcher_stub 的物理电源键长按检测触发。 */
+ * quit.wav 与自绘关机动画改由 launcher_stub 的物理电源键长按检测触发。
+ * T5.8.2 修订：不再广播 MSG_SHORTCUT_POWER(63,200) —— 原厂 launcher 已被 stub
+ * 替换，该广播只会触发 manager 杀应用/弹窗，导致关机画面闪回 dashboard；
+ * 改为通知 stub 常驻关机画面，并由 sair 兜底线程执行断电。 */
 #include "plog.h"
-#include "reverse/applib_api.h" /* broadcast_msg */
+#include "api_server.h"         /* fx_event_notify */
+#include "reverse/applib_api.h" /* broadcast_msg (保留声明供其他调用点) */
 
 #include <dlfcn.h>
 #include <stdio.h>
@@ -213,38 +217,26 @@ fail_stop:
 /* ---- 优雅关机 ---- */
 
 /**
- * 关机兜底线程：给原生动画链 12s 时窗(关机动画 + manager 杀应用)。
- * 正常关机会经由 manager 杀死本进程，该线程根本活不到执行 system()；
- * 一旦活着执行到说明优雅链路失效，硬关兜底。时窗不宜过短，否则会
- * 在动画播放中途 poweroff -f 打断动画(实测教训)。
+ * 关机兜底线程：stub 会在 5s 后自行执行 /sbin/poweroff -f；
+ * 若 stub 未按时断电（被 kill/resp 重启等异常），本线程 7s 后硬关兜底。
  */
 static void *shutdown_fallback_thread(void *arg)
 {
     (void)arg;
-    sleep(12);
-    PLOG_W("PW", "优雅关机 12s 未生效, fallback poweroff -f");
-    system("poweroff -f");
+    sleep(7);
+    PLOG_W("PW", "stub 7s 未断电, fallback /sbin/poweroff -f");
+    system("/sbin/poweroff -f");
     return NULL;
 }
 
-/* 广播 MSG_SHORTCUT_POWER(63) 子码 200 —— 定时关机到期消息
- * (libsystime __systime_broadcast_msg2(63,200) 同款, P3 §5).
- * launcher 收到后: 先弹"定时关机"提示 msgbox(libcommonui
- * msgbox_proc_sys 0x1aeb8: msg63/子码200 → msgbox(40,5,7), 弹窗为
- * 定时关机链固有 UI, 无法从 sair 侧消除), 随后进关机场景播
- * shut_down.swf 动画, manager 杀应用后断电.
- * 已试路线对比(2026-08-30 实机):
- *   systime_set_timed_shutdown_time(1): 同样弹窗+动画(殊途同归 63,200)
- *   send_async_msg("launcher",[113]): 无弹窗但无动画(直接关)
- * 用户决策: 接受弹窗换取原生动画, 观感代价记录在案. */
+/* MCP 关机（替换 launcher 后不再走原厂 63,200 广播链）：
+ * 1) 通知 stub 常驻"正在关机/再见"画面（不播 quit.wav，避免叠云端 TTS）
+ * 2) 云端 TTS 告别语约 3~4s，stub 5s 后执行 /sbin/poweroff -f
+ * 3) sair 7s 兜底断电，保证一定真正关机，不闪回 dashboard */
 int platform_power_shutdown_elegant(void)
 {
-    char msg[8];
-    memset(msg, 0, sizeof(msg));
-    *(int *)msg = 63;        /* MSG_SHORTCUT_POWER */
-    *(int *)(msg + 4) = 200; /* 子码: 定时关机到期 */
-    int ret = broadcast_msg(msg);
-    PLOG_I("PW", "已广播 MSG_SHORTCUT_POWER(63,200), 弹窗+动画+关机 (ret=%d)", ret);
+    fx_event_notify("shutdown_screen");
+    PLOG_I("PW", "已通知 stub shutdown_screen, 5s 后断电");
 
     pthread_t tid;
     pthread_attr_t attr;

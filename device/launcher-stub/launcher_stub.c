@@ -33,7 +33,7 @@ extern int applib_unregister_app(const char *appname);
 #define FB_PAN_DISPLAY_IOCTL 0x4606
 #define FB_LCD_ENABLE_IOCTL 0x4611 /* 厂商 swc_enable_lcd(1) 用的开屏 ioctl，参数 0=enable */
 #define SUBTITLE_MAX 240
-#define STUB_VERSION "1.2.1" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
+#define STUB_VERSION "1.2.2" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
 
@@ -1423,10 +1423,33 @@ static void hud_draw_wave(const char *st)
 #define FX_QUIT_WAV "/usr/local/resource/say_hi_wav/quit.wav"    /* 3.28s */
 #define FX_BOOT_MS 3500
 #define FX_SHUTDOWN_MS 3600
+#define FX_MCP_SHUTDOWN_MS 5000 /* MCP: 等云端 TTS 告别语播完再断电 */
+#define FX_POWEROFF_EXTRA_MS 200
 
 static uint64_t g_fx_last_ts = 0;
 static uint64_t g_boot_until_ms = 0;
 static uint64_t g_shutdown_until_ms = 0;
+static uint64_t g_poweroff_at_ms = 0; /* 非0=已排定断电，期间常驻关机画面不回 dashboard */
+
+/* 原厂 launcher_scene_poweroff 播完 shut_down.swf 后由 applib 退出、manager 断电；
+ * 替换 launcher 后该链断掉，必须由 stub 自己完成最后的 /sbin/poweroff -f。
+ * 直接走绝对路径绕过 /var/upgrade/poweroff 的伪低电拦截脚本。 */
+static void shutdown_execute_poweroff(void)
+{
+    g_poweroff_at_ms = 0;
+    g_shutdown_until_ms = mono_ms() + 60000; /* 断电失败也保持关机画面 */
+    logmsg("shutdown exec /sbin/poweroff -f");
+    sync();
+    system("/sbin/poweroff -f");
+    sleep(2);
+}
+
+static void shutdown_schedule_poweroff(uint64_t delay_ms)
+{
+    if (g_poweroff_at_ms) return;
+    g_poweroff_at_ms = mono_ms() + delay_ms;
+    logmsg("shutdown poweroff scheduled in %llums", (unsigned long long)delay_ms);
+}
 
 static void fx_boot_start(void)
 {
@@ -1443,6 +1466,15 @@ static void fx_shutdown_start(void)
     g_shutdown_until_ms = mono_ms() + FX_SHUTDOWN_MS;
     int r = sound_fx_play_wav(FX_QUIT_WAV);
     logmsg("shutdown fx start wav=%s ret=%d", FX_QUIT_WAV, r);
+    shutdown_schedule_poweroff(FX_SHUTDOWN_MS + FX_POWEROFF_EXTRA_MS);
+}
+
+static void fx_shutdown_screen_only(void)
+{
+    /* MCP 路径：云端 TTS 已在说"关机啦，晚安～"，不叠 quit.wav，仅常驻关机画面 */
+    g_shutdown_until_ms = mono_ms() + FX_MCP_SHUTDOWN_MS;
+    shutdown_schedule_poweroff(FX_MCP_SHUTDOWN_MS);
+    logmsg("mcp shutdown screen start (no wav)");
 }
 
 static void fx_event_poll(void)
@@ -1461,6 +1493,8 @@ static void fx_event_poll(void)
         logmsg("wake fx play wav=%s ret=%d", FX_WAKE_WAV, r);
     } else if (strcmp(ev, "shutdown") == 0) {
         fx_shutdown_start();
+    } else if (strcmp(ev, "shutdown_screen") == 0) {
+        fx_shutdown_screen_only();
     } else if (strcmp(ev, "boot") == 0) {
         fx_boot_start();
     }
@@ -1603,7 +1637,7 @@ static void draw_ui(void)
     g_fb = (uint16_t *)((char *)m + next_page * FB_BYTES);
 
     uint64_t fx_now = mono_ms();
-    if (g_shutdown_until_ms && fx_now < g_shutdown_until_ms) {
+    if (g_poweroff_at_ms || (g_shutdown_until_ms && fx_now < g_shutdown_until_ms)) {
         fx_draw_overlay(1);
         goto present;
     }
@@ -1796,6 +1830,10 @@ static void *ui_thread(void *arg)
             g_boot_until_ms = 0;
             need = 1;
             logmsg("boot fx end");
+        }
+        if (g_poweroff_at_ms && fx_now >= g_poweroff_at_ms) {
+            shutdown_execute_poweroff();
+            need = 1;
         }
         if (g_shutdown_until_ms && fx_now >= g_shutdown_until_ms) {
             g_shutdown_until_ms = 0;

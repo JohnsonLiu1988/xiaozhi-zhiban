@@ -224,6 +224,14 @@ struct input_event { struct { long tv_sec; long tv_usec; } time;
 - **正解**（`device/launcher-stub/manager.wrapper.sh`，md5 `6bbf0e94`，已同步设备）：阈值 `2 → 3`（与 `boot_watchdog.sh` 对齐），健康窗口 `sleep 120 → sleep 4`（stub 启动 ~4s 即稳定）。
 - **恢复步骤**：`rm -f /var/upgrade/DISABLE_B; echo 0 > .b_boot_crash_count; echo 0 > .boot_crash_count; touch .b_boot_alive; reboot`；启动后确认 `S1/S2 bind OK`、`/usr/bin/launcher` md5 `bb8e569d`、`uptime>8` 时 `.b_boot_alive` 存在且 `.b_boot_crash_count=0`。
 - **教训**：安全兜底阈值/窗口不能比正常调试节奏更激进；健康判据应匹配真实稳定时间（4s），而不是套用看门狗的 120s。
+- **连带事故（09:18，同一根因的另一半）**：`boot_watchdog.sh` 仍是 `ALIVE_SECONDS=120` + `MAX_CRASHES=3`，连续短重启（含物理关机键测试）导致 3 次短启动 → 紧急回退**删除 `/var/upgrade/sair`、把 `test.sh` 重置为最小版**，manager 回退到 `/usr/bin/sair` 原厂二进制 → 语音助手未初始化、WebSocket/MCP 全断、设备不可用。恢复：`cat /var/upgrade/sair.tmp > /var/upgrade/sair; chmod 755`，还原 `test.sh`（备份在 `backup/device-snapshot-20261221-1835/var-upgrade/test.sh`），清 `.watchdog_triggered` / `.boot_*` 计数与标记后 reboot；仓库 `device/xwebd/scripts/boot_watchdog.sh` 同步 `ALIVE_SECONDS=8` 与 wrapper 4s 窗口配套。**两条看门狗必须一起改，只改 wrapper 会漏掉更致命的 sair 回退。**
+
+### 4.11 关机链路最后一环：原厂 launcher 才是断电执行者 ✅ 实测（2026-12-22，T5.8.2）
+
+- **现象**：① MCP `self.poweroff` 后闪一下关机画面就回 dashboard、不真正关机；② 长按物理电源键只有 `quit.wav` + 自绘横幅，不触发后续断电。
+- **根因**：原厂 `launcher_scene_poweroff` 播完 `shut_down.swf` 后 `applib_quit()` 退出，由 manager 收到 `MSG_POWER_OFF` 后杀应用并 `poweroff -f`。替换 launcher 后：物理键广播无人执行断电；MCP 广播 `(63,200)` 反而让 manager 杀应用 / `resp` 拉起 stub，造成画面闪回 dashboard。
+- **正解**：断电责任收归 stub 与 sair 自身——物理键长按在 `fx_shutdown_start()` 排定 `FX_SHUTDOWN_MS+200ms` 后 `/sbin/poweroff -f`；MCP 写 `/tmp/fx_event shutdown_screen`（仅常驻关机画面，不叠 `quit.wav` 与云端 TTS），`launcher_stub` 5s 后断电、sair 7s 兜底。用绝对路径 `/sbin/poweroff -f` 绕过 `/var/upgrade/poweroff` 伪低电拦截脚本；关机画面在断电排期内常驻，绝不回 dashboard。
+- **注入 evdev 测试注意**：`/dev/input/event0`（`atc260x_onoff`）keybit 仅 `0x100000`（code 20），从用户态 `write()` 注入 code 116/244 会被内核 `input_inject_event` 过滤掉；电源键长按只能真机按键实测，不能靠脚本模拟。
 
 ## 5. 待补充（后续任务踩坑请追加）
 

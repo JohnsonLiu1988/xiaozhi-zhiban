@@ -26,7 +26,9 @@ SAIR_BACKUP="/var/upgrade/sair_backup"
 XWEBD_BIN="/var/upgrade/xwebd"
 MARKER="/var/upgrade/.watchdog_triggered"
 MAX_CRASHES=3
-ALIVE_SECONDS=120
+# 2026-12-22: 120s -> 8s，与 manager.wrapper.sh 的 4s 健康窗口对齐；
+# 频繁重启调音效时 120s 窗口永不满足，3 次短启动即触发紧急回退删掉 /var/upgrade/sair。
+ALIVE_SECONDS=8
 
 log_msg() {
     echo "[BOOT_WATCHDOG] $1" > /dev/ttyprintk 2>/dev/null
