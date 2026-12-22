@@ -2467,6 +2467,8 @@ static void wifi_goto_password(void)
 /* WiFi 子页点击分发：返回 1 表示本次点击已消费 */
 static int wifi_page_tap(int x, int y)
 {
+    /* 每次有效点击都续期：用户慢慢输密码/选网时不能被打开时的 30s 超时打断 */
+    g_wifi_dlg_until_ms = mono_ms() + WIFI_DLG_MS;
     /* 页面0：信息页的「选择网络」按钮 */
     if (g_wifi_page == 0) {
         if (x >= g_set_wifi_x0 && x <= g_set_wifi_x1 && y >= g_set_wifi_y0 && y <= g_set_wifi_y1) {
