@@ -15,6 +15,7 @@
 #include <sys/mman.h>
 #include <sys/mount.h>
 #include <sys/ioctl.h>
+#include <linux/input.h>
 #include <pthread.h>
 #include "applib_api.h"
 #include "sound_fx.h"
@@ -33,7 +34,7 @@ extern int applib_unregister_app(const char *appname);
 #define FB_PAN_DISPLAY_IOCTL 0x4606
 #define FB_LCD_ENABLE_IOCTL 0x4611 /* 厂商 swc_enable_lcd(1) 用的开屏 ioctl，参数 0=enable */
 #define SUBTITLE_MAX 240
-#define STUB_VERSION "1.2.13" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
+#define STUB_VERSION "1.2.14" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
 
@@ -1649,13 +1650,64 @@ static int screen_wake_gesture(void)
  * 而不向 sair 广播 0x39。stub 直读 event2 捕获该键，点亮屏幕并写入 sair
  * 已支持的 /tmp/xiaozhi_wakeup_trigger，直接拉起语音会话。 */
 #define TOP_TOUCH_KEY_CODE 167
-#define WIFI_ENTRY_KEY_CODE 102 /* HOME「O」键：长按 1.5s 打开 WiFi 设置弹窗 */
+#define WIFI_ENTRY_KEY_CODE 102 /* HOME「O」键：长按 1.5s 打开 WiFi 设置弹窗（备选入口） */
 #define WIFI_ENTRY_HOLD_MS 1500
 static int g_top_fd = -1;
 static uint64_t g_top_last_ms = 0;
 static int g_wifi_key_down = 0;        /* HOME 键当前是否按住 */
 static uint64_t g_wifi_key_down_ms = 0;
 static int g_wifi_key_fired = 0;       /* 本次按下是否已触发弹窗 */
+
+/* 主入口：点按 dashboard 状态行的 WIFI 字段（设计文档 T5.10 P1 的触摸坐标层）。
+ * goodix-ts 上报 ABS_MT_POSITION_X/Y（原生 800x480 横屏），映射回逻辑 800x480；
+ * BTN_TOUCH / ABS_MT_TRACKING_ID 标记按下与抬起，抬起时若位移小则视为 TAP。 */
+#define TP_TAP_MOVE_MAX 24
+static int g_tp_raw_x = 0, g_tp_raw_y = 0, g_tp_have_xy = 0;
+static int g_tp_min_x = 0, g_tp_max_x = 799, g_tp_min_y = 0, g_tp_max_y = 479;
+static int g_tp_down = 0, g_tp_start_x = 0, g_tp_start_y = 0;
+static int g_tp_absinfo_done = 0;
+/* 状态行 WIFI 字段点击热区（draw_ui 每帧更新，逻辑坐标） */
+static int g_wifi_hot_x0 = 0, g_wifi_hot_y0 = 0, g_wifi_hot_x1 = 0, g_wifi_hot_y1 = 0;
+
+static void tp_map_logical(int *lx, int *ly)
+{
+    int dx = g_tp_max_x - g_tp_min_x, dy = g_tp_max_y - g_tp_min_y;
+    int x = g_tp_have_xy ? (g_tp_raw_x - g_tp_min_x) * (UI_W - 1) / (dx > 0 ? dx : 1) : 0;
+    int y = g_tp_have_xy ? (g_tp_raw_y - g_tp_min_y) * (UI_H - 1) / (dy > 0 ? dy : 1) : 0;
+    if (x < 0) x = 0; if (x >= UI_W) x = UI_W - 1;
+    if (y < 0) y = 0; if (y >= UI_H) y = UI_H - 1;
+    *lx = x; *ly = y;
+}
+
+static void tp_read_absinfo(int fd)
+{
+    if (g_tp_absinfo_done) return;
+    g_tp_absinfo_done = 1;
+    struct input_absinfo a;
+    memset(&a, 0, sizeof(a));
+    if (ioctl(fd, EVIOCGABS(ABS_MT_POSITION_X), &a) == 0 && a.maximum > a.minimum) {
+        g_tp_min_x = a.minimum; g_tp_max_x = a.maximum;
+    } else if (ioctl(fd, EVIOCGABS(ABS_X), &a) == 0 && a.maximum > a.minimum) {
+        g_tp_min_x = a.minimum; g_tp_max_x = a.maximum;
+    }
+    memset(&a, 0, sizeof(a));
+    if (ioctl(fd, EVIOCGABS(ABS_MT_POSITION_Y), &a) == 0 && a.maximum > a.minimum) {
+        g_tp_min_y = a.minimum; g_tp_max_y = a.maximum;
+    } else if (ioctl(fd, EVIOCGABS(ABS_Y), &a) == 0 && a.maximum > a.minimum) {
+        g_tp_min_y = a.minimum; g_tp_max_y = a.maximum;
+    }
+    logmsg("touch abs x=[%d,%d] y=[%d,%d]", g_tp_min_x, g_tp_max_x, g_tp_min_y, g_tp_max_y);
+}
+
+static void wifi_hot_tap(int x, int y)
+{
+    if (g_native_dialog_active) return;        /* 弹窗已开不再重复 */
+    if (screen_is_off()) return;               /* 熄屏态触摸只点亮、不进设置 */
+    if (x < g_wifi_hot_x0 || x > g_wifi_hot_x1 || y < g_wifi_hot_y0 || y > g_wifi_hot_y1) return;
+    g_key_evt = 0; /* 本次触摸已用于打开弹窗，别被同轮 key_activity 秒关 */
+    wifi_dlg_open();
+    logmsg("wifi dialog opened by status tap (%d,%d)", x, y);
+}
 static void wakeup_trigger_from_off(void)
 {
     int fd = open("/tmp/xiaozhi_wakeup_trigger", O_WRONLY | O_CREAT | O_TRUNC, 0644);
@@ -1671,6 +1723,7 @@ static void top_touch_poll(void)
     if (g_top_fd < 0) {
         g_top_fd = open("/dev/input/event2", O_RDONLY | O_NONBLOCK);
         if (g_top_fd < 0) return;
+        tp_read_absinfo(g_top_fd);
     }
     unsigned char ev[16 * 16];
     ssize_t n;
@@ -1680,6 +1733,38 @@ static void top_touch_poll(void)
             uint16_t code = (uint16_t)(ev[off + 10] | (ev[off + 11] << 8));
             int32_t val = (int32_t)((uint32_t)ev[off + 12] | ((uint32_t)ev[off + 13] << 8) |
                           ((uint32_t)ev[off + 14] << 16) | ((uint32_t)ev[off + 15] << 24));
+
+            /* 触摸坐标：ABS 更新 raw 值；BTN_TOUCH/TRACKING_ID 标记按下抬起 */
+            if (type == EV_ABS) {
+                if (code == ABS_MT_POSITION_X || code == ABS_X) { g_tp_raw_x = val; g_tp_have_xy = 1; }
+                else if (code == ABS_MT_POSITION_Y || code == ABS_Y) { g_tp_raw_y = val; g_tp_have_xy = 1; }
+                else if (code == ABS_MT_TRACKING_ID) {
+                    if (val >= 0 && !g_tp_down) {
+                        int lx, ly; tp_map_logical(&lx, &ly);
+                        g_tp_down = 1; g_tp_start_x = lx; g_tp_start_y = ly;
+                    } else if (val < 0 && g_tp_down) {
+                        int lx, ly; tp_map_logical(&lx, &ly);
+                        g_tp_down = 0;
+                        if ((lx - g_tp_start_x) * (lx - g_tp_start_x) +
+                            (ly - g_tp_start_y) * (ly - g_tp_start_y) <= TP_TAP_MOVE_MAX * TP_TAP_MOVE_MAX)
+                            wifi_hot_tap((lx + g_tp_start_x) / 2, (ly + g_tp_start_y) / 2);
+                    }
+                }
+                continue;
+            }
+            if (type == EV_KEY && code == BTN_TOUCH) {
+                if (val == 1 && !g_tp_down) {
+                    int lx, ly; tp_map_logical(&lx, &ly);
+                    g_tp_down = 1; g_tp_start_x = lx; g_tp_start_y = ly;
+                } else if (val == 0 && g_tp_down) {
+                    int lx, ly; tp_map_logical(&lx, &ly);
+                    g_tp_down = 0;
+                    if ((lx - g_tp_start_x) * (lx - g_tp_start_x) +
+                        (ly - g_tp_start_y) * (ly - g_tp_start_y) <= TP_TAP_MOVE_MAX * TP_TAP_MOVE_MAX)
+                        wifi_hot_tap((lx + g_tp_start_x) / 2, (ly + g_tp_start_y) / 2);
+                }
+                continue;
+            }
             if (type != 1) continue;
             uint64_t now = mono_ms();
             /* HOME「O」长按 = 设备端进入 WiFi 设置的入口（sair 对 HOME 长按无额外语义，
@@ -2003,6 +2088,18 @@ static void draw_ui(void)
     zone_apply(Z_STATUS);
     fb_ascii((UI_W - sw) / 2, 128, ss, zone_color(Z_STATUS), line);
 
+    /* WIFI 字段可点击热区：画一个青色圆角框提示可点，点按直接开设置弹窗 */
+    int wx = (UI_W - sw) / 2;
+    int ww = (int)strlen(wifi) * 6 * ss - ss;
+    if (ww < 12) ww = 12;
+    g_wifi_hot_x0 = wx - 6; g_wifi_hot_x1 = wx + ww + 6;
+    g_wifi_hot_y0 = 124;    g_wifi_hot_y1 = 128 + 7 * ss + 4;
+    uint16_t hot_col = g_native_dialog_active ? 0x07FF : 0x1067;
+    fb_rect(g_wifi_hot_x0, g_wifi_hot_y0, g_wifi_hot_x1 - g_wifi_hot_x0, 1, hot_col);
+    fb_rect(g_wifi_hot_x0, g_wifi_hot_y1, g_wifi_hot_x1 - g_wifi_hot_x0, 1, hot_col);
+    fb_rect(g_wifi_hot_x0, g_wifi_hot_y0, 1, g_wifi_hot_y1 - g_wifi_hot_y0, hot_col);
+    fb_rect(g_wifi_hot_x1, g_wifi_hot_y0, 1, g_wifi_hot_y1 - g_wifi_hot_y0, hot_col);
+
     fb_rect((UI_W - g_line_w) / 2, 164 + (2 - g_line_thick) / 2, g_line_w, g_line_thick, g_line_color);
 
     const char *lab = st; /* 原 DIALOGUE 位置显示 STATE:xxx */
@@ -2032,7 +2129,7 @@ static void draw_ui(void)
         /* fb_text_center 的 ASCII 宽度估算偏小，两行分开画避免长提示被右缘截断 */
         zone_apply(Z_WAIT);
         fb_text_center(216, 252, zone_color(Z_WAIT), zone_scale(Z_WAIT), "点按顶部或说智伴智伴唤醒");
-        fb_text_center(252, 288, zone_color(Z_WAIT), zone_scale(Z_WAIT), "双击 O 键进入 WiFi 设置");
+        fb_text_center(252, 288, zone_color(Z_WAIT), zone_scale(Z_WAIT), "点按上方 WiFi 框进入设置");
     }
 
     const char *foot = "ZHIBAN 1X";
