@@ -33,7 +33,7 @@ extern int applib_unregister_app(const char *appname);
 #define FB_PAN_DISPLAY_IOCTL 0x4606
 #define FB_LCD_ENABLE_IOCTL 0x4611 /* 厂商 swc_enable_lcd(1) 用的开屏 ioctl，参数 0=enable */
 #define SUBTITLE_MAX 240
-#define STUB_VERSION "1.2.10" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
+#define STUB_VERSION "1.2.11" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
 
@@ -701,6 +701,9 @@ static void key_activity_poll(void)
                     if (g_home_last_ms && now - g_home_last_ms <= 1000) {
                         g_home_last_ms = 0;
                         if (!g_native_dialog_active) {
+                            /* 第二下的 key_evt 已用于「打开」，别让它再被同一轮
+                             * wifi_dlg_tick() 当成关闭手势，否则弹窗开了立刻关 */
+                            g_key_evt = 0;
                             wifi_dlg_open();
                             logmsg("wifi dialog opened by HOME double tap");
                         }
