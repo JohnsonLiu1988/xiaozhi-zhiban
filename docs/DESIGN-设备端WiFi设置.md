@@ -239,7 +239,7 @@ SCAN_DONE <n>                          # 扫描结果另写 /var/upgrade/.wifi_s
 2. 选一个 2.4G AP → 软键盘输入正确密码 → 「连接」→ 状态页显示新 SSID 与新 IP；
 3. 5 分钟后仍保持新连接（`wifiNetd` 未覆盖）；
 4. 输入错误密码 → 20s 内提示失败并自动回滚到原 SSID，设备不失联；
-5. 「已保存网络」里切换回旧网络成功；删除网络后 `save_config` 生效，重启后不残留（切换类重启保留已实测通过；删除类重启不残留待补测）；
+5. 「已保存网络」里切换回旧网络成功；删除网络后 `save_config` 生效，重启后不残留（切换类重启保留、删除类重启不残留均已实测通过）；
 6. 整个过程字幕/语音唤醒/待机不发生冲突（弹窗期间继续视为活动、不熄屏）；
 7. 拔掉 USB 后重复 1–5，确认完全不依赖面板。
 
@@ -296,7 +296,7 @@ SCAN_DONE <n>                          # 扫描结果另写 /var/upgrade/.wifi_s
 ### P6 — 真机回归与文档收口 ◐ 部分落地（1.4.1）
 
 - [x] **§6 第 3 项：5 分钟保持不被 wifiNetd 覆盖** —— 设备端「已保存网络→切换 6-801」走完整 `select_network`+`enable_network`+`save_config` 序列后，T+0/T+30/…/T+300s 共 11 个采样点：SSID 恒为 `6-801`、id=2、IP `192.168.88.116`、`wpa_state=COMPLETED`、`/tmp/wpa.cfg` md5 全程 `95f7e520…` 不变 → **wifiNetd 未反向覆盖，无需切 `libwifi_client.so`（§4.4 备选方案不启用）**
-- [x] **§6 第 5 项：重启后配置保留** —— 切网到 6-801 后 reboot：重启前/后 `/tmp/wpa.cfg` md5 均 `95f7e520…`、3 个网络（611 disabled / wifi-children disabled / 6-801）完整保留、自动重连 6-801 拿到 IP `192.168.88.116`。注意 `/etc/wpa_supplicant.conf` 仍是出厂单网络 `611`（md5 `75a204e6`），rcS 开机虽 `cp` 它到 `/tmp`，但重启后 `/tmp` 仍是 3 网络 → **wifiNetd 有内部持久化机制在开机后恢复网络列表**（设备端无需额外同步 `/etc`）
+- [x] **§6 第 5 项：重启后配置保留 + 删除不残留** —— ① 切网到 6-801 后 reboot：重启前/后 `/tmp/wpa.cfg` md5 均 `95f7e520…`、3 个网络（611 disabled / wifi-children disabled / 6-801）完整保留、自动重连 6-801 拿到 IP `192.168.88.116`。注意 `/etc/wpa_supplicant.conf` 仍是出厂单网络 `611`（md5 `75a204e6`），rcS 开机虽 `cp` 它到 `/tmp`，但重启后 `/tmp` 仍是 3 网络 → **wifiNetd 有内部持久化机制在开机后恢复网络列表**（设备端无需额外同步 `/etc`）。② 删除不残留：新建测试网络 `DELTEST_P6`（id=3，cfg md5 `adb6f889`）→ `remove_network 3`+`save_config`（cfg 回 `95f7e520`）→ reboot → 列表仍 3 个、DELTEST 未复活、cfg md5 不变、6-801 正常；T+30s 复核稳定
 - [ ] 拔 USB 后全流程复测（§6 第 7 项）—— 需用户现场断网操作
 - [ ] 与语音唤醒/字幕/待机/关机链交叉回归（重点：弹窗期间不熄屏、连接线程不阻塞 get_msg）—— 历次部署 crash=0、字幕正常滚动，待专项记录
 - [ ] 长稳：连续扫描/切换 20 次，观察 stub RSS 与 `/var/upgrade` 空间

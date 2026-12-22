@@ -290,6 +290,7 @@ struct input_event { struct { long tv_sec; long tv_usec; } time;
 - **疑点**：`/tmp` 是 tmpfs（重启清空），`/etc/init.d/rcS:61` 开机 `cp /etc/wpa_supplicant.conf /tmp/wpa.cfg`；而 `/etc/wpa_supplicant.conf` 是出厂单网络 `611`（md5 `75a204e6`），`/tmp/wpa.cfg` 是设备端切网后的 3 网络（md5 `95f7e520`）。按 rcS 逻辑，重启后应该退回单网络 611 → 疑似"切网配置重启丢失"。
 - **实测**：切网到 6-801 后 reboot，重启前/后 `/tmp/wpa.cfg` md5 均 `95f7e520…`、3 网络完整、自动重连 6-801 拿到 IP；`/etc/wpa_supplicant.conf` 仍是旧的 `75a204e6`。`/var/upgrade` 下脚本无引用 `.wifi_cfg_bak`，说明不是本项目脚本恢复的。
 - **结论**：**wifiNetd 有闭源内部持久化机制**，开机后把网络列表恢复进 `/tmp/wpa.cfg`（覆盖 rcS 的出厂拷贝）。设备端 `wpa_cli` + `save_config` 序列足够，**不需要**同步写 `/etc/wpa_supplicant.conf`；面板侧"重启后保留"实测也源于同一机制。
+- **删除同样实测通过**：新建测试网络 `DELTEST_P6`（id=3）→ `remove_network`+`save_config` → reboot → 未复活、cfg md5 回基线、6-801 正常。说明 wifiNetd 的持久化会跟随 wpa 配置的删除，不会把已删网络重新写回。
 - **教训**：多组件共管配置时，别只看启动脚本的字面逻辑就下"会丢配置"的结论——先实测；闭源守护进程可能在启动脚本之后悄悄恢复状态。
 
 ## 5. 待补充（后续任务踩坑请追加）
