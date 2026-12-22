@@ -34,7 +34,7 @@ extern int applib_unregister_app(const char *appname);
 #define FB_PAN_DISPLAY_IOCTL 0x4606
 #define FB_LCD_ENABLE_IOCTL 0x4611 /* 厂商 swc_enable_lcd(1) 用的开屏 ioctl，参数 0=enable */
 #define SUBTITLE_MAX 240
-#define STUB_VERSION "1.5.2" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
+#define STUB_VERSION "1.5.3" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
 
@@ -1274,8 +1274,9 @@ struct ui_palette {
 static const struct ui_palette PAL_GRAPHITE = {
     0x10A2, 0x2945, 0xFFFF, 0x8C71, 0x07FF, 0x0841, 0x2945, 0x0000
 };
+/* 纸白（RGB565 实测换算）：卡片白 / 描边浅灰 / 深墨字 / 中灰次字 / 深青强调 / 浅顶栏 / 浅滑块底 */
 static const struct ui_palette PAL_PAPER = {
-    0xFFFF, 0xA69A, 0x1820, 0x6B4A, 0x008C, 0xD5E6, 0xBDF7, 0x8C71
+    0xFFFF, 0xB5F8, 0x1905, 0x5B2E, 0x03D0, 0xCEDC, 0xD6BB, 0x8C71
 };
 static struct ui_palette g_pal = {0x10A2, 0x2945, 0xFFFF, 0x8C71, 0x07FF, 0x0841, 0x2945, 0x0000};
 
@@ -1308,6 +1309,7 @@ static int zone_shadow(int z)
 {
     if (g_zone[z].shadow >= 0) return g_zone[z].shadow;
     if (z == Z_OSD) return 0; /* 音量弹窗自带深色底板，默认无阴影 */
+    if (g_ui_theme == 1) return 0; /* S5 纸白：浅底深字无需阴影 */
     return bg_active() ? 1 : 0;
 }
 
@@ -1367,15 +1369,16 @@ static void theme_reload_if_changed(void)
             if (strncmp(line, "theme ", 6) == 0) {
                 if (strstr(line + 6, "paper")) {
                     g_ui_theme = 1; g_pal = PAL_PAPER;
-                    g_zone[Z_CLOCK].has_color = 1; g_zone[Z_CLOCK].color = 0x008C;
-                    g_zone[Z_DATE].has_color  = 1; g_zone[Z_DATE].color  = 0x4A52;
-                    g_zone[Z_SUB].has_color   = 1; g_zone[Z_SUB].color   = 0x1820;
-                    g_zone[Z_STATUS].has_color= 1; g_zone[Z_STATUS].color= 0x1820;
-                    g_zone[Z_LABEL].has_color = 1; g_zone[Z_LABEL].color = 0x6B4A;
-                    g_zone[Z_WAIT].has_color  = 1; g_zone[Z_WAIT].color  = 0x6B4A;
-                    g_zone[Z_FOOT].has_color  = 1; g_zone[Z_FOOT].color  = 0x6B4A;
-                    g_zone[Z_OSD].has_color   = 1; g_zone[Z_OSD].color   = 0x1820;
-                    g_line_color = 0xA69A;
+                    /* 纸白 zone：深青时钟 / 中灰日期 / 深墨字，浅底深字保证对比度 */
+                    g_zone[Z_CLOCK].has_color = 1; g_zone[Z_CLOCK].color = 0x03D0;
+                    g_zone[Z_DATE].has_color  = 1; g_zone[Z_DATE].color  = 0x4A8B;
+                    g_zone[Z_SUB].has_color   = 1; g_zone[Z_SUB].color   = 0x1905;
+                    g_zone[Z_STATUS].has_color= 1; g_zone[Z_STATUS].color= 0x1905;
+                    g_zone[Z_LABEL].has_color = 1; g_zone[Z_LABEL].color = 0x5B2E;
+                    g_zone[Z_WAIT].has_color  = 1; g_zone[Z_WAIT].color  = 0x5B2E;
+                    g_zone[Z_FOOT].has_color  = 1; g_zone[Z_FOOT].color  = 0x5B2E;
+                    g_zone[Z_OSD].has_color   = 1; g_zone[Z_OSD].color   = 0x1905;
+                    g_line_color = 0xB5F8;
                 }
             }
             else if (parse_rgb(line, "fg ", &r, &g, &b)) g_theme_fg = rgb565(r, g, b);
@@ -2050,7 +2053,7 @@ static void settings_toggle_theme(void)
 /* 主设置页绘制（顶栏 + 分区 + 双列卡片） */
 static void settings_draw(void)
 {
-    const uint16_t BG = g_ui_theme ? 0xE4E9 : 0x0000, CARD = g_pal.card, EDGE = g_pal.edge;
+    const uint16_t BG = g_ui_theme ? 0xEF7D : 0x0000, CARD = g_pal.card, EDGE = g_pal.edge;
     const uint16_t INK = g_pal.ink, MUTED = g_pal.muted, ACCENT = g_pal.accent;
     g_draw_shadow = 0;
     fb_fill(BG);
