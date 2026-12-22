@@ -343,7 +343,7 @@
 | 编号 | 任务 | 优先级 | 难度 | 补齐思路 | 验收标准 | 状态 |
 |------|------|--------|------|---------|---------|------|
 | **T5.6** | **HOME「O」键熄屏点亮回主屏** | **P1** | **低** | HOME 键在 stub 自待机熄屏态产生 stub 可感知的活动信号，复用 `active → 退出待机 → bl_set` 已验证点亮链路；区分"熄屏态只点亮不透传"与"会话态打断"两种语义，不碰 T4.3 顶部键 toggle | 真机：待机熄屏（`brightness=0`）后按屏幕 HOME「O」→ 屏幕点亮回主 UI；会话中按 HOME 仍能打断（T4.x 回归过）；音量/字幕/唤醒链路不受影响 | ✅ 已验收（2026-12-22 用户实测：熄屏后四个触摸区任一均可点亮；"从其他界面回主屏"因暂无其他界面无法验证，待有子界面后补验；可顺手补按键背光 `input2/bl_onoff`） |
-| **T5.7** | **召唤语音助手动画** | **P2** | **中** | **2026-12-22 修订**：直接移植 `zhiban-ui/src/voice_hud.c` 的 7 态机 + 120ms 7 柱声波 HUD 到 stub 纯 framebuffer 渲染，触发点现成（`status_sair()` 状态变化置 `active`），无需接 SWF 引擎 | 真机：口播「智伴智伴」唤醒后屏幕出现动画（非纯文字），无掉帧、不遮挡字幕；会话结束动画正常收尾 | ⬜ 未开始（参考实现已定位） |
+| **T5.7** | **召唤语音助手动画** | **P2** | **中** | **2026-12-22 修订**：移植 `zhiban-ui/src/voice_hud.c` 的 7 柱声波思路，但复用 stub 已有 `status_sair()` 状态机与字幕布局（不接 `/tmp/sair_status.json`、不画覆盖层按钮）；在 `STATE` 标签左右各画 7 柱对称声波（y=184，位于分隔线 164 与字幕 216 之间），颜色随 CONNECTING/LISTENING/SPEAKING 变化，200ms 一帧滚动，会话结束 2s 渐隐收尾 | 真机：口播「智伴智伴」唤醒后屏幕出现动画（非纯文字），无掉帧、不遮挡字幕；会话结束动画正常收尾 | ✅ 已验收（2026-12-22 08:00，见下方实施记录与 `docs/screenshots/T5.7-voice-hud-listening.png`） |
 | **T5.8** | **开机/关机动画 + 音效** | **P3** | **高→中** | **2026-12-22 修订**：开机静态 LOGO 由 uboot 显示（已正常）；音效素材已找到并备份（`backup/boot-logo/audio/`）。推荐方案 A：stub 自绘 3–5s 开机动画+播 `tts_hi_0.wav`、关机横幅+播 `quit.wav`；方案 B 复用 MCP `self.poweroff` 的 `63,200` 链由 sair 写触发文件；方案 C 切 `SIGSTOP` 暂停架构恢复原厂 SWF（高风险，见 PLAN §12.6.4） | 开机动画与问候音可见可闻、可点击跳过；关机横幅+提示音可见可闻，不与 12s 兜底 `poweroff -f` 打断 | ⏸ 暂缓（技术债，方案已明确） |
 | T5.1 | 表情动画 | P3 | — | 2026-12-22 从 T5.7 拆出、降优先级，独立为 **T5.9 表情交互** | 见 T5.9 | 🔀 转 T5.9 |
 | T5.2 | 系统弹窗（低电/升级/告警） | P2 | 中 | stub 增 `0x233` 扩展事件渲染，或面板推送 | 弹窗可见且自动消失，不遮挡字幕 | ⬜ 未开始 |
@@ -364,6 +364,14 @@
 - **⏳ sair 真实按键待用户确认**：需用户待机熄屏后实际按屏幕 HOME「O」，确认 sair 的 `on_key_event` 确实写出 `/tmp/key_activity`（真正物理链路）。同时回归会话中按 HOME 仍能打断、音量/字幕/唤醒不受影响。
 - **✅ 2026-12-22 用户现场确认**：熄屏后点屏幕上四个触摸区的**任何一个**都可以点亮屏幕，T5.6 点亮功能闭环。由于当前 stub 没有其他界面，「从其他界面回到主界面」暂无法实测，待后续有子界面（如 T5.7 语音 HUD / T5.5 识字）时补验。另据 zhiban-ui 源码，完整熄屏/唤醒还应同步 `/sys/class/input/input2/bl_onoff`（按键背光）并吞掉唤醒手势防误触，列为低成本增强。
 - **坑**：覆盖 sair 时首次报 `Text file busy`（kill 瞬间进程未完全退出、仍 mmap 文件）；等 `pidof sair` 为空后立即 `cat >` 成功。与 PITFALLS §4.6 的 sleep 竞态是同一类问题——**覆盖前必须确认目标进程真的停了，且不停留给守护重拉的时间窗**。
+
+#### T5.7 实施与验收记录（2026-12-22）
+
+- **改动**：`launcher_stub.c` 新增 `hud_tick()` / `hud_draw_wave()`（约 90 行），复用 `status_sair()` 状态机与字幕布局；版本号 `1.1.8 → 1.1.9`。提交 `1ccae26`，CI run `50930339759` 构建成功（soft-float `e_flags=0x05000200`、`SOURCE_MD5` 与本地源码 `38fb2056` 一致、新日志符号在）。
+- **部署**：新 stub md5 `3488f3040e8ea83767b25e825ecc55dd`（旧 `c7e77008`），备份 `launcher_new.bak-t57`，统一 reboot 后 `launcher pid=174`、注入态、S1/S2 bind OK、`.launcher_version=1.1.9`。
+- **✅ 真机验证（08:00）**：写 `/tmp/sair_cmd.json` 触发 `wakeup` → sair `STATE:Connecting → Listening`，stub 日志 `voice hud start state=STATE:CONNECTING`；framebuffer 抓帧 `docs/screenshots/T5.7-voice-hud-listening.png` 显示翠绿 7 柱对称声波在 `STATE:LISTENING` 两侧跳动，下方等待提示/字幕完整可见、无遮挡。
+- **✅ 收尾验证**：会话结束日志 `voice hud hold 2000ms state=STATE:IDLE` → `voice hud stop`；收尾帧 `T5.7-voice-hud-after.png` 声波区域绿色像素数 0，动画正常消失。
+- **坑（补充 PITFALLS §4.5）**：`kill -9 $(pidof launcher); cat tmp > launcher_new` 仍可能报 `Text file busy`（进程退出与 mmap 释放异步）。正解：同一 `adb shell` 内 `while [ -n "$(pidof launcher)" ]; do :; done` 忙等真正退出后立即 `cat >`，既不引入 sleep 给 manager 重拉窗口，也不撞 mmap 未释放。
 
 ---
 

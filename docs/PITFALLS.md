@@ -169,8 +169,15 @@ struct input_event { struct { long tv_sec; long tv_usec; } time;
 
 - **现象**：面板部署卡实测 `cat tmp > /var/upgrade/launcher_new` 报 `/bin/sh: can't create /var/upgrade/launcher_new: Text file busy`，覆盖失败。
 - **根因**：运行中的进程已把该可执行文件映射进内存（mmap），Linux 禁止写入正被执行的 inode。fork 的 `deploy_manager.py::_swap_command` 会先 kill 进程再覆盖，照搬设计时漏掉这步就会踩坑。
-- **正解**：原地覆盖前先停守护与进程：`kill -9 $(pidof resp); kill -9 $(pidof launcher); sleep 1; cat tmp > launcher_new`（`panel/launcher_deploy.py::_swap_command`）。resp 必须先停，否则 kill launcher 后它会立刻用旧 inode 重拉、仍占用文件。
-- **教训**：**"原地覆盖可执行文件"三要素缺一不可** —— 停进程释放 inode + `cat >` 保留 inode + 覆盖后统一 reboot 恢复。
+- **正解**：原地覆盖前先停守护与进程：`kill -9 $(pidof resp); kill -9 $(pidof launcher); cat tmp > launcher_new`（`panel/launcher_deploy.py::_swap_command`）。resp 必须先停，否则 kill launcher 后它会立刻用旧 inode 重拉、仍占用文件。
+- **⚠️ 2026-12-22 修订（❌ 旧写法 `sleep 1` 已作废）**：`sleep 1` 会留给 patched manager 重拉 launcher 的时间窗，导致 `Text file busy`（见 `launcher_deploy.py` 修复）；但不加 sleep 直接 `cat >` 又可能撞上进程退出/mmap 释放的异步窗口（T5.6 覆盖 sair、T5.7 覆盖 launcher 均实测复现）。**正确写法：同一 `adb shell` 内忙等 `pidof` 变空后立即覆盖**：
+  ```sh
+  adb shell 'kill -9 $(pidof resp) $(pidof launcher) 2>/dev/null; \
+    while [ -n "$(pidof launcher)" ]; do :; done; \
+    cat /var/upgrade/launcher_new.tmp > /var/upgrade/launcher_new && echo SWAPPED_OK'
+  ```
+  忙等为毫秒级，既保证 inode 释放，又不给守护重拉机会。覆盖后统一 reboot。
+- **教训**：**"原地覆盖可执行文件"三要素缺一不可** —— 确认进程真正停了（不是发完 kill 就写）+ `cat >` 保留 inode + 覆盖后统一 reboot 恢复。
 
 ### 4.6 `adb shell` 里 `nohup &` 启动的后台进程会随会话退出被杀 ✅ 实测（2026-12-21）
 
