@@ -33,7 +33,7 @@ extern int applib_unregister_app(const char *appname);
 #define FB_PAN_DISPLAY_IOCTL 0x4606
 #define FB_LCD_ENABLE_IOCTL 0x4611 /* 厂商 swc_enable_lcd(1) 用的开屏 ioctl，参数 0=enable */
 #define SUBTITLE_MAX 240
-#define STUB_VERSION "1.2.7" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
+#define STUB_VERSION "1.2.8" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
 
@@ -1577,6 +1577,56 @@ static void wifi_dlg_draw(void)
     fb_subtitle(bx + 30, by + 306, bw - 60, 1, 0x8C71, 16, "按任意触摸键 / 30 秒后关闭");
 }
 
+/* ---- 熄屏态统一判据 ----
+ * 用户实测（11:33 反馈）：短按物理电源键「完全熄屏」后触摸顶部只点亮、不唤醒。
+ * 根因是那条链属于 msg_server 的 enter_power_saving，熄屏写在
+ *   /sys/class/backlight/owl_backlight/bl_power = 1（或 input2/bl_onoff = 0），
+ * 而 brightness 仍是 200、stub 自身 g_stby_state 仍是 0 → 旧判据全部不成立。
+ * msg_server 的 display_ctrl_notify_input() 会「只点亮并吞掉该次输入」，
+ * 于是 0x39 广播到不了 sair，stub 也没补 /tmp/xiaozhi_wakeup_trigger。
+ * 这里把 bl_power / bl_onoff 纳入判据，并保留熄屏记忆窗口：触摸点亮后
+ * msg_server 会抢先恢复这两个 sysfs，窗口确保「熄屏后第一下」仍算唤醒手势。 */
+#define BL_POWER_PATH "/sys/class/backlight/owl_backlight/bl_power"
+#define BL_ONOFF_PATH "/sys/class/input/input2/bl_onoff"
+#define SCREEN_OFF_GRACE_MS 2000
+static volatile uint64_t g_hw_off_seen_ms = 0; /* 仅 ui_thread 写 */
+
+static int bl_hw_off(void)
+{
+    char b[8] = {0};
+    int fd = open(BL_POWER_PATH, O_RDONLY);
+    if (fd >= 0) {
+        int n = (int)read(fd, b, sizeof(b) - 1);
+        close(fd);
+        if (n > 0 && b[0] == '1') return 1;
+    }
+    b[0] = 0;
+    fd = open(BL_ONOFF_PATH, O_RDONLY);
+    if (fd >= 0) {
+        int n = (int)read(fd, b, sizeof(b) - 1);
+        close(fd);
+        if (n > 0 && b[0] == '0') return 1;
+    }
+    return 0;
+}
+
+static int screen_is_off(void)
+{
+    return (g_stby_state == 2 || g_bl_off || g_owner_bl_off || bl_get() == 0 || bl_hw_off());
+}
+
+static void screen_off_tick(void)
+{
+    if (screen_is_off()) g_hw_off_seen_ms = mono_ms();
+}
+
+static int screen_wake_gesture(void)
+{
+    uint64_t now = mono_ms();
+    return screen_is_off() ||
+           (g_hw_off_seen_ms && now - g_hw_off_seen_ms <= SCREEN_OFF_GRACE_MS);
+}
+
 /* 熄屏按顶部语音触摸区（event2 key 167）：msg_server 在熄屏态可能只亮屏
  * 而不向 sair 广播 0x39。stub 直读 event2 捕获该键，点亮屏幕并写入 sair
  * 已支持的 /tmp/xiaozhi_wakeup_trigger，直接拉起语音会话。 */
@@ -1593,7 +1643,7 @@ static void wakeup_trigger_from_off(void)
     if (!owner_is_active() && bl_get() == 0)
         bl_set(g_bl_saved > 0 ? g_bl_saved : 200);
 }
-static void top_touch_poll(int screen_off)
+static void top_touch_poll(void)
 {
     if (g_top_fd < 0) {
         g_top_fd = open("/dev/input/event2", O_RDONLY | O_NONBLOCK);
@@ -1611,10 +1661,10 @@ static void top_touch_poll(int screen_off)
             uint64_t now = mono_ms();
             if (now - g_top_last_ms < 500) continue;
             g_top_last_ms = now;
-            if (screen_off) {
+            if (screen_wake_gesture()) {
                 g_key_evt = 1;
                 wakeup_trigger_from_off();
-                logmsg("top touch wake from screen off");
+                logmsg("top touch wake from screen off (bl_power chain)");
             }
         }
     }
@@ -1623,7 +1673,7 @@ static void top_touch_poll(int screen_off)
 /* 熄屏态补唤醒：供 0x39 IPC 与 event2 顶部触摸共用 */
 static void screen_off_wake_check(void)
 {
-    if (g_stby_state == 2 || g_bl_off || g_owner_bl_off || bl_get() == 0) {
+    if (screen_wake_gesture()) {
         g_key_evt = 1;
         wakeup_trigger_from_off();
         logmsg("wake trigger from screen off");
@@ -2014,14 +2064,14 @@ static void *ui_thread(void *arg)
     while (g_run) {
         if ((ticks++ % 25) == 0) { bg_mkdir_if_card(); saver_rescan(); }
         standby_reload_if_changed();
-        /* 先取本轮开始时的熄屏快照，避免 key_activity/owner 抢先点亮后漏判 */
-        int screen_off_at_tick = (g_stby_state == 2 || g_bl_off || g_owner_bl_off || bl_get() == 0);
+        /* 记录硬件熄屏态（含 bl_power/bl_onoff 链），点亮后靠 2s 记忆窗口补判 */
+        screen_off_tick();
         if ((ticks % 5) == 0) owner_poll();   /* ~1s 轮询 sair 背光归属 */
         health_tick();
         sub_clear_tick();
         int vchg = vol_osd_poll();
         key_activity_poll();              /* T5.6: HOME 键等活动信号 */
-        top_touch_poll(screen_off_at_tick); /* 熄屏顶部触摸区：点亮 + 唤醒助手 */
+        top_touch_poll();                 /* 熄屏顶部触摸区：点亮 + 唤醒助手 */
         fx_event_poll();                  /* T5.8: 唤醒/关机音效事件 + WiFi 弹窗触发 */
         power_key_poll();                 /* T5.8: 物理电源键长按触发关机音效/动画 */
         int vol_evt = g_vol_evt; /* 仅新音量事件算操作，OSD 到期不算 */
