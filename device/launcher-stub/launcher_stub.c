@@ -34,7 +34,7 @@ extern int applib_unregister_app(const char *appname);
 #define FB_PAN_DISPLAY_IOCTL 0x4606
 #define FB_LCD_ENABLE_IOCTL 0x4611 /* 厂商 swc_enable_lcd(1) 用的开屏 ioctl，参数 0=enable */
 #define SUBTITLE_MAX 240
-#define STUB_VERSION "1.2.14" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
+#define STUB_VERSION "1.3.0" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
 
@@ -231,6 +231,74 @@ static void fb_rect(int x, int y, int w, int h, uint16_t color)
     for (int yy = y; yy < y + h; yy++)
         for (int xx = x; xx < x + w; xx++)
             fb_px(xx, yy, color);
+}
+
+/* ---- 设置中心视觉原语（借鉴 zhiban-ui redesign：圆角卡片 + 发丝线 + 单色图标） ----
+ * RGB565 无抗锯齿，用整数半径的圆角矩形；半径像素逐行算边界，纯 fb_px 实现。 */
+static void fb_round_rect(int x, int y, int w, int h, int r, uint16_t color)
+{
+    if (w <= 0 || h <= 0) return;
+    if (r < 1) r = 1;
+    if (r > w / 2) r = w / 2;
+    if (r > h / 2) r = h / 2;
+    int r2 = r * r;
+    for (int yy = 0; yy < h; yy++) {
+        int inset = 0;
+        if (yy < r || yy >= h - r) {
+            int dy = (yy < r) ? (r - yy) : (yy - (h - r - 1));
+            if (dy < 0) dy = 0;
+            int s = 0;
+            while (s < r && (s + 1) * (s + 1) <= r2 - dy * dy) s++;
+            inset = r - s;
+        }
+        fb_rect(x + inset, y + yy, w - 2 * inset, 1, color);
+    }
+}
+
+/* 12x12 单色点阵图标（位图为 12 行、每行 16bit），借鉴 zhiban-ui 线稿风格 */
+struct zb_icon { int w, h; const uint16_t *rows; };
+static const uint16_t ICON_WIFI[] = {
+    0x0000,0x0C30,0x12C8,0x2704,0x4C02,0x8001,0x0000,0x4002,0x2004,0x1008,0x0C30,0x0000
+};
+static const uint16_t ICON_BATTERY[] = {
+    0x0000,0x7FFE,0x8001,0x8001,0x8001,0x9FF9,0x9FF9,0x8001,0x8001,0x8001,0x7FFE,0x0000
+};
+static const uint16_t ICON_MIC[] = {
+    0x0C30,0x1E78,0x1E78,0x0C30,0x0C30,0x0C30,0x1E78,0x33CC,0x3FFC,0x1E78,0x0C30,0x0000
+};
+static const uint16_t ICON_GEAR[] = {
+    0x0000,0x0C30,0x1E78,0x3FFC,0x3C3C,0x0C30,0x0C30,0x3C3C,0x3FFC,0x1E78,0x0C30,0x0000
+};
+static const uint16_t ICON_BACK[] = {
+    0x0000,0x0080,0x01C0,0x0380,0x0700,0x0E00,0x0700,0x0380,0x01C0,0x0080,0x0000,0x0000
+};
+static const uint16_t ICON_SUN[] = {
+    0x0C30,0x1E78,0x0C30,0x8001,0x4C32,0x27E4,0x27E4,0x4C32,0x8001,0x0C30,0x1E78,0x0C30
+};
+
+static void fb_icon(int x, int y, const struct zb_icon *ic, uint16_t color)
+{
+    for (int row = 0; row < ic->h; row++)
+        for (int col = 0; col < ic->w; col++)
+            if (ic->rows[row] & (1u << (11 - col))) fb_px(x + col, y + row, color);
+}
+
+/* 图标包装：wifi/battery/mic/gear/back/sun，固定 12x12 */
+static void fb_icon_wifi(int x, int y, uint16_t c)  { struct zb_icon i = {12,12,ICON_WIFI}; fb_icon(x,y,&i,c); }
+static void fb_icon_battery(int x, int y, uint16_t c) { struct zb_icon i = {12,12,ICON_BATTERY}; fb_icon(x,y,&i,c); }
+static void fb_icon_mic(int x, int y, uint16_t c)  { struct zb_icon i = {12,12,ICON_MIC}; fb_icon(x,y,&i,c); }
+static void fb_icon_gear(int x, int y, uint16_t c) { struct zb_icon i = {12,12,ICON_GEAR}; fb_icon(x,y,&i,c); }
+static void fb_icon_back(int x, int y, uint16_t c) { struct zb_icon i = {12,12,ICON_BACK}; fb_icon(x,y,&i,c); }
+static void fb_icon_sun(int x, int y, uint16_t c)  { struct zb_icon i = {12,12,ICON_SUN}; fb_icon(x,y,&i,c); }
+
+/* 卡片底 + 发丝边（只画外圈，不涂黑内部） */
+static void ui_card(int x, int y, int w, int h, uint16_t fill, uint16_t edge)
+{
+    fb_round_rect(x, y, w, h, 14, fill);
+    fb_round_rect(x, y, w, 1, 1, edge);
+    fb_round_rect(x, y + h - 1, w, 1, 1, edge);
+    fb_rect(x, y, 1, h, edge);
+    fb_rect(x + w - 1, y, 1, h, edge);
 }
 
 static int bg_active(void);
@@ -638,6 +706,9 @@ static int g_key_evt = 0;          /* T5.6: 有新按键活动（HOME 等），�
 static uint64_t g_home_last_ms = 0;
 static volatile int g_native_dialog_active = 0; /* 弹窗期间视为活动，禁止 stub 熄屏 */
 static void wifi_dlg_open(void);
+static char g_wifi_dlg_ssid[24]; /* 设置中心 WiFi 卡副标题复用 */
+static char g_wifi_dlg_ip[20];
+static void settings_open(void);
 
 static uint64_t mono_ms(void)
 {
@@ -1493,11 +1564,125 @@ static uint64_t g_poweroff_at_ms = 0; /* 非0=已排定断电，期间常驻关�
  * 故直接在现有 draw_ui 双缓冲链上叠一张卡片，数据用与面板同源的 wpa_cli；
  * 密码仍在控制面板输入（T5.3 已闭环），这里负责「屏幕上看得见的弹窗」。
  * 触发源：/tmp/fx_event 的 "wifi_setup <ts>"（面板「设备端弹窗」按钮）。 */
+/* ---- 设置中心（1.3.0 S2）：长按 HOME 弹出，WiFi 作为「网络」区入口 ----
+ * 借鉴 zhiban-ui redesign：顶栏 + 分区标签 + 双列圆角卡片 + 发丝边 + 单强调色。
+ * 与 WiFi 弹窗共用 g_native_dialog_active（表示"有覆盖层"），但独立标志与超时。 */
+#define SETTINGS_MS 30000
+static volatile int g_settings_active = 0;
+static uint64_t g_settings_until_ms = 0;
+static int g_settings_page = 0;  /* 0=主设置页；1=WiFi 子页（复用 wifi_dlg_draw） */
+/* 设置卡片点击热区（逻辑坐标，draw 时更新） */
+static int g_set_wifi_x0=0, g_set_wifi_y0=0, g_set_wifi_x1=0, g_set_wifi_y1=0;
+static int g_set_back_x0=0, g_set_back_y0=0, g_set_back_x1=0, g_set_back_y1=0;
+static int g_set_other_x0=0, g_set_other_y0=0, g_set_other_x1=0, g_set_other_y1=0;
+
+static void settings_close(const char *why)
+{
+    if (!g_settings_active) return;
+    g_settings_active = 0;
+    g_settings_until_ms = 0;
+    g_native_dialog_active = 0;
+    g_settings_page = 0;
+    logmsg("settings close (%s)", why);
+}
+
+static void settings_open(void)
+{
+    if (g_shutdown_until_ms || g_poweroff_at_ms) return;
+    if (g_native_dialog_active) return;
+    g_settings_active = 1;
+    g_settings_page = 0;
+    g_settings_until_ms = mono_ms() + SETTINGS_MS;
+    g_native_dialog_active = 1;
+    g_key_evt = 0; /* 丢弃触发本次长按的 key_activity，避免同轮被 settings_tick 秒关 */
+    if (!owner_is_active() && bl_get() == 0) bl_set(200);
+    logmsg("settings opened");
+}
+
+static void settings_tick(int key_activity)
+{
+    if (!g_settings_active) return;
+    if (mono_ms() >= g_settings_until_ms) { settings_close("timeout"); return; }
+    /* 短按 HOME 等按键活动视为返回；音量键不关（由调用方只传 key_evt） */
+    if (key_activity) settings_close("key");
+}
+
+/* 主设置页绘制（顶栏 + 分区 + 双列卡片） */
+static void settings_draw(void)
+{
+    const uint16_t BG = 0x0000, CARD = 0x10A2, EDGE = 0x2945;
+    const uint16_t INK = 0xFFFF, MUTED = 0x8C71, ACCENT = 0x07FF;
+    g_draw_shadow = 0;
+    fb_fill(BG);
+
+    /* 顶栏 64px：返回键 + 标题「设置」 + 电量/亮度图标 */
+    fb_rect(0, 0, UI_W, 64, 0x0841);
+    fb_rect(0, 63, UI_W, 1, EDGE);
+    g_set_back_x0 = 16; g_set_back_y0 = 8; g_set_back_x1 = 64; g_set_back_y1 = 56;
+    fb_icon_back(24, 24, INK);
+    fb_ascii(80, 22, 4, INK, "SETTINGS");
+    fb_icon_battery(700, 24, INK);
+    fb_icon_sun(750, 24, INK);
+
+    /* 分区：网络 */
+    fb_subtitle(28, 78, 400, 1, ACCENT, 16, "网络");
+    int cw = 360, ch = 92, gx = 24, gy = 104;
+    /* WiFi 卡 */
+    g_set_wifi_x0 = gx;          g_set_wifi_y0 = gy;
+    g_set_wifi_x1 = gx + cw;     g_set_wifi_y1 = gy + ch;
+    ui_card(gx, gy, cw, ch, CARD, EDGE);
+    fb_icon_wifi(gx + 18, gy + 20, ACCENT);
+    char line[96];
+    snprintf(line, sizeof(line), "WiFi  %s", g_wifi_dlg_ssid[0] ? g_wifi_dlg_ssid : "未连接");
+    fb_subtitle(gx + 44, gy + 16, cw - 64, 1, INK, 20, line);
+    snprintf(line, sizeof(line), "IP %s   2.4G", g_wifi_dlg_ip[0] ? g_wifi_dlg_ip : "--");
+    fb_subtitle(gx + 44, gy + 50, cw - 64, 1, MUTED, 16, line);
+    /* 设备 IP 卡（只读） */
+    int ox = gx + cw + 24;
+    g_set_other_x0 = ox;         g_set_other_y0 = gy;
+    g_set_other_x1 = ox + cw;    g_set_other_y1 = gy + ch;
+    ui_card(ox, gy, cw, ch, CARD, EDGE);
+    fb_icon_gear(ox + 18, gy + 20, MUTED);
+    fb_subtitle(ox + 44, gy + 16, cw - 64, 1, INK, 20, "关于本机");
+    fb_subtitle(ox + 44, gy + 50, cw - 64, 1, MUTED, 16, "launcher 1.3.0");
+
+    /* 分区：声音与显示（占位，S3 接线） */
+    fb_subtitle(28, 214, 400, 1, ACCENT, 16, "声音与显示");
+    ui_card(gx, 240, cw, ch, CARD, EDGE);
+    fb_subtitle(gx + 18, 254, cw - 36, 1, INK, 20, "系统音量");
+    fb_subtitle(gx + 18, 288, cw - 36, 1, MUTED, 16, "S3 接线");
+    ui_card(ox, 240, cw, ch, CARD, EDGE);
+    fb_subtitle(ox + 18, 254, cw - 36, 1, INK, 20, "屏幕亮度");
+    fb_subtitle(ox + 18, 288, cw - 36, 1, MUTED, 16, "S3 接线");
+
+    /* 分区：系统（占位） */
+    fb_subtitle(28, 350, 400, 1, ACCENT, 16, "系统");
+    ui_card(gx, 376, cw, 80, CARD, EDGE);
+    fb_subtitle(gx + 18, 392, cw - 36, 1, INK, 20, "待机与屏保");
+    ui_card(ox, 376, cw, 80, CARD, EDGE);
+    fb_subtitle(ox + 18, 392, cw - 36, 1, MUTED, 20, "S3 接线");
+}
+
+/* 设置中心点击分发（返回 / WiFi 卡） */
+static void settings_tap(int x, int y)
+{
+    if (!g_settings_active) return;
+    g_settings_until_ms = mono_ms() + SETTINGS_MS; /* 有操作就续期 */
+    if (x >= g_set_back_x0 && x <= g_set_back_x1 && y >= g_set_back_y0 && y <= g_set_back_y1) {
+        settings_close("back"); return;
+    }
+    if (x >= g_set_wifi_x0 && x <= g_set_wifi_x1 && y >= g_set_wifi_y0 && y <= g_set_wifi_y1) {
+        settings_close("to-wifi");
+        wifi_dlg_open();
+        logmsg("settings -> wifi subpage");
+        return;
+    }
+}
+
 #define WIFI_DLG_MS 30000
 #define WIFI_DLG_AP_MAX 4
 static uint64_t g_wifi_dlg_until_ms = 0;
-static char g_wifi_dlg_ssid[24] = "";
-static char g_wifi_dlg_ip[20] = "";
+/* ssid/ip 已在文件前部声明，供设置中心复用 */
 static char g_wifi_dlg_aps[WIFI_DLG_AP_MAX][48];
 static int g_wifi_dlg_nap = 0;
 
@@ -1701,12 +1886,14 @@ static void tp_read_absinfo(int fd)
 
 static void wifi_hot_tap(int x, int y)
 {
-    if (g_native_dialog_active) return;        /* 弹窗已开不再重复 */
+    /* 设置中心已开：所有点击交给设置页分发（返回 / WiFi 卡） */
+    if (g_settings_active) { g_key_evt = 0; settings_tap(x, y); return; }
+    if (g_native_dialog_active) return;        /* WiFi 弹窗已开不再重复 */
     if (screen_is_off()) return;               /* 熄屏态触摸只点亮、不进设置 */
     if (x < g_wifi_hot_x0 || x > g_wifi_hot_x1 || y < g_wifi_hot_y0 || y > g_wifi_hot_y1) return;
     g_key_evt = 0; /* 本次触摸已用于打开弹窗，别被同轮 key_activity 秒关 */
-    wifi_dlg_open();
-    logmsg("wifi dialog opened by status tap (%d,%d)", x, y);
+    settings_open();
+    logmsg("settings opened by status tap (%d,%d)", x, y);
 }
 static void wakeup_trigger_from_off(void)
 {
@@ -1800,9 +1987,9 @@ static void wifi_entry_tick(void)
     if (!g_wifi_key_down || g_wifi_key_fired) return;
     if (mono_ms() - g_wifi_key_down_ms < WIFI_ENTRY_HOLD_MS) return;
     g_wifi_key_fired = 1;
-    if (g_native_dialog_active) return; /* 弹窗已开着，不重复打开 */
-    wifi_dlg_open();
-    logmsg("wifi dialog opened by HOME long press");
+    if (g_native_dialog_active) return; /* 覆盖层已开着，不重复打开 */
+    settings_open();
+    logmsg("settings opened by HOME long press");
 }
 
 /* 熄屏态补唤醒：供 0x39 IPC 与 event2 顶部触摸共用 */
@@ -2023,7 +2210,12 @@ static void draw_ui(void)
     int next_page = 1 - cur_page;
     g_fb = (uint16_t *)((char *)m + next_page * FB_BYTES);
 
-    /* WiFi 设置弹窗：复用本函数的双缓冲映射与 present 切页，画完直接呈现 */
+    /* 覆盖层：设置中心 / WiFi 子页，复用本函数双缓冲映射与 present 切页 */
+    if (g_settings_active) {
+        gb_ensure(16);
+        settings_draw();
+        goto present;
+    }
     if (g_native_dialog_active && mono_ms() < g_wifi_dlg_until_ms) {
         gb_ensure(16);
         wifi_dlg_draw();
@@ -2220,7 +2412,7 @@ static void *ui_thread(void *arg)
         int vchg = vol_osd_poll();
         key_activity_poll();              /* T5.6: HOME 键等活动信号 */
         top_touch_poll();                 /* 熄屏顶部触摸区：点亮 + 唤醒助手 + HOME 长按 */
-        wifi_entry_tick();                /* HOME 长按 1.5s → 设备端打开 WiFi 设置弹窗 */
+        wifi_entry_tick();                /* HOME 长按 1.5s → 设置中心 */
         fx_event_poll();                  /* T5.8: 唤醒/关机音效事件 + WiFi 弹窗触发 */
         power_key_poll();                 /* T5.8: 物理电源键长按触发关机音效/动画 */
         int vol_evt = g_vol_evt; /* 仅新音量事件算操作，OSD 到期不算 */
@@ -2256,6 +2448,7 @@ static void *ui_thread(void *arg)
          * 否则 60s 后 stub 会自作主张熄屏把弹窗盖掉 */
         int active = vol_evt || key_evt || g_native_dialog_active;
         wifi_dlg_tick(vol_evt || key_evt); /* 只认真实用户输入，避免自身活动标志秒关弹窗 */
+        settings_tick(key_evt); /* 设置中心超时/短按 HOME 返回（需在 key_evt 定义后） */
         if ((ticks % 5) == 0) {
             char curst[36];
             status_sair(curst, sizeof(curst));
