@@ -337,6 +337,21 @@ def connect(ssid, password=None, hidden=False, serial=None, timeout=CONNECT_TIME
                 "status": get_status(serial=serial), "steps": steps}
 
 
+def open_dialog(serial=None):
+    """在设备屏幕上弹出原厂 WiFi 设置弹窗（launcher-stub 1.2.3+）。
+
+    写 /tmp/fx_event "wifi_setup <CLOCK_MONOTONIC ms>"，stub 主线程收到后
+    调 applib_run_module("setting wifi_setup") 复用原厂设置应用（含软键盘），
+    不重写 SWF/密码输入，代价最小。需设备端运行新版 launcher-stub。
+    """
+    cmd = ("ts=$(awk '{printf \"%d\", $1*1000}' /proc/uptime); "
+           "printf 'wifi_setup %s\\n' \"$ts\" > /tmp/fx_event; "
+           "cat /tmp/fx_event")
+    r = _cmd(cmd, serial=serial, timeout=10)
+    return {"ok": bool(r.get("ok")), "event": (r.get("stdout") or "").strip(),
+            "error": r.get("error", "")}
+
+
 def network_action(action, netid, serial=None):
     """管理已保存网络：select / disable / enable / remove。"""
     if action not in ("select", "disable", "enable", "remove"):

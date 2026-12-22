@@ -21,6 +21,7 @@
 
 extern int applib_register_app(const char *appname);
 extern int applib_unregister_app(const char *appname);
+extern int applib_run_module(const char *cmd);
 
 /* 物理 fb0 为 480x800 竖屏双缓冲；配置 GUI_ROTATE=90，UI 按 800x480 横屏逻辑坐标绘制 */
 #define UI_W 800
@@ -33,7 +34,7 @@ extern int applib_unregister_app(const char *appname);
 #define FB_PAN_DISPLAY_IOCTL 0x4606
 #define FB_LCD_ENABLE_IOCTL 0x4611 /* 厂商 swc_enable_lcd(1) 用的开屏 ioctl，参数 0=enable */
 #define SUBTITLE_MAX 240
-#define STUB_VERSION "1.2.2" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
+#define STUB_VERSION "1.2.3" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
 
@@ -447,13 +448,44 @@ static int read_trim(const char *path, char *out, int n)
     return r;
 }
 
+static uint64_t mono_ms(void);
+/* dashboard 状态行显示真实连接的 WiFi SSID（不再显示 UP 这种无信息状态）。
+ * 每 3s 经 wpa_cli status 刷新并缓存，避免每秒 fork 一次进程；非 ASCII 字符
+ * 用 '?' 代替（stub 的 fb_ascii 仅支持 ASCII）。 */
+static char g_ssid_cache[24] = "";
+static uint64_t g_ssid_ts = 0;
 static void status_wifi(char *out, int n)
 {
     char b[32];
-    if (read_trim("/sys/class/net/wlan0/operstate", b, sizeof(b)) > 0 && strcmp(b, "up") == 0)
-        snprintf(out, n, "WIFI:UP");
-    else
+    if (read_trim("/sys/class/net/wlan0/operstate", b, sizeof(b)) <= 0 || strcmp(b, "up") != 0) {
+        g_ssid_cache[0] = 0;
         snprintf(out, n, "WIFI:DOWN");
+        return;
+    }
+    uint64_t now = mono_ms();
+    if (now - g_ssid_ts > 3000) {
+        g_ssid_ts = now;
+        FILE *fp = popen("wpa_cli -i wlan0 -p /var/run/wpa_supplicant status 2>/dev/null", "r");
+        char line[160];
+        g_ssid_cache[0] = 0;
+        if (fp) {
+            while (fgets(line, sizeof(line), fp)) {
+                if (strncmp(line, "ssid=", 5) == 0) {
+                    char *s = line + 5;
+                    int k = 0;
+                    while (*s && *s != '\r' && *s != '\n' && k < (int)sizeof(g_ssid_cache) - 1) {
+                        unsigned char c = (unsigned char)*s++;
+                        g_ssid_cache[k++] = (c >= 32 && c < 127) ? (char)c : '?';
+                    }
+                    g_ssid_cache[k] = 0;
+                    break;
+                }
+            }
+            pclose(fp);
+        }
+    }
+    if (g_ssid_cache[0]) snprintf(out, n, "WIFI:%s", g_ssid_cache);
+    else snprintf(out, n, "WIFI:CONNECTED");
 }
 
 static void status_battery(char *out, int n)
@@ -523,12 +555,15 @@ static volatile int g_sub_clear_pending = 0;  /* 待清屏标志(状态到 IDLE 
 static volatile int g_sair_idle = 1;          /* sair 当前是否 IDLE(状态轮询更新) */
 static int g_sub_n = 0;
 static uint64_t mono_ms(void);
+static void screen_off_wake_check(void);
 static volatile int g_sub_dirty = 0;
 static pthread_mutex_t g_sub_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static int handle_msg(unsigned char *buf, int n)
 {
     if (n <= 0) return 0;
+    /* 顶部触摸区 IPC 0x39：熄屏态补写 sair 唤醒触发，避免只亮屏不唤醒 */
+    if (buf[0] == 0x39) screen_off_wake_check();
     if (n > 2048) n = 2048;
     for (int off = 0; off + 9 <= n && off <= 0x140; off += 4) {
         int magic;
@@ -1431,6 +1466,61 @@ static uint64_t g_boot_until_ms = 0;
 static uint64_t g_shutdown_until_ms = 0;
 static uint64_t g_poweroff_at_ms = 0; /* 非0=已排定断电，期间常驻关机画面不回 dashboard */
 
+/* 原生 WiFi 设置弹窗：复用原厂 /usr/lib/setting.so 的 wifi_setup 场景，
+ * 经 applib_run_module("setting wifi_setup") 在主线程内 dlopen + main，
+ * 不重写 SWF/输入/密码键盘，代价最小。弹窗期间 ui_thread 暂停 draw_ui，
+ * 结束后自动恢复自绘。触发源为 /tmp/fx_event 的 "wifi_setup <ts>"。 */
+static volatile int g_wifi_setup_req = 0;
+static volatile int g_native_dialog_active = 0;
+
+/* 熄屏按顶部语音触摸区（event2 key 167）：msg_server 在熄屏态可能只亮屏
+ * 而不向 sair 广播 0x39。stub 直读 event2 捕获该键，点亮屏幕并写入 sair
+ * 已支持的 /tmp/xiaozhi_wakeup_trigger，直接拉起语音会话。 */
+#define TOP_TOUCH_KEY_CODE 167
+static int g_top_fd = -1;
+static uint64_t g_top_last_ms = 0;
+static void wakeup_trigger_from_off(void)
+{
+    int fd = open("/tmp/xiaozhi_wakeup_trigger", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd >= 0) { (void)write(fd, "1\n", 2); close(fd); }
+}
+static void top_touch_poll(int screen_off)
+{
+    if (g_top_fd < 0) {
+        g_top_fd = open("/dev/input/event2", O_RDONLY | O_NONBLOCK);
+        if (g_top_fd < 0) return;
+    }
+    unsigned char ev[16 * 16];
+    ssize_t n;
+    while ((n = read(g_top_fd, ev, sizeof(ev))) >= 16) {
+        for (ssize_t off = 0; off + 16 <= n; off += 16) {
+            uint16_t type = (uint16_t)(ev[off + 8] | (ev[off + 9] << 8));
+            uint16_t code = (uint16_t)(ev[off + 10] | (ev[off + 11] << 8));
+            int32_t val = (int32_t)((uint32_t)ev[off + 12] | ((uint32_t)ev[off + 13] << 8) |
+                          ((uint32_t)ev[off + 14] << 16) | ((uint32_t)ev[off + 15] << 24));
+            if (type != 1 || code != TOP_TOUCH_KEY_CODE || val != 1) continue;
+            uint64_t now = mono_ms();
+            if (now - g_top_last_ms < 500) continue;
+            g_top_last_ms = now;
+            if (screen_off) {
+                g_key_evt = 1;
+                wakeup_trigger_from_off();
+                logmsg("top touch wake from screen off");
+            }
+        }
+    }
+}
+
+/* 熄屏态补唤醒：供 0x39 IPC 与 event2 顶部触摸共用 */
+static void screen_off_wake_check(void)
+{
+    if (g_stby_state == 2 || g_bl_off || g_owner_bl_off || bl_get() == 0) {
+        g_key_evt = 1;
+        wakeup_trigger_from_off();
+        logmsg("wake trigger from screen off");
+    }
+}
+
 /* 原厂 launcher_scene_poweroff 播完 shut_down.swf 后由 applib 退出、manager 断电；
  * 替换 launcher 后该链断掉，必须由 stub 自己完成最后的 /sbin/poweroff -f。
  * 直接走绝对路径绕过 /var/upgrade/poweroff 的伪低电拦截脚本。 */
@@ -1497,6 +1587,9 @@ static void fx_event_poll(void)
         fx_shutdown_screen_only();
     } else if (strcmp(ev, "boot") == 0) {
         fx_boot_start();
+    } else if (strcmp(ev, "wifi_setup") == 0) {
+        g_wifi_setup_req = 1;
+        logmsg("wifi_setup dialog requested");
     }
 }
 
@@ -1684,7 +1777,7 @@ static void draw_ui(void)
     zone_apply(Z_DATE);
     fb_ascii((UI_W - dw) / 2, 100, ds, zone_color(Z_DATE), line);
 
-    char wifi[24], bat[24], vlab[16], st[36];
+    char wifi[32], bat[24], vlab[16], st[36];
     status_wifi(wifi, sizeof(wifi));
     status_battery(bat, sizeof(bat));
     status_volume(vlab, sizeof(vlab));
@@ -1806,11 +1899,14 @@ static void *ui_thread(void *arg)
     while (g_run) {
         if ((ticks++ % 25) == 0) { bg_mkdir_if_card(); saver_rescan(); }
         standby_reload_if_changed();
+        /* 先取本轮开始时的熄屏快照，避免 key_activity/owner 抢先点亮后漏判 */
+        int screen_off_at_tick = (g_stby_state == 2 || g_bl_off || g_owner_bl_off || bl_get() == 0);
         if ((ticks % 5) == 0) owner_poll();   /* ~1s 轮询 sair 背光归属 */
         health_tick();
         sub_clear_tick();
         int vchg = vol_osd_poll();
         key_activity_poll();              /* T5.6: HOME 键等活动信号 */
+        top_touch_poll(screen_off_at_tick); /* 熄屏顶部触摸区：点亮 + 唤醒助手 */
         fx_event_poll();                  /* T5.8: 唤醒/关机音效事件 */
         power_key_poll();                 /* T5.8: 物理电源键长按触发关机音效/动画 */
         int vol_evt = g_vol_evt; /* 仅新音量事件算操作，OSD 到期不算 */
@@ -1916,7 +2012,8 @@ static void *ui_thread(void *arg)
         }
         if (now != last_sec || g_sub_dirty || need) {
             last_sec = now;
-            draw_ui();
+            /* 原生 setting.so 弹窗期间不覆盖 framebuffer，退出后下一秒自绘恢复 */
+            if (!g_native_dialog_active) draw_ui();
         }
         usleep(200000);
     }
@@ -1979,6 +2076,19 @@ int main(int argc, char **argv)
 
     unsigned char buf[2048];
     while (g_run) {
+        /* 设备端原生 WiFi 设置弹窗：主线程独占 applib 消息循环，
+         * 弹窗期间 ui_thread 暂停自绘，退出后恢复 dashboard。 */
+        if (g_wifi_setup_req) {
+            g_wifi_setup_req = 0;
+            if (!g_native_dialog_active && !g_shutdown_until_ms && !g_poweroff_at_ms) {
+                if (!owner_is_active() && bl_get() == 0) bl_set(200);
+                g_native_dialog_active = 1;
+                logmsg("open native wifi_setup dialog via applib_run_module");
+                int r = applib_run_module("setting wifi_setup");
+                logmsg("native wifi_setup dialog returned %d", r);
+                g_native_dialog_active = 0;
+            }
+        }
         int n = get_msg(buf);
         if (n > 0) {
             /* get_msg 返回 1=收到消息（非长度），buf 有效载荷 1032 字节 */
