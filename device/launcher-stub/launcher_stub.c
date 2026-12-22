@@ -1598,7 +1598,8 @@ static void settings_open(void)
     g_key_evt = 0; /* 丢弃触发本次长按的 key_activity，避免同轮被 settings_tick 秒关 */
     wifi_dlg_collect(); /* 刷新 WiFi 卡的 SSID/IP 副标题 */
     if (!owner_is_active() && bl_get() == 0) bl_set(200);
-    logmsg("settings opened");
+    logmsg("settings opened ssid=%s ip=%s", g_wifi_dlg_ssid[0] ? g_wifi_dlg_ssid : "(none)",
+           g_wifi_dlg_ip[0] ? g_wifi_dlg_ip : "(none)");
 }
 
 static void settings_tick(int key_activity)
