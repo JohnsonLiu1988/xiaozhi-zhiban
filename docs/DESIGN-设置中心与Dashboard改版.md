@@ -217,6 +217,7 @@ dashboard ──长按 HOME 1.5s──▶ 设置中心 ──点 WiFi 卡──�
 - [x] 点阵图标集：`ICON_WIFI / ICON_BATTERY / ICON_MIC / ICON_GEAR / ICON_BACK / ICON_SUN`（12×12 单色位图 + `fb_icon_*` 包装）
 - [x] 大字号时钟 96px（1.4.2）：`theme.txt` 的 `clock_scale`（放宽上限 6→16）设 13 即 5×7 点阵 ×13 ≈ 91px；时钟上移贴顶、日期自动下移避让。真机抓帧确认青色大时钟清晰、日期不重叠、`theme loaded ... clock=13/1` ✅
 - [x] 预生成深色渐变 BMP（Bayer 抖动）：`device/launcher-stub/bg_gradient.bmp`（800×480 24bpp，深绿→近黑 + 4×4 Bayer），部署到 `/mnt/card/background/bg.bmp` 即生效，替代纯色背景。真机 `background loaded ... w=800 h=480 bpp=24` + 抓帧确认渐变层次 ✅
+  - ⚠️ **限制**：主题与背景资源都在 `/mnt/card/background/`，该分区在 SD 卡线拔掉时会卸载变只读 → 资源丢失、回退纯色背景/默认字号。这是既有设计的硬件依赖，非本次改动引入；真机 SD 卡在位时正常。若需拔线场景也保留，需把资源迁到 `/var/upgrade`（改 `BG_DIR`/`THEME_PATH`，属后续优化）
 - **验收**：设置中心抓帧确认圆角卡片/图标/发丝边清晰无花屏；大时钟与渐变背景真机验证通过 ✅
 
 ### S2 — 设置中心框架 ✅ 已落地（1.3.0）
