@@ -33,7 +33,7 @@ extern int applib_unregister_app(const char *appname);
 #define FB_PAN_DISPLAY_IOCTL 0x4606
 #define FB_LCD_ENABLE_IOCTL 0x4611 /* 厂商 swc_enable_lcd(1) 用的开屏 ioctl，参数 0=enable */
 #define SUBTITLE_MAX 240
-#define STUB_VERSION "1.2.0" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
+#define STUB_VERSION "1.2.1" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
 
@@ -1466,6 +1466,56 @@ static void fx_event_poll(void)
     }
 }
 
+/* 物理电源键(onoff)长按检测：补回原厂 launcher_scene_poweroff 的关机音效/动画触发。
+ * 原厂 msg_server._onoff_key_proc 捕获 onoff 长按后广播给原厂 launcher；stub 替换
+ * launcher 且不接 applib 消息循环，这条链断掉。evdev 支持多读者，故直接读
+ * /dev/input/event0（32-bit input_event: timeval 8B + u16 type + u16 code + s32 value），
+ * 兼容 KEY_POWER(116) 与驱动日志中的 keyval 244；按下持续 >=1200ms 即触发
+ * fx_shutdown_start()（quit.wav + 自绘关机横幅），不等松手以免 manager 提前断电。 */
+#define PWR_EV_KEY 1
+#define PWR_KEY_CODE 116
+#define PWR_KEY_CODE_VENDOR 244
+#define PWR_LONG_MS 1200
+static int g_pwr_fd = -1;
+static int g_pwr_down = 0;
+static uint64_t g_pwr_down_ms = 0;
+
+static void power_key_poll(void)
+{
+    if (g_pwr_fd < 0) {
+        g_pwr_fd = open("/dev/input/event0", O_RDONLY | O_NONBLOCK);
+        if (g_pwr_fd < 0) return;
+    }
+    unsigned char ev[16 * 16];
+    ssize_t n;
+    while ((n = read(g_pwr_fd, ev, sizeof(ev))) >= 16) {
+        for (ssize_t off = 0; off + 16 <= n; off += 16) {
+            uint16_t type = (uint16_t)(ev[off + 8] | (ev[off + 9] << 8));
+            uint16_t code = (uint16_t)(ev[off + 10] | (ev[off + 11] << 8));
+            int32_t val = (int32_t)((uint32_t)ev[off + 12] |
+                          ((uint32_t)ev[off + 13] << 8) |
+                          ((uint32_t)ev[off + 14] << 16) |
+                          ((uint32_t)ev[off + 15] << 24));
+            if (type != PWR_EV_KEY) continue;
+            if (code != PWR_KEY_CODE && code != PWR_KEY_CODE_VENDOR) continue;
+            if (val == 1 && !g_pwr_down) {
+                g_pwr_down = 1;
+                g_pwr_down_ms = mono_ms();
+                logmsg("power key down code=%u", (unsigned)code);
+            } else if (val == 0 && g_pwr_down) {
+                g_pwr_down = 0;
+            }
+        }
+        if ((size_t)n < sizeof(ev)) break;
+    }
+    if (g_pwr_down && !g_shutdown_until_ms &&
+        mono_ms() - g_pwr_down_ms >= PWR_LONG_MS) {
+        g_pwr_down = 0; /* 只触发一次，避免按住期间重复起播 */
+        logmsg("power key long press >=%dms -> shutdown fx", PWR_LONG_MS);
+        fx_shutdown_start();
+    }
+}
+
 /* 开机/关机覆盖层：深蓝紫渐变 + 居中标题 + 左右对称 7 柱声波 */
 static void fx_draw_overlay(int is_shutdown)
 {
@@ -1728,6 +1778,7 @@ static void *ui_thread(void *arg)
         int vchg = vol_osd_poll();
         key_activity_poll();              /* T5.6: HOME 键等活动信号 */
         fx_event_poll();                  /* T5.8: 唤醒/关机音效事件 */
+        power_key_poll();                 /* T5.8: 物理电源键长按触发关机音效/动画 */
         int vol_evt = g_vol_evt; /* 仅新音量事件算操作，OSD 到期不算 */
         g_vol_evt = 0;
         int key_evt = g_key_evt; /* T5.6: 仅新按键活动算操作 */

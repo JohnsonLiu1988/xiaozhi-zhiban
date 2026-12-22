@@ -157,7 +157,7 @@ send_async_msg("launcher", buf);
 
 ### S0：验证 PATH 注入（零功能改动）
 
-在 `/var/upgrade/manager` 放一个只写日志 + `exec /usr/bin/manager "$@"` 的 POSIX sh wrapper，含独立启动计数（`.b_boot_*`，阈值 2，抢在 `boot_watchdog.sh` 的 3 次回退前禁用注入）。干跑验证：`B_MANAGER_BIN=/bin/echo /var/upgrade/manager testarg` 应输出 `testarg`。重启后确认 `manager_wrapper.log` 出现启动行、各进程在线、`.b_boot_crash_count=0`。
+在 `/var/upgrade/manager` 放一个只写日志 + `exec /usr/bin/manager "$@"` 的 POSIX sh wrapper，含独立启动计数（`.b_boot_*`，阈值 3，与 `boot_watchdog.sh` 一致；健康存活窗口 4 秒，stub 启动 ~4s 即稳定）。干跑验证：`B_MANAGER_BIN=/bin/echo /var/upgrade/manager testarg` 应输出 `testarg`。重启后确认 `manager_wrapper.log` 出现启动行、各进程在线、`.b_boot_crash_count=0`、`uptime≈8s` 时 `.b_boot_alive` 已生成。（2026-12-22 修订：原阈值 2 + 120s 窗口会在连续快速重启调试音效时误触发 `DISABLE_B` 退回原厂 launcher，故调回 3 并将窗口缩短至 4s。）
 
 **成功判据**：开机链路被 wrapper 接管但系统行为完全不变。
 

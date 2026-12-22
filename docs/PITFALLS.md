@@ -215,6 +215,15 @@ struct input_event { struct { long tv_sec; long tv_usec; } time;
   3. 检查 `audio_track_write_data()` 返回值，失败即中止并打 `FX_ERR:write`。
 - **验证**：CI `50936008015`（launcher md5 `5493325d`），`dmesg` 三路均 `FX_DRAIN ... left=0` 且 `FX_OK→FX_DONE` 覆盖完整音频时长：开机 0.895s/0.869s、唤醒 0.994s/0.835s、关机 3.426s/3.276s，`written=全部采样`，无 `FX_ERR`。
 - **顺带排除**：`mp_cli pcm <rate>` 实测 8000/16000/24000/32000/48000 耗时与 `samples/rate` 精确吻合，`audio_service` 按传入采样率播放、不重采样不变调；但用该命令做跨采样率对比时，非原始采样率的那几组本身就是刻意变速变调，别把它当正式音效判断依据。
+- **最终结论（2026-12-22 08:40，取代上文自造 PCM 链路）**：上述 -6dB/淡入淡出/等排空仍刺耳，根因是 `audio_get_playback_sample_rate()` 实测 **48000**，而原厂 WAV 为 32000(`tts_hi_*`) / 16000(`quit.wav`)，自造 `audio_track_init(h,1,w->sr,1)` 触发 1.5×/3× 重采样产生混叠噪声。正解是复用原厂 `libcommonui.so` 的通道：`dlopen("libmsg_server_api.so")` → `sound_sys_tone_play(wav_path)`（`sound_fx.c` 精简到 ~90 行），用户复听确认不刺耳。
+
+### 4.10 wrapper 短启动计数在连续快速重启调试时误触发回退 ✅ 实测（2026-12-22，T5.8）
+
+- **现象**：开机变成原厂 launcher（`/usr/bin/launcher` md5 `53896a49`、RSS≈13MB），`.launcher_version` 仍是 `1.2.0`、设备上有 `DISABLE_B`。
+- **根因**：`/var/upgrade/manager` wrapper 用「启动后 120s 生成 `.b_boot_alive`」作为健康判据，阈值设 2（早于 `boot_watchdog.sh` 的 3 次回退）。连续复听开机/关机音效时多次 reboot 且间隔 <120s，`.b_boot_crash_count` 累加到 2 → `touch DISABLE_B` → `exec /usr/bin/manager` 跳过 S1/S2 bind，直接起原厂 launcher。
+- **正解**（`device/launcher-stub/manager.wrapper.sh`，md5 `6bbf0e94`，已同步设备）：阈值 `2 → 3`（与 `boot_watchdog.sh` 对齐），健康窗口 `sleep 120 → sleep 4`（stub 启动 ~4s 即稳定）。
+- **恢复步骤**：`rm -f /var/upgrade/DISABLE_B; echo 0 > .b_boot_crash_count; echo 0 > .boot_crash_count; touch .b_boot_alive; reboot`；启动后确认 `S1/S2 bind OK`、`/usr/bin/launcher` md5 `bb8e569d`、`uptime>8` 时 `.b_boot_alive` 存在且 `.b_boot_crash_count=0`。
+- **教训**：安全兜底阈值/窗口不能比正常调试节奏更激进；健康判据应匹配真实稳定时间（4s），而不是套用看门狗的 120s。
 
 ## 5. 待补充（后续任务踩坑请追加）
 

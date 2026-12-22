@@ -15,7 +15,8 @@ if [ -f "$UPG/DISABLE_B" ]; then
 fi
 
 # independent boot counter (separate from boot_watchdog.sh .boot_* files)
-# threshold=2 to act before boot_watchdog's 3-strike emergency fallback
+# threshold=3 aligned with boot_watchdog.sh; alive window=4s (stub is stable by ~4s)
+# avoiding false DISABLE_B during rapid reboot cycles while tuning boot/shutdown FX
 B_ALIVE="$UPG/.b_boot_alive"
 B_HAPPEN="$UPG/.b_boot_happened"
 B_CNT="$UPG/.b_boot_crash_count"
@@ -34,7 +35,7 @@ elif [ -f "$B_HAPPEN" ]; then
     case "$c" in *[!0-9]*) c=0 ;; esac
     c=$((c + 1))
     echo "$c" > "$B_CNT"
-    if [ "$c" -ge 2 ]; then
+    if [ "$c" -ge 3 ]; then
         echo "short-boot x$c -> auto DISABLE_B, exec original manager" >> "$LOG" 2>/dev/null
         touch "$UPG/DISABLE_B"
         exec /usr/bin/manager "$@"
@@ -43,7 +44,7 @@ else
     echo 0 > "$B_CNT"
 fi
 touch "$B_HAPPEN"
-( sleep 120 && touch "$B_ALIVE" ) >/dev/null 2>&1 &
+( sleep 4 && touch "$B_ALIVE" ) >/dev/null 2>&1 &
 
 # ===== S1 injection point =====
 if [ -x "$UPG/launcher_new" ]; then

@@ -245,8 +245,10 @@ stub sound_fx.c ── audio_track_* ──> audio_service (pid 176) ──> spe
 ### 7.2 实测结论
 
 - `tinyplay` 直占 ALSA 会阻塞（audio_service 已占用）；`audio_track_*` 实测 8000/16000/32000 Hz 全部 `FX_OK/FX_DONE`，与 TTS 共存。
-- `start.swf` 含 2 个 StartSound + 96 个 SoundStreamBlock 内嵌流音频；`shut_down.swf` 无音轨，告别音来自 `quit.wav`。
+- `start.swf` 含内嵌流音频（SoundStreamBlock，106 帧 @24fps ≈ 4.4s）；**修订（2026-12-22 09:05 实测 SWF tag 解析）**：`shut_down.swf` 同样带 SoundStreamHead/Block（111 帧 ≈ 4.6s），并非旧结论所称"无音轨"，告别音另由 `quit.wav` 提供；`recognize.swf` 80 帧 ≈ 3.3s 无音频。
 - 原厂 `libcommonui.so` 引用 `/usr/local/resource/say_hi_wav/tts_hi_%d.wav`、`SAY_HI`、`/usr/local/resource/key_tones/keytone1.wav`，调用 `sound_sys_tone_play`（定义于 `libmsg_server_api.so`）。
 - 未采用方案 C（SIGSTOP 恢复原厂 SWF）：需推翻 S1/S2 bind 架构并重跑全量回归，成本高；当前自绘降级已覆盖可见/可闻体验。
+- **原厂 SWF 对齐决策（2026-12-22 09:10，用户确认）**：原厂动画链为 `libeasy_swf.so`(5KB) → `flash_control_init` → `dlopen("libmmmfp.so")`(1.4MB swfdec) → `swfdec_open/cmd/push_event`，依赖 `libapplib.so` timer/`quit_app` 与 `libgui.so` 画布；原厂 launcher 在 `.text` `0x150c0/0x150d8`（poweroff）与 `0x15750/0x15768`（poweron）调 `easy_swf_open/play`，`0x15924` 轮询 `easy_swf_get_status()==1`。**决定不对齐**：libmmmfp 1.4MB + 解码缓冲会破坏 stub ~568KB 内存优势；需引入 applib/gui 消息循环且 `easy_swf_play` 失败会调 `quit_app` 杀进程；SWF 内嵌音轨会与已校准的原厂 `sound_sys_tone_play` 通道叠加。保留并增强自绘动画。
+- **物理关机键链路**：`msg_server._onoff_key_proc` 捕获 onoff 长按（dmesg `_key_get_input_event_drv_keyval 244 1/2`、`onoff long pressed`）并广播给原厂 launcher；stub 替换 launcher 后链路断，改为 stub 直读 `/dev/input/event0` 检测 KEY_POWER(116)/244 长按 ≥1.2s 触发 `fx_shutdown_start()`。MCP 关机路径则去掉 `fx_event_notify("shutdown")`，只保留 sair TTS 告别语，消除与 `quit.wav` 重叠。
 
 ---

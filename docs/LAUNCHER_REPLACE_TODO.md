@@ -394,6 +394,11 @@
   - **CI**：run `50936008015` 成功，launcher md5 `5493325d`（`e_flags=0x05000200`），sair 未变。
   - **真机验证**（`dmesg` `FX_OK`→`FX_DRAIN:left=0`→`FX_DONE` 时长与音频实际时长一致，`written=全部采样`，无 `FX_ERR`、无自激）：开机 `tts_hi_5` 0.895s（音频 0.869s）、唤醒 `tts_hi_0` 0.994s（0.835s）、关机 `quit.wav` 3.426s（3.276s）；待用户复听确认主观听感。
   - **测试干扰说明**：排查中曾用 `mp_cli pcm <rate>` 以 8000/16000/24000/32000/48000 播同一份 32kHz 数据做采样率对比，非 32000 的几组刻意变速变调，属测试声、非正式音效；临时文件已清理，音量恢复 12。
+- **✅ 音质根治（2026-12-22 08:40，用户三次复听仍刺耳）**：实测 `audio_get_playback_sample_rate()=48000`，原生 WAV 为 32000/16000，自造 `audio_track_*` 触发 1.5×/3× 重采样混叠。`sound_fx.c` 改用原厂 `libmsg_server_api.so!sound_sys_tone_play(path)`（CI `50937184749`，launcher md5 `bb8e569d`），用户复听确认不刺耳、开机与唤醒音效已区分。
+- **✅ 关机键链路与重叠修复 + 动画决策（2026-12-22 09:10，用户拍板按方案改 1、2）**：
+  - 物理关机键：`msg_server._onoff_key_proc` 捕获 onoff 长按广播给原厂 launcher，stub 替换后链路断；`launcher_stub.c` 新增 `power_key_poll()` 直读 `/dev/input/event0`，检测 KEY_POWER(116)/244 长按 ≥1.2s 触发 `fx_shutdown_start()`（quit.wav + 自绘关机横幅），版本 1.2.0→1.2.1。
+  - MCP 关机重叠：`platform_power.c` 去掉 `fx_event_notify("shutdown")`，只保留 sair TTS 告别语，消除 quit.wav 与 TTS 双路重叠；`quit.wav` 仅由物理按键关机触发。
+  - 原厂 SWF 动画决策：**不对齐**（libmmmfp.so 1.4MB + applib/gui 消息循环破坏 stub ~568KB 内存优势，SWF 内嵌音轨与已校准原厂 WAV 通道冲突），保留自绘动画；详见 RESEARCH §7.2。
 
 ---
 

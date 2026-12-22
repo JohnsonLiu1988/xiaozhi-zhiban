@@ -3,7 +3,9 @@
  * @brief 平台电源/音效封装实现（白名单隔离层，见 platform_power.h）
  */
 #include "platform_power.h"
-#include "api_server.h"         /* fx_event_notify (T5.8) */
+/* T5.8 修订：MCP 关机不再调 fx_event_notify("shutdown") 播 quit.wav ——
+ * sair 自身已有 TTS 告别语（"关机啦，晚安～"），两路提示音重叠；
+ * quit.wav 与自绘关机动画改由 launcher_stub 的物理电源键长按检测触发。 */
 #include "plog.h"
 #include "reverse/applib_api.h" /* broadcast_msg */
 
@@ -243,7 +245,6 @@ int platform_power_shutdown_elegant(void)
     *(int *)(msg + 4) = 200; /* 子码: 定时关机到期 */
     int ret = broadcast_msg(msg);
     PLOG_I("PW", "已广播 MSG_SHORTCUT_POWER(63,200), 弹窗+动画+关机 (ret=%d)", ret);
-    fx_event_notify("shutdown"); /* T5.8: stub 自绘关机横幅 + quit.wav */
 
     pthread_t tid;
     pthread_attr_t attr;
