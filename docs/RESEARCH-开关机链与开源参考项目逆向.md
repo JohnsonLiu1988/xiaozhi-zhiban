@@ -250,5 +250,40 @@ stub sound_fx.c ── audio_track_* ──> audio_service (pid 176) ──> spe
 - 未采用方案 C（SIGSTOP 恢复原厂 SWF）：需推翻 S1/S2 bind 架构并重跑全量回归，成本高；当前自绘降级已覆盖可见/可闻体验。
 - **原厂 SWF 对齐决策（2026-12-22 09:10，用户确认）**：原厂动画链为 `libeasy_swf.so`(5KB) → `flash_control_init` → `dlopen("libmmmfp.so")`(1.4MB swfdec) → `swfdec_open/cmd/push_event`，依赖 `libapplib.so` timer/`quit_app` 与 `libgui.so` 画布；原厂 launcher 在 `.text` `0x150c0/0x150d8`（poweroff）与 `0x15750/0x15768`（poweron）调 `easy_swf_open/play`，`0x15924` 轮询 `easy_swf_get_status()==1`。**决定不对齐**：libmmmfp 1.4MB + 解码缓冲会破坏 stub ~568KB 内存优势；需引入 applib/gui 消息循环且 `easy_swf_play` 失败会调 `quit_app` 杀进程；SWF 内嵌音轨会与已校准的原厂 `sound_sys_tone_play` 通道叠加。保留并增强自绘动画。
 - **物理关机键链路**：`msg_server._onoff_key_proc` 捕获 onoff 长按（dmesg `_key_get_input_event_drv_keyval 244 1/2`、`onoff long pressed`）并广播给原厂 launcher；stub 替换 launcher 后链路断，改为 stub 直读 `/dev/input/event0` 检测 KEY_POWER(116)/244 长按 ≥1.2s 触发 `fx_shutdown_start()`。MCP 关机路径则去掉 `fx_event_notify("shutdown")`，只保留 sair TTS 告别语，消除与 `quit.wav` 重叠。
+- **§7.1 示意更新（T5.8.2 后）**：物理键走 `quit.wav` + 3.8s 后 `/sbin/poweroff -f`；MCP 走 `shutdown_screen`（无 `quit.wav`）+ 5s 后 `/sbin/poweroff -f`，物理键与 MCP 两路实测均闭环。
+
+---
+
+## 八、T5.2 系统弹窗：只读调研与路线建议（2026-12-22）
+
+> 触发：T5.3 三项面板实测通过后，按 TODO 顺序推进下一项 P2「系统弹窗（低电/升级/告警）」。本轮仅调研，不改设备二进制。
+
+### 8.1 原厂弹窗链路（静态逆向证据）
+
+| 环节 | 实体 | 证据 |
+|---|---|---|
+| 数据源 | `/sys/class/power_supply/battery/{capacity,status,voltage_now,current_now,charge_type,temp}`、`/sys/monitor/usb_port/status/charger_connected` | 实测 `capacity=100`、`status=Full`、`voltage_now=4177000`、`charger_connected=1` |
+| 广播者 | `/usr/bin/msg_server` | 含 `[msg_server] MSG_LOW_VOLTAGE vol:%d`、`cnt:%d vol:%d`、上述 sysfs 路径与 `_broadcast_msg`；`broadcast_msg` PLT `0x11f14`，5 处调用中消息号常量 `0x1a9` 多次出现（具体 MSG_LOW_VOLTAGE 编号尚未最终确认） |
+| 弹窗渲染 | `/usr/lib/libcommonui.so` | 符号 `msgbox_proc_sys` / `msgbox_create` / `msgbox_load_style` / `msgbox_paint` / `g_msgbox`；字符串 `MSG_LOW_VOLTAGE to create obj`、`get resource group MSGBOX_RESGROUP failed!`、`power_get_battery_voltage/cap`、`power_get_charge_status`；`msgbox_proc_sys` 处理 `msg63/子码200` → `msgbox(40,5,7)`（定时关机弹窗，已由 T5.8 绕开） |
+| 接收者 | 原厂 `/usr/bin/launcher` | 由 `applib_init` + `get_msg` 消息循环调用 `msgbox_proc_sys`；stub 替换后弹窗主体消失 |
+
+**关键架构事实**：stub **已经具备 `applib_init(argc, argv)` + `get_msg(buf)` 消息循环**（`launcher_stub.c` 行 1971/1982，`handle_msg` 处理 `0x233` 字幕与 `0x231` 清屏）。因此接入 applib 广播**不需要重建消息循环**，只需扩展 `handle_msg`；难度由「高」降为「中」。
+
+### 8.2 三参考项目做法对比
+
+| 项目 | 实现 | 可借鉴点 |
+|---|---|---|
+| `xiaohua-os` / `xiaohua-ui` | 直接轮询 sysfs（`capacity` / `voltage_now` / `current_now` / `status` / `charge_type` / `temp` / `real_capacity`），持久化 `/var/upgrade/ui_power.json`；`standby` 含 `low_bat_guard`、`low_bat_warned`、`crit_countdown_sec`、`auto_poweroff_min`、`bat_off_sec`/`ac_off_sec`；Web UI 显示电量与充电状态 | **低风险折中范本**：不依赖 applib 消息号，用 `low_bat_warned` 防重复告警 + 临界倒计时 |
+| `zhiban-ui` | `app_sysmon.c` 仅绘制电池电量条，`app_settings.c` 提供安全关机/睡眠按钮，无系统弹窗 | 状态区展示即可，不做弹窗 |
+| `xiaozhi-zhiban-1x` | `xwebd.c` 诊断项读电量/电池电压，无弹窗 | 无 |
+
+### 8.3 路线对比与推荐
+
+| 路线 | 做法 | 优点 | 风险/成本 | 结论 |
+|---|---|---|---|---|
+| **A 低风险折中（推荐）** | 参照 `xiaohua-ui`：stub `ui_thread` 1s 轮询 sysfs，低电（如 ≤20% 且未充电）或充电状态变化时自绘顶部提示条（避开字幕区），`low_bat_warned` 去重、临界倒计时；面板侧显示电量/升级提醒 | 不改消息循环、不需逆向资源组、无 CI 之外风险；参考项目已验证 | 与原厂弹窗文案/样式不完全一致 | ✅ 建议采用 |
+| **B 完整逆向对齐** | 在 `handle_msg` 扩展 `MSG_LOW_VOLTAGE` 等消息号，复现 `msgbox_proc_sys` + `MSGBOX_RESGROUP` 文案与样式 | 观感与原生一致 | 需先抓包确认消息号与弹窗资源文案，引入 libcommonui 样式/资源组依赖；可能重新引入 applib 弹窗与字幕争抢 | 备选，工作量中等 |
+
+**待用户决策**：是否按路线 A 实施 T5.2（需 CI 编译 + 部署一版，重启验证）；或先保持现状待有明确弹窗触发场景再做。
 
 ---
