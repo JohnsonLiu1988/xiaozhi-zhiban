@@ -34,7 +34,7 @@ extern int applib_unregister_app(const char *appname);
 #define FB_PAN_DISPLAY_IOCTL 0x4606
 #define FB_LCD_ENABLE_IOCTL 0x4611 /* 厂商 swc_enable_lcd(1) 用的开屏 ioctl，参数 0=enable */
 #define SUBTITLE_MAX 240
-#define STUB_VERSION "1.4.3" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
+#define STUB_VERSION "1.4.4" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
 
@@ -835,10 +835,13 @@ static void status_volume(char *out, int n)
     else snprintf(out, n, "VOL:%d", v);
 }
 
-/* ---- SD background image: /mnt/card/background/bg.bmp (800x480 24/32bpp BMP) ----
+/* ---- Background image: /var/upgrade/background/bg.bmp (800x480 24/32bpp BMP) ----
  * mmap 读取避免占堆内存；每秒检查文件 mtime，面板上传/删除后自动切换，
- * 文件不存在或格式不支持时回退默认深色背景。 */
-#define BG_DIR "/mnt/card/background"
+ * 文件不存在或格式不支持时回退默认深色背景。
+ * 2026-12-22：从 /mnt/card/background 迁到 /var/upgrade/background——
+ * 本设备 mmc0 是 SDIO WiFi 模块（无存储卡），/mnt/card 只是 nand0p5 的 bind mount、
+ * reboot 即丢失；/var/upgrade 是持久分区，主题/背景/待机配置放这里才可靠。 */
+#define BG_DIR "/var/upgrade/background"
 #define BG_PATH BG_DIR "/bg.bmp"
 /* 屏保照片轮播目录：面板上传 800x480 BMP，launcher 进入屏保时按文件名序轮播 */
 #define SAVER_DIR BG_DIR "/saver"
@@ -886,11 +889,10 @@ static void bg_unload(void)
 
 static void bg_mkdir_if_card(void)
 {
-    if (access("/mnt/card", F_OK) == 0) {
-        mkdir(BG_DIR, 0755);
-        mkdir(SAVER_DIR, 0755);
-        mkdir("/mnt/card/fonts", 0755);
-    }
+    /* /var/upgrade 是持久分区，直接建资源目录；字体目录保留 SD/upgrade 两处兼容 */
+    mkdir(BG_DIR, 0755);
+    mkdir(SAVER_DIR, 0755);
+    if (access("/mnt/card", F_OK) == 0) mkdir("/mnt/card/fonts", 0755);
 }
 
 /* 扫描屏保照片目录（按文件名排序），返回是否有变化 */
@@ -1022,7 +1024,7 @@ static void bg_render(void)
     }
 }
 
-/* ---- 主题配置 /mnt/card/background/theme.txt ----
+/* ---- 主题配置 /var/upgrade/background/theme.txt ----
  * 每行一条：全局 `shadow R G B`（默认阴影色）；各区域 `key_color R G B`、`key_scale N`（字号）、
  * `key_shadow 0|1`（是否加阴影）、`key_shadow_color R G B`（该区域阴影色，缺省用全局）。
  * key ∈ clock/date/status/sub/label/wait/foot/osd。
@@ -1197,13 +1199,13 @@ static void theme_reload_if_changed(void)
     logmsg("theme loaded fg=%d sh=%d sub=%d clock=%d/%d", g_theme_fg, sh, zone_scale(Z_SUB), zone_scale(Z_CLOCK), zone_shadow(Z_CLOCK));
 }
 
-/* ---- 待机配置 /mnt/card/background/standby.txt ----
+/* ---- 待机配置 /var/upgrade/background/standby.txt ----
  * mode N: 0=关闭待机 1=仅屏保 2=先屏保再熄屏(默认) 3=仅熄屏
  * standby_min N: 无操作进入待机分钟数（默认 1）
  * screenoff_min N: 屏保后多久熄屏分钟数（默认 5，仅 mode=2 使用）
  * saver_sec N: 屏保照片轮播间隔秒数（默认 30，5-3600）
  * saver_order seq|rand: 轮播顺序（默认 seq=按文件名顺序；rand=随机且不连续重复）
- * 屏保：有 /mnt/card/background/saver/*.bmp 时全屏轮播照片，否则黑底大时钟+日期；
+ * 屏保：有 /var/upgrade/background/saver/*.bmp 时全屏轮播照片，否则黑底大时钟+日期；
  * 熄屏：黑屏 + 背光调 0；字幕/状态/音量 OSD 变化即视为操作并唤醒。 */
 #define STANDBY_PATH BG_DIR "/standby.txt"
 #define BL_BRIGHT_PATH "/sys/class/backlight/owl_backlight/brightness"
@@ -1862,7 +1864,7 @@ static void settings_draw(void)
     {
         char sb[64] = "默认 1 分钟";
         char buf[256] = {0};
-        int fd = open("/mnt/card/background/standby.txt", O_RDONLY);
+        int fd = open(STANDBY_PATH, O_RDONLY);
         if (fd >= 0) {
             int n = (int)read(fd, buf, sizeof(buf) - 1); close(fd);
             if (n > 0) {
