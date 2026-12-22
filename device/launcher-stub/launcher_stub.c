@@ -34,7 +34,7 @@ extern int applib_unregister_app(const char *appname);
 #define FB_PAN_DISPLAY_IOCTL 0x4606
 #define FB_LCD_ENABLE_IOCTL 0x4611 /* 厂商 swc_enable_lcd(1) 用的开屏 ioctl，参数 0=enable */
 #define SUBTITLE_MAX 240
-#define STUB_VERSION "1.5.3" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
+#define STUB_VERSION "1.5.4" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
 
@@ -398,7 +398,10 @@ static void ic_end(void)
 }
 
 /* 图标类型：在 32x32 设计画布上定义，按 size 等比缩放 */
-enum { IC_WIFI = 0, IC_BATTERY, IC_MIC, IC_GEAR, IC_BACK, IC_SUN, IC_SPEAKER };
+enum { IC_WIFI = 0, IC_BATTERY, IC_MIC, IC_GEAR, IC_BACK, IC_SUN, IC_SPEAKER,
+       IC_BATTERY_LVL, IC_WIFI_LVL };
+/* 动态图标的级别，由调用前设置：电池=电量百分比(0..100)，WiFi=信号格数(0..3) */
+static int g_icon_level = 0;
 
 static void fb_icon_v(int ox, int oy, int size, uint16_t color, int type)
 {
@@ -464,6 +467,36 @@ static void fb_icon_v(int ox, int oy, int size, uint16_t color, int type)
         ic_seg(IX(17), IX(24), IX(11), IX(19), IW(1));
         ic_seg(IX(11), IX(19), IX(7),  IX(19), IW(1));
         break;
+    case IC_BATTERY_LVL: {
+        /* 外框固定 + 正极；内部按电量百分比填充 4 段（每段 25%）。
+         * 低电量(<20%)由调用方传入红色 0xF800 作整体警示色。 */
+        int pct = g_icon_level;
+        int segs = pct < 0 ? 0 : (pct + 24) / 25; /* 0..4 */
+        ic_seg(IX(4), IX(9),  IX(26), IX(9),  IW(1));
+        ic_seg(IX(4), IX(9),  IX(4),  IX(23), IW(1));
+        ic_seg(IX(4), IX(23), IX(26), IX(23), IW(1));
+        ic_seg(IX(26), IX(9), IX(26), IX(23), IW(1));
+        ic_seg(IX(28), IX(14), IX(28), IX(18), IW(1));
+        for (i = 0; i < segs && i < 4; i++)
+            ic_seg(IX(7 + i * 5), IX(13), IX(7 + i * 5), IX(19), IW(2));
+        break;
+    }
+    case IC_WIFI_LVL: {
+        /* 按信号格数(0..3)画同心弧：满格 3 层，递减只画内层；断连画底部圆点+斜杠 */
+        int bars = g_icon_level;
+        if (bars < 0) bars = 0;
+        if (bars > 3) bars = 3;
+        if (bars == 0) {
+            ic_seg(IX(16), IX(24), IX(16), IX(24), IW(2)); /* 仅圆点 */
+            ic_seg(IX(9),  IX(9),  IX(23), IX(23), IW(1)); /* 断连斜杠 */
+        } else {
+            if (bars >= 3) ic_arc_dir(IX(16), IX(22), IX(13), -10, -6, 10, -6, IW(1));
+            if (bars >= 2) ic_arc_dir(IX(16), IX(22), IX(9),  -9, -5,  9, -5, IW(1));
+            ic_arc_dir(IX(16), IX(22), IX(5),  -7, -3,  7, -3, IW(1));
+            ic_seg(IX(16), IX(24), IX(16), IX(24), IW(2));
+        }
+        break;
+    }
     default:
         break;
     }
@@ -472,13 +505,19 @@ static void fb_icon_v(int ox, int oy, int size, uint16_t color, int type)
 #undef IW
 }
 
-/* 兼容原调用点：设置中心顶栏/卡片内 12px 线性图标 */
-static void fb_icon_wifi(int x, int y, uint16_t c)     { fb_icon_v(x, y, 20, c, IC_WIFI); }
-static void fb_icon_battery(int x, int y, uint16_t c)  { fb_icon_v(x, y, 20, c, IC_BATTERY); }
-static void fb_icon_mic(int x, int y, uint16_t c)      { fb_icon_v(x, y, 20, c, IC_MIC); }
+/* 静态小图标：设置中心连接状态卡仍用齿轮 */
 static void fb_icon_gear(int x, int y, uint16_t c)     { fb_icon_v(x, y, 20, c, IC_GEAR); }
-static void fb_icon_back(int x, int y, uint16_t c)     { fb_icon_v(x, y, 20, c, IC_BACK); }
-static void fb_icon_sun(int x, int y, uint16_t c)      { fb_icon_v(x, y, 20, c, IC_SUN); }
+/* 动态图标：先设级别再画；低电量电池整体转红警示 */
+static void fb_icon_battery_lvl(int x, int y, int size, uint16_t c, int pct)
+{
+    g_icon_level = pct;
+    fb_icon_v(x, y, size, (pct >= 0 && pct < 20) ? 0xF800 : c, IC_BATTERY_LVL);
+}
+static void fb_icon_wifi_lvl(int x, int y, int size, uint16_t c, int bars)
+{
+    g_icon_level = bars;
+    fb_icon_v(x, y, size, c, IC_WIFI_LVL);
+}
 
 /* 卡片底 + 发丝边（只画外圈，不涂黑内部） */
 static void ui_card(int x, int y, int w, int h, uint16_t fill, uint16_t edge)
@@ -775,6 +814,55 @@ static void status_battery(char *out, int n)
         snprintf(out, n, "BAT:%s%%", b);
     else
         snprintf(out, n, "BAT:--");
+}
+
+/* S5.1 实时图标数据源：电量百分比(0..100, -1=未知) 与 WiFi 信号格数(0..3)。
+ * 电量直接读 sysfs；RSSI 经 signal_poll 取，5s 节流避免每秒 fork。 */
+static int battery_pct(void)
+{
+    char b[16];
+    if (read_trim("/sys/class/power_supply/battery/capacity", b, sizeof(b)) > 0)
+        return atoi(b);
+    return -1;
+}
+
+static int g_rssi = -127;          /* dBm，-127=未知/断连 */
+static uint64_t g_rssi_ts = 0;
+static int wifi_rssi(void)
+{
+    uint64_t now = mono_ms();
+    if (now - g_rssi_ts < 5000) return g_rssi;
+    g_rssi_ts = now;
+    char b[16];
+    /* 断连时不必要 poll */
+    if (read_trim("/sys/class/net/wlan0/operstate", b, sizeof(b)) <= 0 || strcmp(b, "up") != 0) {
+        g_rssi = -127;
+        return g_rssi;
+    }
+    FILE *fp = popen("wpa_cli -i wlan0 -p /var/run/wpa_supplicant signal_poll 2>/dev/null", "r");
+    if (fp) {
+        char line[128];
+        while (fgets(line, sizeof(line), fp)) {
+            int v;
+            if (strncmp(line, "RSSI=", 5) == 0 && sscanf(line + 5, "%d", &v) == 1) {
+                g_rssi = v;
+                break;
+            }
+        }
+        pclose(fp);
+    }
+    return g_rssi;
+}
+
+/* RSSI(dBm) -> 信号格数 0..3：-60 以上满格，-70/-80 递减，断连 0 */
+static int wifi_bars(void)
+{
+    int r = wifi_rssi();
+    if (r >= -60) return 3;
+    if (r >= -70) return 2;
+    if (r >= -80) return 1;
+    if (r > -127) return 1; /* 极弱仍连着，保底 1 格 */
+    return 0;
 }
 
 static void status_sair(char *out, int n)
@@ -2058,15 +2146,13 @@ static void settings_draw(void)
     g_draw_shadow = 0;
     fb_fill(BG);
 
-    /* 顶栏 64px：返回键 + 标题「设置」 + 电量/亮度图标 */
+    /* 顶栏 64px：只留标题「设置」（S5.2 精简：移除返回/电量/亮度图标，
+     * 左上角保留隐形返回热区，避免用户卡在设置页；退出也可用 HOME 键或超时）。 */
     fb_rect(0, 0, UI_W, 64, g_pal.topbar);
     fb_rect(0, 63, UI_W, 1, EDGE);
     g_set_back_x0 = 16; g_set_back_y0 = 8; g_set_back_x1 = 64; g_set_back_y1 = 56;
-    fb_icon_back(24, 24, INK);
     /* 标题中文「设置」：gb2312 点阵字库，28px（顶栏 64px 内垂直居中） */
-    fb_subtitle(80, 18, 240, 1, INK, 28, "设置");
-    fb_icon_battery(700, 24, INK);
-    fb_icon_sun(750, 24, INK);
+    fb_subtitle(28, 18, 240, 1, INK, 28, "设置");
 
     /* 分区：网络 */
     fb_subtitle(28, 78, 400, 1, ACCENT, 16, "网络");
@@ -2075,7 +2161,10 @@ static void settings_draw(void)
     g_set_wifi_x0 = gx;          g_set_wifi_y0 = gy;
     g_set_wifi_x1 = gx + cw;     g_set_wifi_y1 = gy + ch;
     ui_card(gx, gy, cw, ch, CARD, EDGE);
-    fb_icon_wifi(gx + 18, gy + 20, ACCENT);
+    {
+        int bars = wifi_bars();
+        fb_icon_wifi_lvl(gx + 18, gy + 20, 20, bars ? ACCENT : MUTED, bars);
+    }
     char line[96];
     snprintf(line, sizeof(line), "WiFi  %s", g_wifi_dlg_ssid[0] ? g_wifi_dlg_ssid : "未连接");
     fb_subtitle(gx + 44, gy + 16, cw - 64, 1, INK, 20, line);
@@ -3597,17 +3686,20 @@ static void draw_ui(void)
     const int CX0 = 24, CX1 = 412, CY0 = 124, CY1 = 214;
     uint16_t card_fill = g_pal.card, card_edge = g_pal.edge, accent = g_pal.accent;
 
-    /* 卡1 WiFi（可点 → 设置中心） */
+    /* 卡1 WiFi（可点 → 设置中心）：图标按实时信号格数绘制 */
     ui_card(CX0, CY0, CARD_W, CARD_H, card_fill, card_edge);
-    fb_icon_v(CX0 + 16, CY0 + 24, 32, accent, IC_WIFI);
+    {
+        int bars = wifi_bars();
+        fb_icon_wifi_lvl(CX0 + 16, CY0 + 24, 32, bars ? accent : g_pal.muted, bars);
+    }
     const char *wlabel = wifi + 5; /* 去 "WIFI:" */
     fb_subtitle(CX0 + 62, CY0 + 10, CARD_W - 76, 1, g_pal.ink, 18, wlabel);
     fb_subtitle(CX0 + 62, CY0 + 42, CARD_W - 76, 1, g_pal.muted, 14, "WiFi, 点击设置");
     g_wifi_hot_x0 = CX0; g_wifi_hot_y0 = CY0; g_wifi_hot_x1 = CX0 + CARD_W; g_wifi_hot_y1 = CY0 + CARD_H;
 
-    /* 卡2 电池（只读） */
+    /* 卡2 电池（只读）：图标按实时电量百分比填充，低电量红色 */
     ui_card(CX1, CY0, CARD_W, CARD_H, card_fill, card_edge);
-    fb_icon_v(CX1 + 16, CY0 + 24, 32, accent, IC_BATTERY);
+    fb_icon_battery_lvl(CX1 + 16, CY0 + 24, 32, accent, battery_pct());
     const char *batv = bat + 4; /* 去 "BAT:" */
     fb_subtitle(CX1 + 62, CY0 + 10, CARD_W - 76, 1, g_pal.ink, 18, batv);
     fb_subtitle(CX1 + 62, CY0 + 42, CARD_W - 76, 1, g_pal.muted, 14, "电池电量");
