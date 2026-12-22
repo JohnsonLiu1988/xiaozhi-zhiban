@@ -33,7 +33,7 @@ extern int applib_unregister_app(const char *appname);
 #define FB_PAN_DISPLAY_IOCTL 0x4606
 #define FB_LCD_ENABLE_IOCTL 0x4611 /* 厂商 swc_enable_lcd(1) 用的开屏 ioctl，参数 0=enable */
 #define SUBTITLE_MAX 240
-#define STUB_VERSION "1.2.8" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
+#define STUB_VERSION "1.2.9" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
 
@@ -1631,8 +1631,13 @@ static int screen_wake_gesture(void)
  * 而不向 sair 广播 0x39。stub 直读 event2 捕获该键，点亮屏幕并写入 sair
  * 已支持的 /tmp/xiaozhi_wakeup_trigger，直接拉起语音会话。 */
 #define TOP_TOUCH_KEY_CODE 167
+#define WIFI_ENTRY_KEY_CODE 102 /* HOME「O」键：长按 1.5s 打开 WiFi 设置弹窗 */
+#define WIFI_ENTRY_HOLD_MS 1500
 static int g_top_fd = -1;
 static uint64_t g_top_last_ms = 0;
+static int g_wifi_key_down = 0;        /* HOME 键当前是否按住 */
+static uint64_t g_wifi_key_down_ms = 0;
+static int g_wifi_key_fired = 0;       /* 本次按下是否已触发弹窗 */
 static void wakeup_trigger_from_off(void)
 {
     int fd = open("/tmp/xiaozhi_wakeup_trigger", O_WRONLY | O_CREAT | O_TRUNC, 0644);
@@ -1657,8 +1662,23 @@ static void top_touch_poll(void)
             uint16_t code = (uint16_t)(ev[off + 10] | (ev[off + 11] << 8));
             int32_t val = (int32_t)((uint32_t)ev[off + 12] | ((uint32_t)ev[off + 13] << 8) |
                           ((uint32_t)ev[off + 14] << 16) | ((uint32_t)ev[off + 15] << 24));
-            if (type != 1 || code != TOP_TOUCH_KEY_CODE || val != 1) continue;
+            if (type != 1) continue;
             uint64_t now = mono_ms();
+            /* HOME「O」长按 = 设备端进入 WiFi 设置的入口（sair 对 HOME 长按无额外语义，
+             * 音量键有连续调节、顶部键有唤醒 toggle，都不适合复用） */
+            if (code == WIFI_ENTRY_KEY_CODE) {
+                if (val == 1) {
+                    if (!g_wifi_key_down) {
+                        g_wifi_key_down = 1;
+                        g_wifi_key_down_ms = now;
+                        g_wifi_key_fired = 0;
+                    }
+                } else if (val == 0) {
+                    g_wifi_key_down = 0;
+                }
+                continue;
+            }
+            if (code != TOP_TOUCH_KEY_CODE || val != 1) continue;
             if (now - g_top_last_ms < 500) continue;
             g_top_last_ms = now;
             if (screen_wake_gesture()) {
@@ -1668,6 +1688,17 @@ static void top_touch_poll(void)
             }
         }
     }
+}
+
+/* HOME 键长按时长检查：由 ui_thread 每 200ms 调一次，避免在主线程 get_msg 里做 */
+static void wifi_entry_tick(void)
+{
+    if (!g_wifi_key_down || g_wifi_key_fired) return;
+    if (mono_ms() - g_wifi_key_down_ms < WIFI_ENTRY_HOLD_MS) return;
+    g_wifi_key_fired = 1;
+    if (g_native_dialog_active) return; /* 弹窗已开着，不重复打开 */
+    wifi_dlg_open();
+    logmsg("wifi dialog opened by HOME long press");
 }
 
 /* 熄屏态补唤醒：供 0x39 IPC 与 event2 顶部触摸共用 */
@@ -1979,7 +2010,7 @@ static void draw_ui(void)
         for (int i = 0; i < sub_n; i++)
             base += sub_flow(40, 216, UI_W - 80, 440, lh, c, px, s_ascii, sub_lines[i], base, top_row);
     } else {
-        const char *hint = "点按顶部触摸或智伴智伴语音唤醒";
+        const char *hint = "点按顶部或说智伴智伴唤醒 · 长按 O 键进入 WiFi 设置";
         zone_apply(Z_WAIT);
         fb_text_center(216, 440, zone_color(Z_WAIT), zone_scale(Z_WAIT), hint);
     }
@@ -2071,7 +2102,8 @@ static void *ui_thread(void *arg)
         sub_clear_tick();
         int vchg = vol_osd_poll();
         key_activity_poll();              /* T5.6: HOME 键等活动信号 */
-        top_touch_poll();                 /* 熄屏顶部触摸区：点亮 + 唤醒助手 */
+        top_touch_poll();                 /* 熄屏顶部触摸区：点亮 + 唤醒助手 + HOME 长按 */
+        wifi_entry_tick();                /* HOME 长按 1.5s → 设备端打开 WiFi 设置弹窗 */
         fx_event_poll();                  /* T5.8: 唤醒/关机音效事件 + WiFi 弹窗触发 */
         power_key_poll();                 /* T5.8: 物理电源键长按触发关机音效/动画 */
         int vol_evt = g_vol_evt; /* 仅新音量事件算操作，OSD 到期不算 */
