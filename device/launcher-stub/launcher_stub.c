@@ -709,6 +709,7 @@ static void wifi_dlg_open(void);
 static char g_wifi_dlg_ssid[24]; /* 设置中心 WiFi 卡副标题复用 */
 static char g_wifi_dlg_ip[20];
 static void settings_open(void);
+static void wifi_dlg_collect(void);
 
 static uint64_t mono_ms(void)
 {
@@ -1595,6 +1596,7 @@ static void settings_open(void)
     g_settings_until_ms = mono_ms() + SETTINGS_MS;
     g_native_dialog_active = 1;
     g_key_evt = 0; /* 丢弃触发本次长按的 key_activity，避免同轮被 settings_tick 秒关 */
+    wifi_dlg_collect(); /* 刷新 WiFi 卡的 SSID/IP 副标题 */
     if (!owner_is_active() && bl_get() == 0) bl_set(200);
     logmsg("settings opened");
 }
