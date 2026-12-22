@@ -1631,7 +1631,10 @@ static void settings_step_button(int x, int y, int w, int h, const char *label,
 {
     ui_card(x, y, w, h, 0x0841, 0x2945);
     *hx0 = x; *hy0 = y; *hx1 = x + w; *hy1 = y + h;
-    fb_text_center(y, y + h, 0xFFFF, 20, label);
+    /* 用 fb_ascii 直接画 ± 号居中（fb_text_center 传的是垂直区间，不适合小按钮） */
+    int sc = 3;
+    int gw = (int)strlen(label) * 6 * sc - sc;
+    fb_ascii(x + (w - gw) / 2, y + (h - 7 * sc) / 2, sc, 0xFFFF, label);
 }
 
 static void settings_close(const char *why)
