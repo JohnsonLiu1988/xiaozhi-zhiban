@@ -2319,7 +2319,8 @@ static void wifi_page_keyboard(void)
     fb_rect(bx + 24, by + 84, 672, 36, 0x0820);
     fb_rect(bx + 24, by + 84, 672, 1, 0x5AEB);
     fb_rect(bx + 24, by + 119, 672, 1, 0x5AEB);
-    fb_subtitle(bx + 34, by + 90, 600, 1, 0xFFFF, 16, shown);
+    /* 密码均为 ASCII：fb_ascii scale=2 画，掩码 * 更清晰 */
+    fb_ascii(bx + 34, by + 92, 2, 0xFFFF, shown);
     /* 功能键：显示/隐藏、返回 */
     ui_card(590, by + 56, 100, 26, 0x0841, 0x2945);
     fb_text_box(590, by + 56, 100, 26, 0xBDF7, 12, g_wifi_kb_masked ? "显示" : "隐藏");
@@ -2354,11 +2355,11 @@ static void wifi_page_keyboard(void)
     /* 功能键行 */
     const int fy = ky0 + 3 * (kh + cg) + 4;
     struct { const char *lab; unsigned char fn; int w; } fkeys[] = {
-        {"Del", KB_FN_DEL, 90}, {"Clr", KB_FN_CLR, 90}, {"Space", KB_FN_SPACE, 110},
-        {"A/a", KB_FN_SHIFT, 90}, {"123", KB_FN_NUM, 90}, {"Sym", KB_FN_SYMBOL, 90},
+        {"Del", KB_FN_DEL, 80}, {"Clr", KB_FN_CLR, 80}, {"Space", KB_FN_SPACE, 100},
+        {"A/a", KB_FN_SHIFT, 80}, {"123", KB_FN_NUM, 80}, {"Sym", KB_FN_SYMBOL, 80},
         {"连接", KB_FN_OK, 110}, {"返回", KB_FN_BACK, 90},
     };
-    int fx = 30;
+    int fx = 29;
     for (unsigned i = 0; i < sizeof(fkeys)/sizeof(fkeys[0]); i++) {
         ui_card(fx, fy, fkeys[i].w, kh, 0x0841, fkeys[i].fn == KB_FN_OK ? 0x07FF : 0x2945);
         fb_text_box(fx, fy, fkeys[i].w, kh, fkeys[i].fn == KB_FN_OK ? 0x07FF : 0xBDF7, 13, fkeys[i].lab);
