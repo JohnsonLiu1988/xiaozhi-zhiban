@@ -34,7 +34,7 @@ extern int applib_unregister_app(const char *appname);
 #define FB_PAN_DISPLAY_IOCTL 0x4606
 #define FB_LCD_ENABLE_IOCTL 0x4611 /* 厂商 swc_enable_lcd(1) 用的开屏 ioctl，参数 0=enable */
 #define SUBTITLE_MAX 240
-#define STUB_VERSION "1.5.5" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
+#define STUB_VERSION "1.5.6" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
 
@@ -3217,9 +3217,7 @@ static int g_tp_raw_x = 0, g_tp_raw_y = 0, g_tp_have_xy = 0;
 static int g_tp_min_x = 0, g_tp_max_x = 799, g_tp_min_y = 0, g_tp_max_y = 479;
 static int g_tp_down = 0, g_tp_start_x = 0, g_tp_start_y = 0;
 static int g_tp_absinfo_done = 0;
-/* 状态行 WIFI 字段点击热区（draw_ui 每帧更新，逻辑坐标） */
-static int g_wifi_hot_x0 = 0, g_wifi_hot_y0 = 0, g_wifi_hot_x1 = 0, g_wifi_hot_y1 = 0;
-static int g_settings_hot_x0 = 0, g_settings_hot_y0 = 0, g_settings_hot_x1 = 0, g_settings_hot_y1 = 0; /* S4 设置卡热区 */
+/* S5.2：dashboard 卡片热区已移除，卡片纯状态展示；设置入口仅长按 HOME。 */
 
 static void tp_map_logical(int *lx, int *ly)
 {
@@ -3263,13 +3261,10 @@ static void wifi_hot_tap(int x, int y)
         return;
     }
     if (screen_is_off()) return;               /* 熄屏态触摸只点亮、不进设置 */
-    /* S4：WiFi 卡与设置卡都进设置中心 */
-    int in_wifi = (x >= g_wifi_hot_x0 && x <= g_wifi_hot_x1 && y >= g_wifi_hot_y0 && y <= g_wifi_hot_y1);
-    int in_set  = (x >= g_settings_hot_x0 && x <= g_settings_hot_x1 && y >= g_settings_hot_y0 && y <= g_settings_hot_y1);
-    if (!in_wifi && !in_set) return;
-    g_key_evt = 0; /* 本次触摸已用于打开弹窗，别被同轮 key_activity 秒关 */
-    settings_open();
-    logmsg("settings opened by %s card tap (%d,%d)", in_wifi ? "wifi" : "settings", x, y);
+    /* S5.2：dashboard 卡片改为纯状态展示，不再作为设置/WiFi 入口。
+     * 进入设置中心的唯一用户入口 = 长按 HOME 1.5s（wifi_entry_tick）。
+     * 面板/ADB 的 fx_event "settings" 是自动化通道，保留。 */
+    (void)x; (void)y;
 }
 static void wakeup_trigger_from_off(void)
 {
@@ -3689,16 +3684,17 @@ static void draw_ui(void)
     const int CX0 = 24, CX1 = 412, CY0 = 124, CY1 = 214;
     uint16_t card_fill = g_pal.card, card_edge = g_pal.edge, accent = g_pal.accent;
 
-    /* 卡1 WiFi（可点 → 设置中心）：图标按实时信号格数绘制 */
+    /* 卡1 WiFi（纯状态展示，不可点）：图标按实时信号格数绘制 */
     ui_card(CX0, CY0, CARD_W, CARD_H, card_fill, card_edge);
     {
         int bars = wifi_bars();
         fb_icon_wifi_lvl(CX0 + 16, CY0 + 24, 32, bars ? accent : g_pal.muted, bars);
+        const char *sig = bars == 3 ? "信号 强" : bars == 2 ? "信号 中" :
+                          bars == 1 ? "信号 弱" : "未连接";
+        fb_subtitle(CX0 + 62, CY0 + 42, CARD_W - 76, 1, g_pal.muted, 14, sig);
     }
     const char *wlabel = wifi + 5; /* 去 "WIFI:" */
     fb_subtitle(CX0 + 62, CY0 + 10, CARD_W - 76, 1, g_pal.ink, 18, wlabel);
-    fb_subtitle(CX0 + 62, CY0 + 42, CARD_W - 76, 1, g_pal.muted, 14, "WiFi, 点击设置");
-    g_wifi_hot_x0 = CX0; g_wifi_hot_y0 = CY0; g_wifi_hot_x1 = CX0 + CARD_W; g_wifi_hot_y1 = CY0 + CARD_H;
 
     /* 卡2 电池（只读）：图标按实时电量百分比填充，低电量红色 */
     ui_card(CX1, CY0, CARD_W, CARD_H, card_fill, card_edge);
@@ -3716,17 +3712,11 @@ static void draw_ui(void)
     fb_subtitle(CX0 + 62, CY1 + 42, CARD_W - 76, 1, g_pal.muted, 14, "语音助手");
     hud_draw_wave(st); /* T5.7 声波（位置在语音卡内，见下） */
 
-    /* 卡4 设置（可点 → 设置中心） */
+    /* 卡4 音量状态（纯展示，不可点；设置入口仅长按 HOME） */
     ui_card(CX1, CY1, CARD_W, CARD_H, card_fill, card_edge);
-    fb_icon_v(CX1 + 16, CY1 + 24, 32, accent, IC_GEAR);
-    fb_subtitle(CX1 + 62, CY1 + 10, CARD_W - 76, 1, g_pal.ink, 18, "设置");
-    {
-        char setsub[48];
-        snprintf(setsub, sizeof(setsub), "音量 %s", vlab + 4); /* vlab="VOL:N" → "音量 N" */
-        fb_subtitle(CX1 + 62, CY1 + 42, CARD_W - 76, 1, g_pal.muted, 14, setsub);
-    }
-    g_settings_hot_x0 = CX1; g_settings_hot_y0 = CY1;
-    g_settings_hot_x1 = CX1 + CARD_W; g_settings_hot_y1 = CY1 + CARD_H;
+    fb_icon_v(CX1 + 16, CY1 + 24, 32, accent, IC_SPEAKER);
+    fb_subtitle(CX1 + 62, CY1 + 10, CARD_W - 76, 1, g_pal.ink, 18, "音量");
+    fb_subtitle(CX1 + 62, CY1 + 42, CARD_W - 76, 1, g_pal.muted, 14, vlab + 4); /* vlab="VOL:N" → "N" */
 
     /* 字幕区：卡片下方 y=306..470；无字幕时留白（S4：不再画唤醒提示/ZHIBAN 1X） */
     if (sub_n > 0) {
