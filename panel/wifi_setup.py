@@ -26,7 +26,9 @@ logger = logging.getLogger("panel.wifi_setup")
 WPA_IFACE = "wlan0"
 WPA_CFG = "/tmp/wpa.cfg"
 CFG_BAK = "/var/upgrade/.wifi_cfg_bak"
-WPA_CLI = "wpa_cli -i %s" % WPA_IFACE
+# 与 xiaohua-ui 的 wifi_setup 一致：显式指定控制 socket 目录，避免依赖 wpa_cli 默认路径
+WPA_CTRL_DIR = "/var/run/wpa_supplicant"
+WPA_CLI = "wpa_cli -i %s -p %s" % (WPA_IFACE, WPA_CTRL_DIR)
 
 CONNECT_TIMEOUT = 20   # 轮询 wpa_state=COMPLETED 的最长秒数
 SCAN_TIMEOUT = 8       # 等待 scan_results 刷新的最长秒数
@@ -179,9 +181,18 @@ def scan(serial=None, wait=True):
             continue
         bssid, freq, rssi, flags = [x.strip() for x in parts[:4]]
         ssid = parts[4].strip() if len(parts) > 4 else ""
+        try:
+            f_mhz = int(freq)
+        except ValueError:
+            f_mhz = 0
+        band = "2.4G" if 2400 <= f_mhz < 2500 else (
+            "5G" if 5000 <= f_mhz < 6000 else (
+                "6G" if f_mhz >= 6000 else "?"))
         aps.append({
             "bssid": bssid,
             "freq": freq,
+            "band": band,
+            "supported": band == "2.4G",  # 智伴 1X RTL8189FTV 仅支持 2.4G
             "rssi": rssi,
             "signal": _rssi_percent(rssi),
             "flags": flags,

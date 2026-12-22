@@ -968,16 +968,21 @@ async function wifiScan() {
         var a = aps[i];
         var label = a.ssid || '(隐藏网络)';
         var meta = _wifiSignalBar(a.signal) + ' ' + (a.rssi || '?') + 'dBm · ' + (a.security || '?')
-            + (a.configured ? ' · 已保存' : '');
+            + (a.band ? ' · ' + a.band : '') + (a.configured ? ' · 已保存' : '');
+        var unsupported = a.supported === false;
+        if (unsupported) meta += ' · 频段不支持';
         html += '<div class="wifi-row">'
             + '<span class="wifi-row-main" title="' + escapeHtml(label) + '">' + escapeHtml(label) + '</span>'
             + '<span class="wifi-row-meta">' + escapeHtml(meta) + '</span>'
-            + '<span class="wifi-row-actions"><button class="btn btn-ghost btn-xs" onclick="wifiPickAp(\''
-            + encodeURIComponent(a.ssid || '').replace(/'/g, '%27') + '\',' + (a.hidden ? 'true' : 'false')
-            + ')">连接</button></span></div>';
+            + '<span class="wifi-row-actions">'
+            + (unsupported ? '<span class="wifi-row-meta">不支持</span>' :
+                '<button class="btn btn-ghost btn-xs" onclick="wifiPickAp(\''
+                + encodeURIComponent(a.ssid || '').replace(/'/g, '%27') + '\',' + (a.hidden ? 'true' : 'false')
+                + ')">连接</button>')
+            + '</span></div>';
     }
     $('wifiApList').innerHTML = html || '<div class="empty-state">未扫描到热点</div>';
-    _wifiMsg('扫描完成，共 ' + aps.length + ' 个热点；点击「连接」填入 SSID');
+    _wifiMsg('扫描完成，共 ' + aps.length + ' 个热点；设备仅支持 2.4G，点击「连接」填入 SSID');
 }
 
 function wifiPickAp(ssidEnc, hidden) {

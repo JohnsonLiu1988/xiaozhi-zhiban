@@ -49,9 +49,14 @@ udhcpc -s /etc/udhcpc.script -i wlan0 -n -q -t 4
 - 用户配置单独持久化到 `/var/upgrade/wifi_saved.cfg`（`uninstall.py`/`install.py` 把它列为保留数据，说明是跨系统重装不丢的用户数据）。
 - **可行性已在本设备实测**：`wpa_cli status / signal_poll / list_networks` 全部正常返回，说明 wpa 控制套接字可用，这套命令序列不需要任何逆向即可落地。
 
-### 1.3 zhiban-ui 实现（避开配网）
+### 1.3 zhiban-ui 实现（刷机期预置 WiFi 兜底，无运行时设置界面）
 
-`zhiban-ui` **没有设备端 WiFi 设置界面**：`app_settings.c` 仅显示本机 IP 与 Web 控制地址 `http://<IP>:9002`，`web_ctrl.c` 也只做配置/控制文件读写。它依赖原厂已连好的网络，属于「不做配网」路线。
+`zhiban-ui` 应用本身**没有设备端 WiFi 设置界面**：`app_settings.c` 仅显示本机 IP 与 Web 控制地址 `http://<IP>:9002`，`web_ctrl.c` 只做配置/控制文件读写。但刷机工具 `智伴1X-小智+ZhibanOS完整刷机包/flash_tool.py` 内含 `PREWIFI_SH`（`/var/upgrade/prewifi.sh`），是完整的**预置 WiFi 兜底脚本**：
+
+- 写入 `/var/upgrade/prewifi.conf`（`PREWIFI_SSID` / `PREWIFI_PSK`，`chmod 600`），开机时由 `test.sh` 后台拉起；
+- 先等 `/var/run/wpa_supplicant/wlan0` 控制 socket 就绪（最多 30s），再检查 `ifconfig wlan0` 是否已有 `inet addr:` —— **已有网络则直接退出，不干扰原厂已配好的 WiFi**；
+- 未连网时 `wpa_cli add_network` → `set_network ssid/psk`（无密码走 `key_mgmt NONE`）→ `scan_ssid 1`（隐藏 SSID）→ `enable_network` → `select_network` → 轮询 `wpa_state=COMPLETED` → 缺 IP 时 `udhcpc -i wlan0 -n -q`；
+- 刷机攻略明确强调智伴 1X **仅支持 2.4G WiFi**（RTL8189FTV，不支持纯 5G）。
 
 ### 1.4 本项目现状
 
@@ -62,6 +67,19 @@ udhcpc -s /etc/udhcpc.script -i wlan0 -n -q -t 4
 | stub 屏幕 | 无网络设置界面、无输入键盘 | ❌ 需从零建 UI |
 
 **结论**：TODO T5.3 原文「改走面板配网（xwebd `/api` 已支持）」**描述不准确**——xwebd 只支持状态读取，真正可行的路径是**面板有线 ADB 通道 + `wpa_cli`**（xiaohua-os 已验证方案）。
+
+### 1.5 三参考项目与本项目对比（2026-12-22 补充）
+
+用户将 `xiaohua-os-8.17.0-gs705b-public`、`xiaozhi-zhiban-1x`、`zhiban-ui` 全量拷贝到 `/Users/johnson/Documents/zhiban` 后，逐一核对了其中的 WiFi 实现：
+
+| 项目 | 载体 | 能力 | 关键技术点 | 可借鉴处 |
+|---|---|---|---|---|
+| `xiaohua-os` | `xiaohua-ui` 二进制 `wifi_setup` 模块 | 设备端完整设置页（扫描/连接/开放/隐藏/信号） | `/usr/sbin/wpa_cli -i wlan0 -p /var/run/wpa_supplicant` 全套命令 + `udhcpc -s /etc/udhcpc.script -i wlan0 -n -q -t 4`；用户配置 `/var/upgrade/wifi_saved.cfg` 跨重装保留；无失败回滚 | **主方案同源**；显式 `-p` 控制目录 |
+| `zhiban-ui` | `flash_tool.py` 的 `PREWIFI_SH` | 刷机期预置 2.4G WiFi 兜底 | 等 socket 就绪；仅未连网时补连；`prewifi.conf` chmod 600；`scan_ssid 1`；明确仅 2.4G | 2.4G 限制提示；启动兜底思路（未实施，现有面板已可配网） |
+| `xiaozhi-zhiban-1x` | `xwebd.c` / `launcher_stub.c` / `adb_manager.py` | 只读状态与诊断 | `ioctl(SIOCGIFFLAGS/SIOCGIFADDR)` 优先、`ifconfig` 回退且启动探测一次避免重复 `popen`；诊断 `libwifi_client.so` 存在性；stub 读 `/sys/class/net/wlan0/operstate` | 状态查询无需依赖 wpa_cli 的兜底思路（当前状态接口已够用） |
+| **本项目 T5.3** | `panel/wifi_setup.py` + 面板有线页 | 扫描/连接/开放/隐藏/已知网络管理/失败自动回滚 | 与 `xiaohua-ui` 命令集 100% 覆盖，**额外**增加 `/tmp/wpa.cfg` 备份+`reconfigure` 回滚、双层转义、结构化状态与信号百分比 | 已在真机完成三项验收 |
+
+**吸收结论**：现有 T5.3 与 `xiaohua-ui` 同源且更完善，无需大改；仅吸收两处低风险改进——① `WPA_CLI` 显式加 `-p /var/run/wpa_supplicant`；② 扫描结果标注 `band`/`supported`，前端对 5G AP 禁用「连接」并提示「仅支持 2.4G」，避免用户误选 5G 后空等 20s 超时。`xiaohua-ui` 的 `enable_network all` 未照搬（会误启用已禁用网络）；`zhiban-ui` 的预置 WiFi 兜底记为可选增强，暂不排期。
 
 ---
 
@@ -111,6 +129,12 @@ udhcpc -s /etc/udhcpc.script -i wlan0 -n -q -t 4
 4. 错误密码能超时失败并自动回滚到原网络，设备不失联；
 5. 删除/禁用已知网络生效，`save_config` 后重启设备仍保留配置；
 6. 不影响 stub 运行、语音链路、面板其他功能（回归 Phase 6.3）。
+
+### 2.5 实测验收结果（2026-12-22 10:xx）
+
+用户按 2.4 中三项关键方法在面板实测**全部通过**：① 正确密码切换 AP 并获取新 IP；② 5 分钟后仍保持新连接（`dmesg` `[netd] last_netid` 跟随 wpa 状态，`wifiNetd` 未反向覆盖）；③ 错误密码超时失败并自动回滚到原网络、设备不失联。
+
+随后按 §1.5 吸收两处微调（`WPA_CLI` 显式 `-p`、扫描结果 `band`/`supported` 与前端 2.4G 提示），实测 `/api/adb/wifi-status` 返回 `6-801 / COMPLETED / 192.168.88.116`，`/api/adb/wifi-scan` 返回 5 个 AP 均正确标注 `band=2.4G, supported=true`。**T5.3 收口完成**。
 
 ---
 
