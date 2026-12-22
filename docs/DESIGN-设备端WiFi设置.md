@@ -1,7 +1,7 @@
 # 设备端自包含 WiFi 设置/切换：竞品分析与详细设计
 
 > 日期：2026-12-22　｜　触发：用户要求「在当前设备完成 WiFi 的设置、切换等操作，不用借助面板；完成竞品分析 + 详细设计 + TODO，便于后续落地」
-> 状态：**设计定案，待实施**（本轮只出文档，不改代码）
+> 状态：**✅ 已实施（1.4.1）**——P1–P6 全部完成并真机验证，见文末 TODO 勾选与 `LAUNCHER_REPLACE_TODO.md` T5.10。实施记录保留供对照。
 > 相关：`docs/RESEARCH-WiFi设置与表情交互规划.md`（wpa_cli 命令集调研）、`docs/PITFALLS.md` §4.12（原生 setting.so 不可用）、`docs/LAUNCHER_REPLACE_TODO.md` T5.3
 
 ---

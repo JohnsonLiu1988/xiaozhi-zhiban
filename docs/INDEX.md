@@ -1,0 +1,75 @@
+# 文档索引
+
+> 建立日期：2026-12-22　｜　用途：一页看清所有文档的分类、状态与用途，避免遗漏或重复踩坑。
+> 设备当前版本：**launcher 1.5.8**（见 `LAUNCHER_REPLACE_TODO.md`）。
+
+---
+
+## 快速入口（任务前必读）
+
+| 文档 | 何时读 |
+|---|---|
+| [PITFALLS.md](PITFALLS.md) | **每次动手改代码/部署前**——只记实测验证过的坑，能省掉重复踩坑 |
+| [LAUNCHER_REPLACE_TODO.md](LAUNCHER_REPLACE_TODO.md) | 想知道还剩什么任务、优先级、验收标准 |
+| [1X-外观与按键功能速查.md](1X-外观与按键功能速查.md) | 做 UI / 按键 / 交互时的第一查阅文档 |
+
+---
+
+## 一、总纲与规划
+
+| 文档 | 日期 | 状态 | 一句话摘要 |
+|---|---|---|---|
+| [LAUNCHER_REPLACE_PLAN.md](LAUNCHER_REPLACE_PLAN.md) | 12-20 | 📐 技术方案（基线） | 替换原生 launcher 的总体技术方案，含 §12 四项已定案决策 |
+| [LAUNCHER_REPLACE_TODO.md](LAUNCHER_REPLACE_TODO.md) | 12-22 更新 | 🔨 持续更新 | 逐项 TODO：T0–T5 全系列，含优先级/依赖/交付物/验收标准；当前剩 T5.2/T5.5/T5.9 |
+| [baseline-memory.txt](baseline-memory.txt) | 12-20 | 📌 基线数据 | 替换前设备基线记录（内存/进程/功能） |
+
+## 二、踩坑与复盘
+
+| 文档 | 日期 | 状态 | 一句话摘要 |
+|---|---|---|---|
+| [PITFALLS.md](PITFALLS.md) | 12-22 更新 | 🔨 持续追加 | 实测坑集：键码、applib 失效、构建、部署、回退、音效、电源链等 |
+| [BUGFIX-待机唤醒黑屏-20261221.md](BUGFIX-待机唤醒黑屏-20261221.md) | 12-21 | ✅ 已修复验证 | 待机唤醒后永久黑屏的复盘（背光归属问题，commit 443d8b7） |
+
+## 三、设计文档（竞品分析 + 详细设计 + TODO）
+
+| 文档 | 日期 | 状态 | 一句话摘要 |
+|---|---|---|---|
+| [DESIGN-设备端WiFi设置.md](DESIGN-设备端WiFi设置.md) | 12-22 | ✅ **已实施（1.4.1）** | 设备端自包含 WiFi 扫描/密码/切换/隐藏网络/回滚，P1–P6 全通过 |
+| [DESIGN-设置中心与Dashboard改版.md](DESIGN-设置中心与Dashboard改版.md) | 12-22 | ✅ **已实施（1.5.8）** | 长按 HOME 设置中心 + Dashboard 四卡改版 + 主题切换 + 实时图标 + 入口收敛 |
+| [DESIGN-查单词与读音应用.md](DESIGN-查单词与读音应用.md) | 12-22 | 📐 **调研完成，待确认范围** | 新增 T5.12：竞品 zhiban-ui 查词方案 + 设备原生 MP3 播放验证（§2.4） |
+
+## 四、调研资料
+
+| 文档 | 日期 | 状态 | 一句话摘要 |
+|---|---|---|---|
+| [RESEARCH-开关机链与开源参考项目逆向.md](RESEARCH-开关机链与开源参考项目逆向.md) | 12-22 | 📐 调研完成 | 开关机链 + zhiban-ui / xiaohua-os 逆向，为 T5.7/T5.8 提供路径 |
+| [RESEARCH-WiFi设置与表情交互规划.md](RESEARCH-WiFi设置与表情交互规划.md) | 12-22 | 📐 调研完成 | 原生 WiFi 固件 + 表情 SWF 资产调研（WiFi 已转 DESIGN，表情转 T5.9） |
+
+## 五、运维记录
+
+| 文档 | 日期 | 状态 | 一句话摘要 |
+|---|---|---|---|
+| [DEVICE-CLEANUP-var-upgrade-20261222.md](DEVICE-CLEANUP-var-upgrade-20261222.md) | 12-22 | ✅ 已执行验证 | `/var/upgrade` 从 87% 清到 52%：备份/清单/保留项/重启验证/恢复方法 |
+
+---
+
+## 截图归档（[docs/screenshots/](screenshots/)）
+
+| 截图 | 对应功能 |
+|---|---|
+| `T4.4-launcher-card.png` / `T4.4-panel-full.png` | T4.4 launcher 卡片与面板全屏 |
+| `T5.7-voice-hud-listening.png` / `T5.7-voice-hud-after.png` | T5.7 语音声波 HUD |
+| `T5.8-boot-animation.png` / `T5.8-shutdown-banner.png` | T5.8 开机动画 / 关机横幅 |
+| `S5-theme-graphite-dashboard.png` / `S5-theme-paper-dashboard.png` | S5 石墨 / 纸白主题四卡 |
+| `S5-dynamic-icons-dashboard.png` / `S5-settings-clean-topbar.png` | S5.1 实时图标 / 精简顶栏 |
+| `S5-wifi-subpage-graphite.png` | S5 WiFi 子页 |
+| `*.miora` | 设计稿源文件（非截图，供对照） |
+
+---
+
+## 归档约定
+
+- **命名**：`DESIGN-` 设计方案、`RESEARCH-` 调研资料、`BUGFIX-` 复盘、`DEVICE-` 运维记录、`INDEX` 本索引。
+- **状态标记**：📐 调研/设计中 · 🔨 进行中/持续更新 · ✅ 已完成 · ⏸ 暂缓。
+- **新增文档**：写完后在本文对应分类补一行，并更新顶部设备版本。
+- **过期状态**：设计文档实施完成后，把头部「状态：设计定案，待实施」改为「✅ 已实施（版本号）」。
