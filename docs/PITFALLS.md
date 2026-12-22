@@ -247,7 +247,11 @@ struct input_event { struct { long tv_sec; long tv_usec; } time;
   - **正解**：`bl_hw_off()` 读 `bl_power`（'1'=熄）/ `bl_onoff`（'0'=熄），`screen_is_off()` 统一判据；`screen_off_tick()` 每 200ms 记录熄屏时间戳，`screen_wake_gesture()` 额外保留 **2s 记忆窗口**——因为触摸时 msg_server 会抢先把两个 sysfs 恢复成亮屏态，只靠"当下判据"仍会漏。`top_touch_poll()` 与 `screen_off_wake_check()` 共用它。stub 不碰 `bl_power`（职责归 sair/msg_server），`wakeup_trigger_from_off()` 的 `bl_set()` 仍只在 `brightness==0` 时执行。
   - **验收**：模拟 `echo 1 > bl_power; echo 0 > bl_onoff`（brightness 保持 400），再抢先恢复 sysfs 后注入 `.ev167.tmp`（key 167 down/syn/up/syn）→ `top touch wake from screen off (bl_power chain)` → `voice hud start STATE:CONNECTING` → sair `Listening`，trigger 文件被消费。
   - **教训**：手动 `echo 0 > brightness` 模拟熄屏会绕过真实链路；疑似"熄屏"必须先确认是哪个组件、写了哪个 sysfs，再定判据。
-- **教训**：「原厂有现成场景」不等于「替换 launcher 后还能用」——先看它的初始化前提（applib_init / 应用运行列表）是否还在；PTY 行缓冲是抓嵌入式进程 printf 的低成本手段。
+- **设备端入口（1.2.10–1.2.12）**：用户问「在 dashboard 怎么进入弹窗」——此前只有面板『设备端弹窗』按钮一条路。最终用 **sair 已验证的 `/tmp/key_activity "home <ts>"` 链路做双击 HOME（1s 内两次）**，stub 在 `key_activity_poll()` 里识别并调 `wifi_dlg_open()`；dashboard 等待提示同步加「双击 O 进 WiFi 设置」。
+  - 为什么不直读 event2 的 HOME 长按：stub 虽已打开 `/dev/input/event2`，但调试时用户态 `write()` 注入 code 102 的 `value=1` 被内核 `input_inject_event` 过滤（只放过 `value=0`，且早前未配对的注入会让内核一直认为键处于按下态），无法可靠验证；而 `key_activity` 是 sair 真机按键已写好的信号。长按判断代码保留（带诊断日志），但交付入口以双击为准。
+  - **双击自杀坑（1.2.11）**：第二下 HOME 的 `key_evt` 会被同一轮 `wifi_dlg_tick()` 当成关闭手势，弹窗 `opened` 和 `close (touch)` 同秒发生。修复：双击分支里 `g_key_evt = 0` 后再 `wifi_dlg_open()`。
+  - **提示文字坑（1.2.12）**：`fb_text_center()` 按 ASCII `6*s_ascii` 估算宽度，与实际 16px 字库墨宽不一致，长提示会被屏幕右缘截断；`·`（U+00B7）字库没有显示成 `?`。提示改为更短的 ASCII 分隔符版本。
+  - **教训**：「原厂有现成场景」不等于「替换 launcher 后还能用」——先看它的初始化前提（applib_init / 应用运行列表）是否还在；PTY 行缓冲是抓嵌入式进程 printf 的低成本手段。
 
 ## 5. 待补充（后续任务踩坑请追加）
 
