@@ -34,7 +34,7 @@ extern int applib_unregister_app(const char *appname);
 #define FB_PAN_DISPLAY_IOCTL 0x4606
 #define FB_LCD_ENABLE_IOCTL 0x4611 /* 厂商 swc_enable_lcd(1) 用的开屏 ioctl，参数 0=enable */
 #define SUBTITLE_MAX 240
-#define STUB_VERSION "1.4.2" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
+#define STUB_VERSION "1.4.3" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
 
@@ -3384,7 +3384,7 @@ static void draw_ui(void)
         /* fb_text_center 的 ASCII 宽度估算偏小，两行分开画避免长提示被右缘截断 */
         zone_apply(Z_WAIT);
         fb_text_center(216, 252, zone_color(Z_WAIT), zone_scale(Z_WAIT), "点按顶部或说智伴智伴唤醒");
-        fb_text_center(252, 288, zone_color(Z_WAIT), zone_scale(Z_WAIT), "点按上方 WiFi 图标进入设置");
+        fb_text_center(252, 288, zone_color(Z_WAIT), zone_scale(Z_WAIT), "点按上方无线图标进入设置");
     }
 
     const char *foot = "ZHIBAN 1X";
