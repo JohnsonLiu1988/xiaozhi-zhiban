@@ -248,12 +248,13 @@ SCAN_DONE <n>                          # 扫描结果另写 /var/upgrade/.wifi_s
 
 > 每项对应一次 CI 编译（GitHub Actions `build-and-sync`，macOS 本地无工具链）+ 真机部署验证（PITFALLS §4.3/§4.5 原地覆盖 + reboot）+ 抓帧/日志证据。
 
-### P1 — 触摸坐标层（基础，必须先做）
+### P1 — 触摸坐标层（基础，必须先做）✅ 已提前落地（1.2.14）
 
-- [ ] 新增 `wifi_touch.c/.h`，移植 `zhiban-ui/src/touch_input.c` 的 `probe_goodix()` + `map_raw_to_logical()`，只保留 EV_ABS/BTN_TOUCH 与 TAP 判定（去掉 swipe/grab 等不需要的分支）
-- [ ] `top_touch_poll()` 同 fd 上扩展读取触摸坐标（不要开第二个 fd 抢事件），输出 `{type=TAP, x, y}` 到 ui_thread
-- [ ] 真机校准：抓 3 个已知坐标点（左上/中间/右下）的 raw 与逻辑映射，确认与 `fb_px()` 旋转一致
-- **验收**：在 dashboard 上点屏幕任意位置，`launcher_stub.log` 打印正确的逻辑坐标；不误触发顶部 167 / HOME 双击逻辑
+- [x] `top_touch_poll()` 同 fd 上扩展读取 EV_ABS / BTN_TOUCH / ABS_MT_TRACKING_ID（不开第二个 fd 抢事件），`ioctl(EVIOCGABS)` 取范围（实测 `x=[0,800] y=[0,480]`），`tp_map_logical()` 映射回逻辑 800×480，位移 ≤24px 视为 TAP
+- [x] dashboard 状态行 WIFI 字段画青色可点击框（`g_wifi_hot_*`），点按直接 `wifi_dlg_open()`；双击 HOME / 面板按钮保留作备选入口
+- [x] 真机验证：注入 raw (300,135) → 逻辑 (299,134)，日志 `wifi dialog opened by status tap (299,134)`，弹窗抓帧可见
+- [ ] 后续 P4 做软键盘时，把 TAP 事件从 `wifi_hot_tap()` 扩展为通用 `wifi_ui_dispatch(x,y)` 分发到各页面按钮
+- **验收**：点按状态行 WIFI 框进入设置弹窗、坐标映射正确、不误触发顶部 167 / HOME 逻辑 —— ✅ 已通过（1.2.14）
 
 ### P2 — 软键盘
 
