@@ -107,7 +107,7 @@ jobs:
           cp device/launcher-stub/resp device/launcher-stub/build/
           cp device/launcher-stub/gb2312_16.bin device/launcher-stub/build/
           # manifest 记录源码 md5，便于本地核对
-          (cd device/launcher-stub && md5sum launcher_stub.c manager.wrapper.sh resp build.sh gb2312_16.bin) \
+          (cd device/launcher-stub && md5sum launcher_stub.c sound_fx.c sound_fx.h manager.wrapper.sh resp build.sh gb2312_16.bin) \
             > device/launcher-stub/build/SOURCE_MD5
 
       - name: 上传 launcher stub 产物
