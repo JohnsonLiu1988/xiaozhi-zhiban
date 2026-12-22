@@ -16,6 +16,7 @@
 #include <sys/mount.h>
 #include <sys/ioctl.h>
 #include <sys/wait.h>
+#include <dlfcn.h>
 #include <pthread.h>
 #include "applib_api.h"
 #include "sound_fx.h"
@@ -35,7 +36,7 @@ extern int applib_run_module(const char *cmd);
 #define FB_PAN_DISPLAY_IOCTL 0x4606
 #define FB_LCD_ENABLE_IOCTL 0x4611 /* 厂商 swc_enable_lcd(1) 用的开屏 ioctl，参数 0=enable */
 #define SUBTITLE_MAX 240
-#define STUB_VERSION "1.2.4" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
+#define STUB_VERSION "1.2.5" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
 
@@ -2088,8 +2089,14 @@ int main(int argc, char **argv)
      * 子进程退出（含 setting.so 内部 exit）完全不影响父 stub。 */
     if (argc >= 3 && strcmp(argv[1], "--run-module") == 0) {
         signal(SIGPIPE, SIG_IGN);
+        /* 双保险：把 setting.so 的符号挂到全局符号表，确保 applib_run_module 的
+         * dlsym(...,"main") 命中 setting.so 的 main（uClibc 下可能按全局表查找）。
+         * 同时 stub 链接已去掉 -rdynamic，主程序不再导出 main 抢符号。 */
+        void *h = dlopen("/usr/lib/setting.so", RTLD_LAZY | RTLD_GLOBAL);
+        logmsg("runner dlopen setting.so=%p errno=%d", h, errno);
         int r = applib_run_module(argv[2]);
-        _exit(r == 0 ? 0 : 1);
+        logmsg("runner applib_run_module(%s)=%d errno=%d", argv[2], r, errno);
+        _exit(r > 0 ? 0 : 1); /* applib_run_module 成功返回 1，失败返回 0 */
     }
 
     const char *name = getenv("STUB_NAME");
