@@ -1668,3 +1668,24 @@ body {
 }
 .batt-kv-label { font-size: var(--fs-label); color: var(--text-muted); white-space: nowrap; }
 .batt-kv-value { font-size: var(--fs-sub); color: var(--text-primary); font-weight: 500; text-align: right; }
+
+/* T5.3 WiFi 设置卡片（有线 ADB + wpa_cli） */
+.wifi-form { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px; }
+.wifi-input {
+  flex: 1 1 180px; min-width: 0; padding: 6px 10px;
+  background: var(--bg-input); border: 1px solid var(--border-color, rgba(128,128,128,.25));
+  border-radius: var(--radius-sm); color: var(--text-primary); font-size: var(--fs-sub);
+}
+.wifi-hidden { display: inline-flex; align-items: center; gap: 4px; font-size: var(--fs-sub); color: var(--text-secondary); white-space: nowrap; }
+.wifi-columns { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 10px; }
+@media (max-width: 700px) { .wifi-columns { grid-template-columns: 1fr; } }
+.wifi-subtitle { font-size: var(--fs-label); color: var(--text-muted); margin-bottom: 6px; font-weight: 600; }
+.wifi-list { max-height: 220px; overflow-y: auto; display: flex; flex-direction: column; gap: 4px; }
+.wifi-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 6px 9px; background: var(--bg-input); border-radius: var(--radius-sm);
+  font-size: var(--fs-sub);
+}
+.wifi-row-main { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-primary); }
+.wifi-row-meta { font-size: var(--fs-label); color: var(--text-muted); white-space: nowrap; }
+.wifi-row-actions { display: flex; gap: 4px; flex-shrink: 0; }

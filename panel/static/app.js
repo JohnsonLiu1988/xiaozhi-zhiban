@@ -168,7 +168,7 @@ window.addEventListener('unhandledrejection', function(e) {
 async function api(path, opts) {
     opts = opts || {};
     var controller = new AbortController();
-    var timer = setTimeout(function() { controller.abort(); }, 15000);
+    var timer = setTimeout(function() { controller.abort(); }, opts.timeout || 15000);
     try {
         var r = await fetch(path, {
             method: opts.method || 'GET',
@@ -624,6 +624,7 @@ async function adbRefreshDeviceInfo() {
     $('adbUptime').textContent = formatUptime(r.uptime_s);
     $('adbMem').textContent = formatMem(r.mem_free_kb, r.mem_total_kb, r.mem_cached_kb);
     $('adbDisk').textContent = formatDisk(r.disk_used_kb, r.disk_total_kb);
+    if (typeof wifiRefresh === 'function') wifiRefresh();
     updateViewportHeight();
 }
 
@@ -890,6 +891,164 @@ async function adbLauncherMode(factory) {
         adbLauncherRefresh();
     } else {
         toast('切换失败: ' + (r.error || ''), 'error');
+    }
+}
+
+// ==================== T5.3 WiFi 设置（有线 ADB + wpa_cli） ====================
+
+function _wifiSerial() {
+    return (S.adb && S.adb.connected) ? (S.adb.serial || '') : null;
+}
+
+function _wifiMsg(text, isErr) {
+    var el = $('wifiMessage');
+    if (!el) return;
+    el.textContent = text || '';
+    el.style.color = isErr ? 'var(--danger, #ef4444)' : 'var(--text-muted, #889)';
+}
+
+function _wifiSignalBar(signal) {
+    var n = Math.max(0, Math.min(4, Math.round((Number(signal) || 0) / 25)));
+    return '▂▄▆█'.slice(0, n) + '░'.repeat(4 - n);
+}
+
+async function wifiRefresh() {
+    var serial = _wifiSerial();
+    if (serial === null) return;
+    var q = '?serial=' + encodeURIComponent(serial);
+    var sr = await api('/api/adb/wifi-status' + q, { timeout: 8000 });
+    if (sr && sr.ok) {
+        $('wifiSsid').textContent = sr.ssid || '--';
+        $('wifiState').textContent = sr.wpa_state || '--';
+        $('wifiIp').textContent = sr.ip_address || '--';
+        $('wifiSignal').textContent = (sr.rssi ? sr.rssi + ' dBm (' + (sr.signal || 0) + '%) ' : '')
+            + _wifiSignalBar(sr.signal);
+        $('wifiSecurity').textContent = sr.security || '--';
+        $('wifiMac').textContent = sr.mac || '--';
+    }
+    var nr = await api('/api/adb/wifi-networks' + q, { timeout: 8000 });
+    if (!nr || !nr.ok) return;
+    var nets = nr.networks || [];
+    var html = '';
+    for (var i = 0; i < nets.length; i++) {
+        var n = nets[i];
+        var label = n.ssid || '(空 SSID)';
+        var tag = n.current ? ' · 当前' : (n.disabled ? ' · 已禁用' : '');
+        html += '<div class="wifi-row">'
+            + '<span class="wifi-row-main" title="' + escapeHtml(label) + '">' + escapeHtml(label) + '</span>'
+            + '<span class="wifi-row-meta">id=' + escapeHtml(n.id) + tag + '</span>'
+            + '<span class="wifi-row-actions">'
+            + (n.current ? '' : '<button class="btn btn-ghost btn-xs" onclick="wifiNetworkAction(\'select\',\'' + escapeHtml(n.id) + '\')">切换</button>')
+            + '<button class="btn btn-ghost btn-xs" onclick="wifiNetworkAction(\'' + (n.disabled ? 'enable' : 'disable') + '\',\'' + escapeHtml(n.id) + '\')">' + (n.disabled ? '启用' : '禁用') + '</button>'
+            + '<button class="btn btn-danger btn-xs" onclick="wifiNetworkAction(\'remove\',\'' + escapeHtml(n.id) + '\')">删除</button>'
+            + '</span></div>';
+    }
+    $('wifiKnownList').innerHTML = html || '<div class="empty-state">暂无已保存网络</div>';
+}
+
+async function wifiScan() {
+    var serial = _wifiSerial();
+    if (serial === null) { toast('请先连接 ADB 设备', 'error'); return; }
+    showOverlay('wifiOverlay');
+    _wifiMsg('正在扫描周边 AP...');
+    try {
+        var r = await api('/api/adb/wifi-scan?serial=' + encodeURIComponent(serial), { timeout: 20000 });
+    } finally {
+        hideOverlay('wifiOverlay');
+    }
+    if (!r || !r.ok) {
+        _wifiMsg('扫描失败: ' + ((r && r.error) || '未知错误'), true);
+        toast('WiFi 扫描失败', 'error');
+        return;
+    }
+    var aps = r.networks || [];
+    $('wifiScanCount').textContent = '(' + aps.length + ')';
+    var html = '';
+    for (var i = 0; i < aps.length; i++) {
+        var a = aps[i];
+        var label = a.ssid || '(隐藏网络)';
+        var meta = _wifiSignalBar(a.signal) + ' ' + (a.rssi || '?') + 'dBm · ' + (a.security || '?')
+            + (a.configured ? ' · 已保存' : '');
+        html += '<div class="wifi-row">'
+            + '<span class="wifi-row-main" title="' + escapeHtml(label) + '">' + escapeHtml(label) + '</span>'
+            + '<span class="wifi-row-meta">' + escapeHtml(meta) + '</span>'
+            + '<span class="wifi-row-actions"><button class="btn btn-ghost btn-xs" onclick="wifiPickAp(\''
+            + encodeURIComponent(a.ssid || '').replace(/'/g, '%27') + '\',' + (a.hidden ? 'true' : 'false')
+            + ')">连接</button></span></div>';
+    }
+    $('wifiApList').innerHTML = html || '<div class="empty-state">未扫描到热点</div>';
+    _wifiMsg('扫描完成，共 ' + aps.length + ' 个热点；点击「连接」填入 SSID');
+}
+
+function wifiPickAp(ssidEnc, hidden) {
+    var ssid = '';
+    try { ssid = decodeURIComponent(ssidEnc || ''); } catch (e) { ssid = ssidEnc || ''; }
+    $('wifiSsidInput').value = ssid;
+    $('wifiHiddenCheck').checked = !!hidden;
+    if (hidden) {
+        $('wifiSsidInput').focus();
+        _wifiMsg('该 AP 为隐藏网络，请输入准确 SSID 后点「连接」');
+    } else {
+        $('wifiPassInput').value = '';
+        $('wifiPassInput').focus();
+        _wifiMsg('已填入 ' + ssid + '，请输入密码后点「连接」');
+    }
+}
+
+async function wifiConnect() {
+    var serial = _wifiSerial();
+    if (serial === null) { toast('请先连接 ADB 设备', 'error'); return; }
+    var ssid = ($('wifiSsidInput').value || '').trim();
+    var password = $('wifiPassInput').value || '';
+    var hidden = $('wifiHiddenCheck').checked;
+    if (!ssid) { toast('请输入 SSID', 'error'); return; }
+    if (!await showConfirm('连接 WiFi：' + ssid + '\n\n切换过程中设备 IP 可能变化，请保持 USB 有线 ADB 连接。\n若连接失败将自动回滚到原网络。')) return;
+
+    showOverlay('wifiOverlay');
+    showWait('正在连接 ' + ssid, 30);
+    var r;
+    try {
+        r = await api('/api/adb/wifi-connect', {
+            method: 'POST',
+            timeout: 60000,
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ serial: serial, ssid: ssid, password: password || null, hidden: hidden }),
+        });
+    } finally {
+        hideWait();
+        hideOverlay('wifiOverlay');
+    }
+    if (r && r.ok) {
+        $('wifiPassInput').value = '';
+        _wifiMsg('连接成功: ' + (r.ssid || ssid) + ' · IP ' + ((r.status && r.status.ip_address) || '?'));
+        toast('WiFi 已切换到 ' + (r.ssid || ssid), 'success');
+    } else {
+        var extra = (r && r.rolled_back) ? '（已自动回滚到原网络）' : '';
+        _wifiMsg('连接失败: ' + ((r && r.error) || '未知错误') + extra, true);
+        toast('WiFi 连接失败' + extra, 'error');
+        if (r && r.steps && r.steps.length) showConfirm('连接过程:\n\n' + r.steps.join('\n'));
+    }
+    wifiRefresh();
+}
+
+async function wifiNetworkAction(action, netid) {
+    var serial = _wifiSerial();
+    if (serial === null) { toast('请先连接 ADB 设备', 'error'); return; }
+    var names = { select: '切换', disable: '禁用', enable: '启用', remove: '删除' };
+    if (action === 'remove' || action === 'select') {
+        if (!await showConfirm('确认' + (names[action] || action) + '网络 id=' + netid + '？'
+            + (action === 'select' ? '\n\n切换时请保持 USB 有线 ADB 连接。' : ''), { danger: action === 'remove' })) return;
+    }
+    var r = await api('/api/adb/wifi-network-action', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ serial: serial, action: action, netid: netid }),
+    });
+    if (r && r.ok) {
+        toast('网络 ' + (names[action] || action) + ' 成功', 'success');
+        wifiRefresh();
+    } else {
+        toast('操作失败: ' + ((r && r.error) || '未知错误'), 'error');
     }
 }
 

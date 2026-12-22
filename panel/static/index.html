@@ -146,6 +146,43 @@
           </section>
         </div>
 
+        <section class="card" id="wifiCard">
+          <div class="card-header"><h2>WiFi 设置</h2><div class="card-actions">
+            <button class="btn btn-ghost btn-sm" onclick="wifiRefresh()" id="btnWifiRefresh">刷新状态</button>
+            <button class="btn btn-primary btn-sm" onclick="wifiScan()" id="btnWifiScan">扫描 AP</button>
+          </div></div>
+          <div class="stat-grid">
+            <div class="stat-item"><span class="stat-label">当前 SSID</span><span id="wifiSsid" class="stat-value">--</span></div>
+            <div class="stat-item"><span class="stat-label">连接状态</span><span id="wifiState" class="stat-value">--</span></div>
+            <div class="stat-item"><span class="stat-label">设备 IP</span><span id="wifiIp" class="stat-value">--</span></div>
+            <div class="stat-item"><span class="stat-label">信号强度</span><span id="wifiSignal" class="stat-value">--</span></div>
+            <div class="stat-item"><span class="stat-label">加密方式</span><span id="wifiSecurity" class="stat-value">--</span></div>
+            <div class="stat-item"><span class="stat-label">MAC 地址</span><span id="wifiMac" class="stat-value">--</span></div>
+          </div>
+          <div class="wifi-form">
+            <input type="text" id="wifiSsidInput" class="wifi-input" placeholder="SSID（可点击扫描结果自动填入）" />
+            <input type="password" id="wifiPassInput" class="wifi-input" placeholder="密码（开放网络留空）" />
+            <label class="wifi-hidden"><input type="checkbox" id="wifiHiddenCheck"> 隐藏网络</label>
+            <button class="btn btn-primary btn-sm" onclick="wifiConnect()" id="btnWifiConnect">连接</button>
+          </div>
+          <div id="wifiMessage" class="deploy-info" style="margin-top:6px;font-size:12px;color:var(--text-muted, #889)">连接设备后可扫描并切换 WiFi；连接失败会自动回滚到原网络</div>
+          <div class="wifi-columns">
+            <div>
+              <div class="wifi-subtitle">扫描结果 <span id="wifiScanCount"></span></div>
+              <div id="wifiApList" class="wifi-list"><div class="empty-state">点击「扫描 AP」获取周边热点</div></div>
+            </div>
+            <div>
+              <div class="wifi-subtitle">已保存网络</div>
+              <div id="wifiKnownList" class="wifi-list"><div class="empty-state">连接设备后显示</div></div>
+            </div>
+          </div>
+          <div class="wired-hint" style="margin-top:8px">
+            <span class="hint-icon">⚠️</span>
+            <span>切换 WiFi 会改变设备 IP，请<strong>保持 USB 有线 ADB 连接</strong>；无线模式下仅可查看状态</span>
+          </div>
+          <div class="section-overlay" id="wifiOverlay" style="display:none"><div class="spinner"></div></div>
+        </section>
+
         <section class="card">
           <div class="card-header"><h2>面板日志</h2><div class="card-actions"><button class="btn btn-ghost btn-sm" onclick="refreshLogPanel('panel', true)">刷新</button><button class="btn btn-ghost btn-xs" onclick="clearLogPanel('panel')">清屏</button><button class="btn btn-danger btn-xs" onclick="cleanLogPanel('panel')">清理</button></div></div>
           <div class="log-panel-options">
