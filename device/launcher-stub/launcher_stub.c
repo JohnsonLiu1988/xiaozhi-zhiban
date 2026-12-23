@@ -37,7 +37,7 @@ extern int applib_unregister_app(const char *appname);
 #define SUBTITLE_MAX 240
 #define SUB_PX_DEFAULT 24
 #define BG_DIR "/var/upgrade/background"
-#define STUB_VERSION "1.9.9" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
+#define STUB_VERSION "2.0.0" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
 
@@ -576,7 +576,7 @@ static void ic_end(void)
 
 /* 图标类型：在 32x32 设计画布上定义，按 size 等比缩放 */
 enum { IC_WIFI = 0, IC_BATTERY, IC_MIC, IC_GEAR, IC_BACK, IC_SUN, IC_SPEAKER,
-       IC_BATTERY_LVL, IC_WIFI_LVL, IC_WORD };
+       IC_BATTERY_LVL, IC_WIFI_LVL, IC_WORD, IC_HANZI };
 /* 动态图标的级别，由调用前设置：电池=电量百分比(0..100)，WiFi=信号格数(0..3) */
 static int g_icon_level = 0;
 
@@ -652,6 +652,15 @@ static void fb_icon_v(int ox, int oy, int size, uint16_t color, int type)
         ic_seg(IX(23), IX(13), IX(23), IX(19), IW(1));
         ic_seg(IX(26), IX(10), IX(26), IX(22), IW(1));
         ic_seg(IX(29), IX(7),  IX(29), IX(25), IW(1));
+        break;
+    case IC_HANZI:
+        /* 田字格：汉字识字练习格 */
+        ic_seg(IX(4),  IX(4),  IX(28), IX(4),  IW(1));
+        ic_seg(IX(28), IX(4),  IX(28), IX(28), IW(1));
+        ic_seg(IX(28), IX(28), IX(4),  IX(28), IW(1));
+        ic_seg(IX(4),  IX(28), IX(4),  IX(4),  IW(1));
+        ic_seg(IX(16), IX(5),  IX(16), IX(27), IW(1));
+        ic_seg(IX(5),  IX(16), IX(27), IX(16), IW(1));
         break;
     case IC_BATTERY_LVL: {
         /* 外框固定 + 正极；内部按电量百分比填充 4 段（每段 25%）。
@@ -1215,6 +1224,11 @@ static int g_word_input_upper = 0;
 static char g_word_input_buf[40] = "";
 static char g_word_query_src[64] = ""; /* 语音查词原始中文，如「你好」 */
 static int g_dash_word_x0 = 0, g_dash_word_y0 = 0, g_dash_word_x1 = 0, g_dash_word_y1 = 0;
+static int g_dash_lit_x0 = 0, g_dash_lit_y0 = 0, g_dash_lit_x1 = 0, g_dash_lit_y1 = 0;
+static volatile int g_lit_active = 0;
+static int g_lit_idx = 0;
+static void lit_card_tap(int x, int y);
+static void lit_open(void);
 static int g_word_chg_x0 = 0, g_word_chg_y0 = 0, g_word_chg_x1 = 0, g_word_chg_y1 = 0;
 static int g_word_voice_x0 = 0, g_word_voice_y0 = 0, g_word_voice_x1 = 0, g_word_voice_y1 = 0;
 static void word_card_tap(int x, int y);
@@ -3545,6 +3559,8 @@ static void tp_read_absinfo(int fd)
 
 static void wifi_hot_tap(int x, int y)
 {
+    /* 识字页已开：点击交给识字页分发 */
+    if (g_lit_active) { g_key_evt = 0; lit_card_tap(x, y); return; }
     /* 查词结果卡已开：点击交给查词卡分发（美音/英音/关闭） */
     if (g_word_active) { g_key_evt = 0; word_card_tap(x, y); return; }
     /* 设置中心已开：所有点击交给设置页分发（返回 / WiFi 卡） */
@@ -3564,6 +3580,11 @@ static void wifi_hot_tap(int x, int y)
         g_key_evt = 0;
         word_lookup_start(NULL);
         logmsg("word app opened by dashboard icon (%d,%d)", x, y);
+    } else if (x >= g_dash_lit_x0 && x <= g_dash_lit_x1 &&
+               y >= g_dash_lit_y0 && y <= g_dash_lit_y1) {
+        g_key_evt = 0;
+        lit_open();
+        logmsg("lit app opened by dashboard icon (%d,%d)", x, y);
     }
 }
 static void wakeup_trigger_from_off(void)
@@ -4563,6 +4584,171 @@ static void countdown_compute(const struct tm *now, struct cd_item *spring, stru
     }
 }
 
+/* ---- T5.5 识字应用：复用设备 CTIL 字形数据（303 汉字 + 拼音位图）----
+ * /var/upgrade/data/glyphs.bin：20B 头 + 303×24B 索引 + 每字 200×200 1bit 字形
+ * + 紧跟其后的 pw×ph 1bit 拼音位图（含声调）。stub 自绘，不依赖失效的 applib。 */
+#define LIT_DATA_PATH "/var/upgrade/data/glyphs.bin"
+#define LIT_COUNT_MAX 303
+#define LIT_MS 300000
+static uint8_t *g_lit_map = NULL;
+static size_t g_lit_map_size = 0;
+static uint32_t g_lit_count = 0;
+static uint64_t g_lit_until_ms = 0;
+static int g_lit_close_x0=0, g_lit_close_y0=0, g_lit_close_x1=0, g_lit_close_y1=0;
+static int g_lit_prev_x0=0, g_lit_prev_y0=0, g_lit_prev_x1=0, g_lit_prev_y1=0;
+static int g_lit_next_x0=0, g_lit_next_y0=0, g_lit_next_x1=0, g_lit_next_y1=0;
+
+struct lit_entry {
+    uint32_t glyph_off, end_off, next_off;
+    uint16_t pw, ph;
+    char hanzi[8];
+};
+
+static int lit_load(void)
+{
+    if (g_lit_map) return 1;
+    int fd = open(LIT_DATA_PATH, O_RDONLY);
+    if (fd < 0) return 0;
+    struct stat st;
+    if (fstat(fd, &st) != 0 || st.st_size < 32) { close(fd); return 0; }
+    void *m = mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
+    close(fd);
+    if (m == MAP_FAILED) return 0;
+    uint8_t *p = (uint8_t *)m;
+    uint32_t ver = 0, count = 0;
+    memcpy(&ver, p + 4, 4);
+    memcpy(&count, p + 8, 4);
+    if (memcmp(p, "CTIL", 4) != 0 || ver != 1 || count == 0 || count > LIT_COUNT_MAX ||
+        (size_t)count * 24 + 20 > (size_t)st.st_size) {
+        munmap(m, (size_t)st.st_size);
+        return 0;
+    }
+    g_lit_map = p; g_lit_map_size = (size_t)st.st_size; g_lit_count = count;
+    logmsg("lit font loaded chars=%u size=%u", (unsigned)count, (unsigned)g_lit_map_size);
+    return 1;
+}
+
+static int lit_entry_get(int idx, struct lit_entry *e)
+{
+    if (!g_lit_map || idx < 0 || (uint32_t)idx >= g_lit_count) return 0;
+    memset(e, 0, sizeof(*e));
+    const uint8_t *p = g_lit_map + 20 + (size_t)idx * 24;
+    memcpy(&e->glyph_off, p, 4);
+    memcpy(&e->end_off, p + 4, 4);
+    memcpy(&e->pw, p + 8, 2);
+    memcpy(&e->ph, p + 10, 2);
+    memcpy(e->hanzi, p + 12, 8);
+    e->hanzi[7] = 0;
+    uint32_t next = g_lit_map_size;
+    if (idx + 1 < (int)g_lit_count)
+        memcpy(&next, g_lit_map + 20 + (size_t)(idx + 1) * 24, 4);
+    e->next_off = next;
+    return (e->glyph_off <= e->end_off && e->end_off <= e->next_off &&
+            e->next_off <= g_lit_map_size && e->pw <= 200 && e->ph <= 100);
+}
+
+/* 1bit MSB-first 位图绘制（汉字 200x200，拼音 pw×ph） */
+static void lit_bitmap_draw(const uint8_t *b, int bw, int ph, int ox, int oy, uint16_t color)
+{
+    int rb = (bw + 7) / 8;
+    for (int row = 0; row < ph; row++) {
+        const uint8_t *r = b + row * rb;
+        for (int col = 0; col < bw; col++)
+            if (r[col >> 3] & (0x80 >> (col & 7))) fb_px(ox + col, oy + row, color);
+    }
+}
+
+static void lit_open(void)
+{
+    if (!lit_load()) { logmsg("lit data unavailable"); return; }
+    g_lit_active = 1;
+    g_lit_idx = 0;
+    g_lit_until_ms = mono_ms() + LIT_MS;
+    g_word_active = 0;
+    g_word_input_active = 0;
+    g_word_voice_wait = 0;
+    word_mode_file(0);
+    logmsg("lit app opened count=%u", (unsigned)g_lit_count);
+}
+
+static void lit_close(const char *why)
+{
+    if (!g_lit_active) return;
+    g_lit_active = 0;
+    g_lit_until_ms = 0;
+    logmsg("lit app close (%s)", why);
+}
+
+static void lit_card_tick(void)
+{
+    if (g_lit_active && mono_ms() >= g_lit_until_ms) lit_close("timeout");
+}
+
+static void lit_card_draw(void)
+{
+    uint16_t bg = g_ui_theme ? 0xEF7D : 0x0000;
+    uint16_t card = g_pal.card, edge = g_pal.edge, ink = g_pal.ink;
+    uint16_t muted = g_pal.muted, accent = g_pal.accent;
+    fb_fill(bg);
+    g_draw_shadow = 0;
+
+    /* 顶栏 76px */
+    fb_rect(0, 0, UI_W, 76, g_pal.topbar);
+    fb_rect(0, 75, UI_W, 1, edge);
+    fb_subtitle(28, 22, 240, 1, accent, 28, "识字");
+    g_lit_close_x0 = 730; g_lit_close_y0 = 4;
+    g_lit_close_x1 = 794; g_lit_close_y1 = 58;
+    fb_text_box(736, 10, 52, 42, muted, 18, "X");
+
+    /* 中央大字卡 */
+    const int CX = 160, CY = 90, CW = 480, CH = 268;
+    ui_card(CX, CY, CW, CH, card, accent);
+    struct lit_entry e;
+    if (lit_entry_get(g_lit_idx, &e)) {
+        char seq[40];
+        snprintf(seq, sizeof(seq), "%d / %u   %s", g_lit_idx + 1, (unsigned)g_lit_count, e.hanzi);
+        fb_subtitle(CX + 20, CY + 8, CW - 40, 1, muted, 14, seq);
+        /* 200x200 汉字字形居中（深墨色） */
+        lit_bitmap_draw(g_lit_map + e.glyph_off, 200, 200, (UI_W - 200) / 2, CY + 30, ink);
+        /* 拼音位图居中（青色强调） */
+        lit_bitmap_draw(g_lit_map + e.end_off, e.pw, e.ph,
+                        (UI_W - e.pw) / 2, CY + 232, accent);
+    } else {
+        fb_text_box(CX, CY + 100, CW, 60, muted, 20, "字形数据不可用");
+    }
+
+    /* 底部翻页按钮：热区整框外扩 8px */
+    const int BY = 382, BH = 68, BW = 220;
+    g_lit_prev_x0 = 32;  g_lit_prev_y0 = BY - 8;
+    g_lit_prev_x1 = 40 + BW + 8; g_lit_prev_y1 = BY + BH + 8;
+    ui_card(40, BY, BW, BH, card, edge);
+    fb_text_box(40, BY, BW, BH, ink, 22, "上一个");
+
+    g_lit_next_x0 = UI_W - 40 - BW - 8; g_lit_next_y0 = BY - 8;
+    g_lit_next_x1 = UI_W - 32;          g_lit_next_y1 = BY + BH + 8;
+    ui_card(UI_W - 40 - BW, BY, BW, BH, card, accent);
+    fb_text_box(UI_W - 40 - BW, BY, BW, BH, accent, 22, "下一个");
+}
+
+static void lit_card_tap(int x, int y)
+{
+    g_lit_until_ms = mono_ms() + LIT_MS;
+    if (x >= g_lit_close_x0 && x <= g_lit_close_x1 &&
+        y >= g_lit_close_y0 && y <= g_lit_close_y1) {
+        lit_close("close"); return;
+    }
+    if (x >= g_lit_prev_x0 && x <= g_lit_prev_x1 &&
+        y >= g_lit_prev_y0 && y <= g_lit_prev_y1) {
+        if (g_lit_idx > 0) g_lit_idx--;
+        return;
+    }
+    if (x >= g_lit_next_x0 && x <= g_lit_next_x1 &&
+        y >= g_lit_next_y0 && y <= g_lit_next_y1) {
+        if (g_lit_idx + 1 < (int)g_lit_count) g_lit_idx++;
+        return;
+    }
+}
+
 static void draw_ui(void)
 {
     static int lcd_on = 0;
@@ -4622,7 +4808,12 @@ static void draw_ui(void)
     int next_page = 1 - cur_page;
     g_fb = (uint16_t *)((char *)m + next_page * FB_BYTES);
 
-    /* 覆盖层：查词结果卡 / 设置中心 / WiFi 子页，复用双缓冲映射与 present 切页 */
+    /* 覆盖层：识字页 / 查词结果卡 / 设置中心 / WiFi 子页 */
+    if (g_lit_active) {
+        gb_ensure(16);
+        lit_card_draw();
+        goto present;
+    }
     if (g_word_active) {
         gb_ensure(16);
         word_card_draw();
@@ -4755,16 +4946,25 @@ static void draw_ui(void)
     fb_subtitle(CX1 + 62, CY1 + 4, CARD_W - 76, 1, g_pal.ink, 18, "音量");
     fb_subtitle(CX1 + 62, CY1 + 36, CARD_W - 76, 1, g_pal.muted, 14, vlab + 4); /* vlab="VOL:N" → "N" */
 
-    /* 查单词应用图标（独立入口，居中，风格与四卡一致） */
+    /* 应用图标行：识字 + 查单词（并排居中，风格与四卡一致） */
     {
-        const int IX = 292, IY = 342, IS = 52;
-        ui_card(IX, IY, IS, IS, card_fill, accent);
-        fb_icon_v(IX + 10, IY + 10, 32, accent, IC_WORD);
-        fb_subtitle(IX + IS + 16, IY, 140, 1, g_pal.ink, 20, "查单词");
-        fb_subtitle(IX + IS + 16, IY + 30, 160, 1, g_pal.muted, 14, "点按查词 听发音");
-        /* 热区大幅外扩（300x64），手指偏移也能命中 */
-        g_dash_word_x0 = IX - 32; g_dash_word_y0 = 336;
-        g_dash_word_x1 = IX + IS + 200; g_dash_word_y1 = 400;
+        const int IY = 342, IS = 52;
+        /* 识字应用 */
+        const int LX = 160;
+        ui_card(LX, IY, IS, IS, card_fill, accent);
+        fb_icon_v(LX + 10, IY + 10, 32, accent, IC_HANZI);
+        fb_subtitle(LX + IS + 16, IY, 120, 1, g_pal.ink, 20, "识字");
+        fb_subtitle(LX + IS + 16, IY + 30, 140, 1, g_pal.muted, 14, "点按认汉字");
+        g_dash_lit_x0 = LX - 32; g_dash_lit_y0 = 336;
+        g_dash_lit_x1 = LX + IS + 148; g_dash_lit_y1 = 400;
+        /* 查单词应用 */
+        const int WX = 400;
+        ui_card(WX, IY, IS, IS, card_fill, accent);
+        fb_icon_v(WX + 10, IY + 10, 32, accent, IC_WORD);
+        fb_subtitle(WX + IS + 16, IY, 140, 1, g_pal.ink, 20, "查单词");
+        fb_subtitle(WX + IS + 16, IY + 30, 160, 1, g_pal.muted, 14, "点按查词 听发音");
+        g_dash_word_x0 = WX - 32; g_dash_word_y0 = 336;
+        g_dash_word_x1 = WX + IS + 200; g_dash_word_y1 = 400;
     }
 
     /* 字幕区：应用图标下方 y=408..470；24px 独立中英混排字库，无字幕时留白 */
@@ -4906,6 +5106,7 @@ static void *ui_thread(void *arg)
         int active = vol_evt || key_evt || g_native_dialog_active;
         wifi_dlg_tick(vol_evt || key_evt); /* 只认真实用户输入，避免自身活动标志秒关弹窗 */
         word_card_tick();           /* T5.12 查词卡超时关闭 */
+        lit_card_tick();            /* T5.5 识字页超时关闭 */
         settings_tick(key_evt); /* 设置中心超时/短按 HOME 返回（需在 key_evt 定义后） */
         if ((ticks % 5) == 0) {
             char curst[36];
