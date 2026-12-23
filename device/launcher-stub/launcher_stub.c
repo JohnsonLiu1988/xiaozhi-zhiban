@@ -38,7 +38,7 @@ extern int applib_unregister_app(const char *appname);
 #define SUBTITLE_MAX 240
 #define SUB_PX_DEFAULT 24
 #define BG_DIR "/var/upgrade/background"
-#define STUB_VERSION "2.3.22"
+#define STUB_VERSION "2.3.23"
 #define DASH_SHOW_SUBTITLE 0 /* 卡片式 dashboard 暂隐藏语音助手播报字幕；改 1 恢复居中字幕胶囊 */ /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
@@ -6249,7 +6249,7 @@ static void *ui_thread(void *arg)
             g_tap_dirty = 0;
             draw_ui(); /* 弹窗期间 draw_ui 内部走 wifi_dlg_draw 分支 */
         }
-        usleep(g_lit_active ? 80000 : 200000); /* 识字页笔顺动画 12.5fps */
+        usleep(30000); /* T5.20: 33Hz 轮询，触摸响应 ≤33ms；笔顺动画 220ms/笔约 7 帧 */
     }
     return NULL;
 }
@@ -6282,6 +6282,10 @@ int main(int argc, char **argv)
     gb_ensure(16);
     subf_ensure();
     g_sub[0] = 0;
+    /* T5.20: 预热识字资产 mmap，消除首次点击识字图标时的加载等待 */
+    lit_load();
+    lit_stroke_load();
+    lit_audio_load();
     vol_osd_poll();
     g_boot_until_ms = mono_ms() + FX_BOOT_MS; /* T5.8: 首帧即展示开机动画 */
     draw_ui();
