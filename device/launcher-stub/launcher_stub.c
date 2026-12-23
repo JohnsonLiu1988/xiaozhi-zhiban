@@ -37,7 +37,7 @@ extern int applib_unregister_app(const char *appname);
 #define SUBTITLE_MAX 240
 #define SUB_PX_DEFAULT 24
 #define BG_DIR "/var/upgrade/background"
-#define STUB_VERSION "2.1.1" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
+#define STUB_VERSION "2.2.0" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
 
@@ -5158,6 +5158,17 @@ static void lit_card_tap(int x, int y)
     }
 }
 
+/* 整数实心圆（无 libm），用于卡片式 dashboard 彩色圆形入口 */
+static void dash_disc(int cx, int cy, int r, uint16_t color)
+{
+    int r2 = r * r;
+    for (int dy = -r; dy <= r; dy++) {
+        int dx = r;
+        while (dx > 0 && dx * dx + dy * dy > r2) dx--;
+        fb_rect(cx - dx, cy + dy, 2 * dx + 1, 1, color);
+    }
+}
+
 static void draw_ui(void)
 {
     static int lcd_on = 0;
@@ -5275,105 +5286,68 @@ static void draw_ui(void)
     struct tm tmv;
     localtime_r(&now, &tmv);
     char line[128];
-    int sc = zone_scale(Z_CLOCK);
-    snprintf(line, sizeof(line), "%02d:%02d:%02d", tmv.tm_hour, tmv.tm_min, tmv.tm_sec);
-    int tw = (int)strlen(line) * 6 * sc - sc;
-    /* S1 大字号时钟（clock_scale>8）：时钟上移贴顶，日期下移到时钟下方，避免重叠 */
-    int big_clock = (sc > 8);
-    int clock_y = big_clock ? 6 : 36;
-    int date_y  = big_clock ? (clock_y + 7 * sc + 12) : 100;
-    zone_apply(Z_CLOCK);
-    fb_ascii((UI_W - tw) / 2, clock_y, sc, zone_color(Z_CLOCK), line);
+    /* ---- B 方案卡片式 dashboard：bg.bmp 提供圆角插画卡片，此处只叠加文字/胶囊/入口 ---- */
+    uint16_t txt = (g_ui_theme == 1) ? 0x0000 : 0xFFFF;
+    uint16_t shd = (g_ui_theme == 1) ? 0xEF7D : 0x014A;
+    const uint16_t pill_bg = 0xF7FF, pill_ink = 0x1227;
 
-    int ds = zone_scale(Z_DATE);
-    snprintf(line, sizeof(line), "%04d-%02d-%02d", tmv.tm_year + 1900, tmv.tm_mon + 1, tmv.tm_mday);
-    int dw = (int)strlen(line) * 6 * ds - ds;
-    zone_apply(Z_DATE);
-    fb_ascii((UI_W - dw) / 2, date_y, ds, zone_color(Z_DATE), line);
+    int sc = zone_scale(Z_CLOCK);
+    if (sc > 10) sc = 10;
+    if (sc < 6) sc = 6;
+    snprintf(line, sizeof(line), "%02d:%02d", tmv.tm_hour, tmv.tm_min);
+    fb_ascii(106, 62, sc, shd, line);
+    fb_ascii(104, 60, sc, txt, line);
+
+    static const char *wk[7] = {"星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"};
+    char date[48];
+    snprintf(date, sizeof(date), "%02d月%02d日  %s", tmv.tm_mon + 1, tmv.tm_mday, wk[tmv.tm_wday & 7]);
+    fb_subtitle(106, 132, 300, 1, shd, 18, date);
+    fb_subtitle(104, 130, 300, 1, txt, 18, date);
 
     char wifi[32], bat[24], vlab[16], st[36];
     status_wifi(wifi, sizeof(wifi));
     status_battery(bat, sizeof(bat));
     status_volume(vlab, sizeof(vlab));
     status_sair(st, sizeof(st));
-    int ss = zone_scale(Z_STATUS);
-    zone_apply(Z_STATUS);
-    uint16_t st_col = zone_color(Z_STATUS);
-
-    uint16_t card_fill = g_pal.card, card_edge = g_pal.edge, accent = g_pal.accent;
-
-    /* ---- 倒计时条：距春节 / 上海中小学寒暑假（动态按日期切换）---- */
-    {
-        struct cd_item spring, school;
-        countdown_compute(&tmv, &spring, &school);
-        const int DX0 = 24, DX1 = 412, DW = 364, DY = 138, DH = 36;
-        ui_card(DX0, DY, DW, DH, card_fill, accent);
-        /* 单行：标签 + 数值，节省垂直空间 */
-        fb_subtitle(DX0 + 18, DY + 10, 100, 1, g_pal.muted, 14, spring.label);
-        fb_subtitle(DX0 + 150, DY + 7, DW - 168, 1, accent, 20, spring.value);
-        ui_card(DX1, DY, DW, DH, card_fill, accent);
-        fb_subtitle(DX1 + 18, DY + 10, 150, 1, g_pal.muted, 14, school.label);
-        fb_subtitle(DX1 + 150, DY + 7, DW - 168, 1, accent, 20, school.value);
-    }
-
-    /* ---- S4 Dashboard：2×2 四卡（WiFi / 电池 / 语音 / 音量）----
-     * 布局 y=190..250 与 266..326，两列 x=24..388 / 412..776，区间距统一 14-16px。 */
-    const int CARD_W = 364, CARD_H = 60;
-    const int CX0 = 24, CX1 = 412, CY0 = 190, CY1 = 266;
-
-    /* 卡1 WiFi（纯状态展示，不可点）：图标按实时信号格数绘制 */
-    ui_card(CX0, CY0, CARD_W, CARD_H, card_fill, card_edge);
-    {
-        int bars = wifi_bars();
-        fb_icon_wifi_lvl(CX0 + 16, CY0 + 14, 32, bars ? accent : g_pal.muted, bars);
-        const char *sig = bars == 3 ? "信号 强" : bars == 2 ? "信号 中" :
-                          bars == 1 ? "信号 弱" : "未连接";
-        fb_subtitle(CX0 + 62, CY0 + 36, CARD_W - 76, 1, g_pal.muted, 14, sig);
-    }
+    struct cd_item spring, school;
+    countdown_compute(&tmv, &spring, &school);
+    char cap[3][64];
     const char *wlabel = wifi + 5; /* 去 "WIFI:" */
-    fb_subtitle(CX0 + 62, CY0 + 4, CARD_W - 76, 1, g_pal.ink, 18, wlabel);
+    snprintf(cap[0], sizeof(cap[0]), "%s", wlabel[0] ? wlabel : "未连接");
+    snprintf(cap[1], sizeof(cap[1]), "电量 %s", bat + 4);
+    snprintf(cap[2], sizeof(cap[2]), "%s %s", school.label, school.value);
+    int cw[3] = { (int)strlen(cap[0]) * 12 + 24, 104, 158 };
+    int px = 104;
+    for (int k = 0; k < 3; k++) {
+        if (cw[k] < 84) cw[k] = 84;
+        if (px + cw[k] > 700) break;
+        ui_card(px, 166, cw[k], 28, pill_bg, 0xFFFF);
+        fb_text_box(px + 2, 166, cw[k] - 4, 28, pill_ink, 14, cap[k]);
+        px += cw[k] + 8;
+    }
 
-    /* 卡2 电池（只读）：图标按实时电量百分比填充，低电量红色 */
-    ui_card(CX1, CY0, CARD_W, CARD_H, card_fill, card_edge);
-    fb_icon_battery_lvl(CX1 + 16, CY0 + 14, 32, accent, battery_pct());
-    const char *batv = bat + 4; /* 去 "BAT:" */
-    fb_subtitle(CX1 + 62, CY0 + 4, CARD_W - 76, 1, g_pal.ink, 18, batv);
-    fb_subtitle(CX1 + 62, CY0 + 36, CARD_W - 76, 1, g_pal.muted, 14, "电池电量");
-
-    /* 卡3 语音状态（HUD 声波在卡内） */
-    ui_card(CX0, CY1, CARD_W, CARD_H, card_fill, card_edge);
-    fb_icon_v(CX0 + 16, CY1 + 14, 32, accent, IC_MIC);
-    const char *lab = st;
-    const char *slabel = lab + 6; /* 去 "STATE:" */
-    fb_subtitle(CX0 + 62, CY1 + 4, CARD_W - 76, 1, g_pal.ink, 18, slabel);
-    fb_subtitle(CX0 + 62, CY1 + 36, CARD_W - 76, 1, g_pal.muted, 14, "语音助手");
-    hud_draw_wave(st); /* T5.7 声波（位置在语音卡内，见下） */
-
-    /* 卡4 音量状态（纯展示，不可点；设置入口仅长按 HOME） */
-    ui_card(CX1, CY1, CARD_W, CARD_H, card_fill, card_edge);
-    fb_icon_v(CX1 + 16, CY1 + 14, 32, accent, IC_SPEAKER);
-    fb_subtitle(CX1 + 62, CY1 + 4, CARD_W - 76, 1, g_pal.ink, 18, "音量");
-    fb_subtitle(CX1 + 62, CY1 + 36, CARD_W - 76, 1, g_pal.muted, 14, vlab + 4); /* vlab="VOL:N" → "N" */
-
-    /* 应用图标行：识字 + 查单词（并排居中，风格与四卡一致） */
+    /* 圆形彩色应用入口：识字 + 查单词（仅两个真实入口，设置仍长按 HOME） */
     {
-        const int IY = 342, IS = 52;
-        /* 识字应用 */
-        const int LX = 160;
-        ui_card(LX, IY, IS, IS, card_fill, accent);
-        fb_icon_v(LX + 10, IY + 10, 32, accent, IC_HANZI);
-        fb_subtitle(LX + IS + 16, IY, 120, 1, g_pal.ink, 20, "识字");
-        fb_subtitle(LX + IS + 16, IY + 30, 140, 1, g_pal.muted, 14, "点按认汉字");
-        g_dash_lit_x0 = LX - 32; g_dash_lit_y0 = 336;
-        g_dash_lit_x1 = LX + IS + 148; g_dash_lit_y1 = 400;
-        /* 查单词应用 */
-        const int WX = 400;
-        ui_card(WX, IY, IS, IS, card_fill, accent);
-        fb_icon_v(WX + 10, IY + 10, 32, accent, IC_WORD);
-        fb_subtitle(WX + IS + 16, IY, 140, 1, g_pal.ink, 20, "查单词");
-        fb_subtitle(WX + IS + 16, IY + 30, 160, 1, g_pal.muted, 14, "点按查词 听发音");
-        g_dash_word_x0 = WX - 32; g_dash_word_y0 = 336;
-        g_dash_word_x1 = WX + IS + 200; g_dash_word_y1 = 400;
+        const int IY = 290, R = 34;
+        const int cx[2] = { 250, 520 };
+        const uint16_t base[2] = { 0xFCA7, 0x45FE }; /* 橙 / 青 RGB565 */
+        const int ict[2] = { IC_HANZI, IC_WORD };
+        const char *lab[2] = { "识字", "查单词" };
+        const char *sub[2] = { "点按认汉字", "点按查词 听发音" };
+        for (int k = 0; k < 2; k++) {
+            dash_disc(cx[k] + 2, IY + 3, R, shd);
+            dash_disc(cx[k], IY, R, 0xFFFF);
+            dash_disc(cx[k], IY, R - 3, base[k]);
+            fb_icon_v(cx[k] - 16, IY - 16, 32, 0xFFFF, ict[k]);
+            ui_card(cx[k] - 52, IY + 40, 104, 24, pill_bg, 0xFFFF);
+            fb_text_box(cx[k] - 52, IY + 40, 104, 24, pill_ink, 14, lab[k]);
+            fb_subtitle(cx[k] - 62 + 1, IY + 68 + 1, 124, 1, shd, 12, sub[k]);
+            fb_subtitle(cx[k] - 62, IY + 68, 124, 1, txt, 12, sub[k]);
+        }
+        g_dash_lit_x0 = cx[0] - 70;  g_dash_lit_y0 = IY - 44;
+        g_dash_lit_x1 = cx[0] + 70;  g_dash_lit_y1 = IY + 88;
+        g_dash_word_x0 = cx[1] - 70; g_dash_word_y0 = IY - 44;
+        g_dash_word_x1 = cx[1] + 70; g_dash_word_y1 = IY + 88;
     }
 
     /* 字幕区：应用图标下方 y=408..470；24px 独立中英混排字库，无字幕时留白 */
