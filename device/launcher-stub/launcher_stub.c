@@ -37,7 +37,7 @@ extern int applib_unregister_app(const char *appname);
 #define SUBTITLE_MAX 240
 #define SUB_PX_DEFAULT 24
 #define BG_DIR "/var/upgrade/background"
-#define STUB_VERSION "1.9.2" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
+#define STUB_VERSION "1.9.3" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
 
@@ -2515,7 +2515,7 @@ static void settings_draw(void)
     ui_card(gx, 376, cw, 80, CARD, EDGE);
     fb_subtitle(gx + 18, 386, cw - 36, 1, INK, 20, "外观主题");
     fb_subtitle(gx + 18, 418, cw - 36, 1, MUTED, 16,
-                g_ui_theme ? "纸白 · 点击切石墨" : "石墨 · 点击切纸白");
+                g_ui_theme ? "纸白 - 点击切石墨" : "石墨 - 点击切纸白");
     ui_card(ox, 376, cw, 80, CARD, EDGE);
     {
         char vlab[32] = {0}, vv[32] = {0};
