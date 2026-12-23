@@ -38,7 +38,7 @@ extern int applib_unregister_app(const char *appname);
 #define SUBTITLE_MAX 240
 #define SUB_PX_DEFAULT 24
 #define BG_DIR "/var/upgrade/background"
-#define STUB_VERSION "2.3.11"
+#define STUB_VERSION "2.3.12"
 #define DASH_SHOW_SUBTITLE 0 /* 卡片式 dashboard 暂隐藏语音助手播报字幕；改 1 恢复居中字幕胶囊 */ /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
@@ -1629,6 +1629,11 @@ static void bg_render(void)
     /* 覆盖层绘制不经过 bg_reload_if_changed，这里同步主题槽，避免背景与卡片配色错配 */
     if (g_bg != &g_slot_saver)
         g_bg = (g_ui_theme == 2) ? &g_slot_dark : &g_slot_light;
+    /* 开机首帧直接进入覆盖层时双槽尚未 mmap，懒加载兜底（已加载则仅查 mtime） */
+    if (!g_bg || !g_bg->map || !g_bg->px) {
+        bg_reload_if_changed(NULL);
+        g_bg = (g_ui_theme == 2) ? &g_slot_dark : &g_slot_light;
+    }
     if (!g_bg || !g_bg->map || !g_bg->px) { fb_fill(0x0841); return; }
     int bytes = g_bg->bpp / 8;
     for (int y = 0; y < UI_H; y++) {
