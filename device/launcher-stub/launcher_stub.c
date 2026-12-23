@@ -38,7 +38,7 @@ extern int applib_unregister_app(const char *appname);
 #define SUBTITLE_MAX 240
 #define SUB_PX_DEFAULT 24
 #define BG_DIR "/var/upgrade/background"
-#define STUB_VERSION "2.3.29"
+#define STUB_VERSION "2.3.30"
 #define DASH_SHOW_SUBTITLE 0 /* 卡片式 dashboard 暂隐藏语音助手播报字幕；改 1 恢复居中字幕胶囊 */ /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
@@ -1262,6 +1262,10 @@ static volatile int g_tp_pressed = 0;
 static int g_tp_press_x = 0, g_tp_press_y = 0;
 static int g_tp_down = 0, g_tp_start_x = 0, g_tp_start_y = 0, g_tp_start_valid = 0;
 static uint64_t g_tp_down_ms = 0; /* T5.21: 抬起丢失防御，按下超时强制释放 */
+/* T5.22: 按 EV_SYN/SYN_REPORT 帧聚合，避免按下事件先到时沿用上次遗留坐标 */
+static int g_tp_pending_down = 0, g_tp_pending_up = 0, g_tp_moved_since_sync = 0;
+static int g_tp_boot_inited = 0;
+static uint64_t g_tp_boot_ms = 0;
 static pthread_mutex_t g_sub_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static int handle_msg(unsigned char *buf, int n)
@@ -1409,6 +1413,7 @@ static void key_activity_poll(void)
                 g_tap_dirty = 1; /* HOME 返回/双击/长按即时重绘 */
                 /* HOME 退出时清掉可能粘滞的触摸按下态，避免图标高亮残留与下次点击起点错乱 */
                 g_tp_down = 0; g_tp_pressed = 0; g_tp_start_valid = 0;
+                g_tp_pending_down = 0; g_tp_pending_up = 0; g_tp_moved_since_sync = 0;
                 logmsg("key activity (%s)", src);
                 if (strcmp(src, "home") == 0) {
                     if (g_home_last_ms && now - g_home_last_ms <= 1000) {
@@ -3829,7 +3834,7 @@ static int g_wifi_key_fired = 0;       /* 本次按下是否已触发弹窗 */
 /* 主入口：点按 dashboard 状态行的 WIFI 字段（设计文档 T5.10 P1 的触摸坐标层）。
  * goodix-ts 上报 ABS_MT_POSITION_X/Y（原生 800x480 横屏），映射回逻辑 800x480；
  * BTN_TOUCH / ABS_MT_TRACKING_ID 标记按下与抬起，抬起时若位移小则视为 TAP。 */
-#define TP_TAP_MOVE_MAX 24
+#define TP_TAP_MOVE_MAX 48 /* T5.22: 对齐竞品手感，容忍手指微移 */
 static int g_tp_raw_x = 0, g_tp_raw_y = 0, g_tp_have_xy = 0;
 static int g_tp_min_x = 0, g_tp_max_x = 799, g_tp_min_y = 0, g_tp_max_y = 479;
 static int g_tp_absinfo_done = 0;
@@ -3895,19 +3900,16 @@ static void wifi_hot_tap(int x, int y)
         logmsg("lit app opened by dashboard icon (%d,%d)", x, y);
     }
 }
-/* 按下/抬起的公共反馈处理：按下态高亮并置同轮重绘标记 */
+/* T5.22: 按下/抬起的公共反馈处理，仅在 SYN_REPORT 帧边界调用，
+ * 起点与终点均取当帧最终坐标，彻底避免沿用上一次触摸遗留坐标。 */
 static void tp_press_begin(int lx, int ly)
 {
-    /* 无条件开始新一次按下：即使上一次抬起事件丢失导致状态粘滞，
-     * 新按下也会重置起点与按下坐标，保证随后的抬起能正确触发 TAP。
-     * goodix-ts 可能先报 TRACKING_ID 后报坐标，此时等坐标到达再补记起点。 */
     g_tp_down = 1; g_tp_down_ms = mono_ms();
     g_tp_pressed = 1; g_tap_dirty = 1;
-    g_tp_start_valid = g_tp_have_xy;
-    if (g_tp_have_xy) {
-        g_tp_start_x = lx; g_tp_start_y = ly;
-        g_tp_press_x = lx; g_tp_press_y = ly;
-    }
+    g_tp_start_x = lx; g_tp_start_y = ly;
+    g_tp_press_x = lx; g_tp_press_y = ly;
+    g_tp_start_valid = 1;
+    g_tp_pending_down = 0; g_tp_pending_up = 0; g_tp_moved_since_sync = 0;
 }
 
 static void tp_press_end(int lx, int ly)
@@ -3915,6 +3917,7 @@ static void tp_press_end(int lx, int ly)
     int d2 = (lx - g_tp_start_x) * (lx - g_tp_start_x) +
              (ly - g_tp_start_y) * (ly - g_tp_start_y);
     g_tp_down = 0; g_tp_pressed = 0; g_tap_dirty = 1;
+    g_tp_pending_down = 0; g_tp_pending_up = 0; g_tp_moved_since_sync = 0;
     logmsg("tp end (%d,%d) start=(%d,%d) d2=%d valid=%d off=%d",
            lx, ly, g_tp_start_x, g_tp_start_y, d2, g_tp_start_valid, screen_is_off());
     if (g_tp_start_valid && d2 <= TP_TAP_MOVE_MAX * TP_TAP_MOVE_MAX)
@@ -3939,9 +3942,14 @@ static void top_touch_poll(void)
         if (g_top_fd < 0) return;
         tp_read_absinfo(g_top_fd);
     }
+    uint64_t now = mono_ms();
+    if (!g_tp_boot_inited) { g_tp_boot_inited = 1; g_tp_boot_ms = now; }
+    int boot_guard = (now - g_tp_boot_ms < 5000); /* goodix gt1x 上电初期幻影事件保护（覆盖 3.5s 开机动画） */
     /* 抬起事件丢失兜底：2s 仍处按下态则强制释放，避免按钮高亮与起点永久粘滞 */
-    if (g_tp_down && mono_ms() - g_tp_down_ms > 2000) {
-        g_tp_down = 0; g_tp_pressed = 0; g_tp_start_valid = 0; g_tap_dirty = 1;
+    if (g_tp_down && now - g_tp_down_ms > 2000) {
+        g_tp_down = 0; g_tp_pressed = 0; g_tp_start_valid = 0;
+        g_tp_pending_down = 0; g_tp_pending_up = 0; g_tp_moved_since_sync = 0;
+        g_tap_dirty = 1;
         logmsg("touch press stuck, force release");
     }
     unsigned char ev[16 * 16];
@@ -3953,32 +3961,40 @@ static void top_touch_poll(void)
             int32_t val = (int32_t)((uint32_t)ev[off + 12] | ((uint32_t)ev[off + 13] << 8) |
                           ((uint32_t)ev[off + 14] << 16) | ((uint32_t)ev[off + 15] << 24));
 
-            /* 触摸坐标：ABS 更新 raw 值；BTN_TOUCH/TRACKING_ID 标记按下抬起 */
-            if (type == EV_ABS) {
-                if (code == ABS_MT_POSITION_X || code == ABS_X) { g_tp_raw_x = val; g_tp_have_xy = 1; }
-                else if (code == ABS_MT_POSITION_Y || code == ABS_Y) { g_tp_raw_y = val; g_tp_have_xy = 1; }
-                else if (code == ABS_MT_TRACKING_ID) {
+            /* T5.22: 一帧事件先累积 pending，SYN_REPORT 到达时再用当帧最终坐标
+             * 统一定起点/终点，避免按下事件先到时沿用上一次触摸遗留坐标。 */
+            if (type == EV_SYN) {
+                if (code == SYN_REPORT) {
                     int lx, ly; tp_map_logical(&lx, &ly);
-                    if (val >= 0) tp_press_begin(lx, ly);
-                    else if (val < 0 && g_tp_down) tp_press_end(lx, ly);
+                    if (g_tp_pending_down && !g_tp_down && g_tp_have_xy) {
+                        tp_press_begin(lx, ly);
+                    } else if (g_tp_down && !g_tp_pending_up && g_tp_moved_since_sync) {
+                        g_tp_press_x = lx; g_tp_press_y = ly; g_tap_dirty = 1;
+                    }
+                    if (g_tp_pending_up && g_tp_down) tp_press_end(lx, ly);
+                    g_tp_pending_down = 0; g_tp_pending_up = 0; g_tp_moved_since_sync = 0;
                 }
-                /* 先报 TRACKING_ID 后报坐标时，坐标到达后立即补记起点 */
-                if (g_tp_have_xy && g_tp_down && !g_tp_start_valid) {
-                    int lx, ly; tp_map_logical(&lx, &ly);
-                    g_tp_start_x = lx; g_tp_start_y = ly;
-                    g_tp_press_x = lx; g_tp_press_y = ly;
-                    g_tp_start_valid = 1; g_tap_dirty = 1;
+                continue;
+            }
+            if (type == EV_ABS) {
+                if (boot_guard) continue;
+                if (code == ABS_MT_POSITION_X || code == ABS_X) {
+                    g_tp_raw_x = val; g_tp_have_xy = 1; g_tp_moved_since_sync = 1;
+                } else if (code == ABS_MT_POSITION_Y || code == ABS_Y) {
+                    g_tp_raw_y = val; g_tp_have_xy = 1; g_tp_moved_since_sync = 1;
+                } else if (code == ABS_MT_TRACKING_ID) {
+                    if (val >= 0) { if (!g_tp_down) g_tp_pending_down = 1; }
+                    else { if (g_tp_down) g_tp_pending_up = 1; }
                 }
                 continue;
             }
             if (type == EV_KEY && code == BTN_TOUCH) {
-                int lx, ly; tp_map_logical(&lx, &ly);
-                if (val == 1) tp_press_begin(lx, ly);
-                else if (val == 0 && g_tp_down) tp_press_end(lx, ly);
+                if (boot_guard) continue;
+                if (val == 1) { if (!g_tp_down) g_tp_pending_down = 1; }
+                else if (val == 0) { if (g_tp_down) g_tp_pending_up = 1; }
                 continue;
             }
-            if (type != 1) continue;
-            uint64_t now = mono_ms();
+            if (type != EV_KEY) continue;
             /* HOME「O」长按 = 设备端进入 WiFi 设置的入口（sair 对 HOME 长按无额外语义，
              * 音量键有连续调节、顶部键有唤醒 toggle，都不适合复用） */
             if (code == WIFI_ENTRY_KEY_CODE) {
