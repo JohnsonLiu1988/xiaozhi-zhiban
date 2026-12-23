@@ -37,7 +37,7 @@ extern int applib_unregister_app(const char *appname);
 #define SUBTITLE_MAX 240
 #define SUB_PX_DEFAULT 24
 #define BG_DIR "/var/upgrade/background"
-#define STUB_VERSION "1.9.6" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
+#define STUB_VERSION "1.9.7" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
 
@@ -4504,14 +4504,25 @@ static void fx_draw_overlay(int is_shutdown)
  * 按当前日期自动切换「距放假 / 假期中距开学」，年后更新此处日期即可。 */
 struct cd_item { char label[24]; char value[24]; };
 
+/* 公历日期→连续天数（Howard Hinnant days_from_civil），不依赖 mktime/时区，
+ * 规避设备 uClibc mktime 返回 -1 导致倒计时 INT_MAX 的坑。 */
+static long long days_from_civil(int y, unsigned m, unsigned d)
+{
+    y -= m <= 2;
+    long long era = (y >= 0 ? y : y - 399) / 400;
+    unsigned yoe = (unsigned)(y - era * 400);
+    unsigned doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+    unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    return era * 146097 + (long long)doe - 719468;
+}
+
 static int days_until_ymd(int y, int m, int d, const struct tm *now)
 {
-    struct tm t = {0}, b = *now;
-    t.tm_year = y - 1900; t.tm_mon = m - 1; t.tm_mday = d;
-    t.tm_hour = 12; t.tm_min = 0; t.tm_sec = 0; t.tm_isdst = -1;
-    b.tm_hour = 12; b.tm_min = 0; b.tm_sec = 0; b.tm_isdst = -1;
-    double diff = difftime(mktime(&t), mktime(&b));
-    return (int)(diff / 86400.0 + (diff >= 0 ? 0.5 : -0.5));
+    long long target = days_from_civil(y, (unsigned)m, (unsigned)d);
+    long long today = days_from_civil(now->tm_year + 1900,
+                                      (unsigned)(now->tm_mon + 1),
+                                      (unsigned)now->tm_mday);
+    return (int)(target - today);
 }
 
 static void countdown_compute(const struct tm *now, struct cd_item *spring, struct cd_item *school)
