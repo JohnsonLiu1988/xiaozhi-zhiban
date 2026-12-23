@@ -153,3 +153,26 @@
 | 回归 | ✅ P5 15/15，crash 0，空间 61% |
 
 截图：`docs/screenshots/T5.5-dashboard-lit-icon.png`、`T5.5-lit-tian.png`、`T5.5-lit-paper.png`。
+
+---
+
+## 7. 字库列表与拼音搜索（T5.18，2.3.19–2.3.21）
+
+**需求**：在识字应用内提供 303 字字库的列表展示与搜索功能，方便按拼音快速定位任意汉字进入笔顺/拼读学习。
+
+### 7.1 三态结构
+在 `g_lit_active` 内新增子态 `g_lit_lib`：`0=单字笔顺页`（原功能不变）、`1=字库列表页`、`2=拼音搜索输入页`。短按 HOME 在任一子态均直接关闭回 dashboard；无自动超时退出。
+
+- **入口**：单字笔顺页顶栏右侧「字库」按钮（热区 x=656..774, y=6..70）。
+- **列表页**：顶栏「搜索 / 返回」，搜索状态行（显示当前拼音与命中数 + 「清空」），12 列 × 5 行 = 60 字/页网格（24px 汉字点阵 + 12px 无调拼音，当前字浅青高亮），底部「上一页 / 第 n/m 页 共 N 字 / 下一页」。点任意格即 `g_lit_idx = g_lit_match[...]` 并 `lit_reset_strokes()` 回单字笔顺页。
+- **搜索页**：复用查词输入页的 QWERTY 三行键位与 `g_kb_key_*` 热区数组；功能键「删除 / 清空 / 搜索 / 返回」。输入小写拼音时实时 `lit_query_rebuild()` 更新命中数；`strokes.bin` 的 `initial + final_plain` 拼接无调全拼，匹配规则为前缀优先、包含兜底（如 `tian` → 天、田；`yi` → 一、以、衣…）。
+- **字库与配色**：`SMALL_CP` 补「库列表搜索清空第共匹找页」共 9 字；列表/搜索页复用 `overlay_bg_init(OVERLAY_BG_LIT)`、`overlay_topbar`、`settings_card`、`overlay_btn` 与 `g_pal`，light/dark 两档自动适配。
+
+### 7.2 顺带修复的数据缺陷
+- `gen_lit_strokes.py` 原对整体认读字（一/四/五/十/字/词/语/音…）把 `ini/fin/fin_plain` 全留空，导致列表拼音空白、搜索不到这些字；现补写 `plain_all`（如 `yi/si/wu/shi/zi/ci/yu/yin`），拼读音频仍只播整字（单字页改 `if (ini[0] && plain[0])` 才显示「声母 + 韵母」，否则显示「整体认读」）。
+- 修正 `ov_field()` 与列表选中格误写的 RGB565 值 `0xE8F4`（实为品红）→ `0xEFBF` / `0xE7BF`（浅青白），同步惠及 light 档 WiFi 输入字段。
+
+### 7.3 验收（设备 2.3.21）
+- 真机日志：`lit library open query= hits=303` → `lit search open` → `lit search submit q=tian hits=2` → `lit pick from lib idx=26 hanzi=田 query=tian` → `lit app close (home)`；初始 27/303「田」笔顺页显示 `笔画 0 / 5`、`tián`、`t + ian`。
+- 翻页、清空、删除键与 light/dark 两档均抓帧确认；CI 51286422649 / 51287591045 / 51288874666，静态验证 17 PASS / 0 FAIL；crash 0、`.b_boot_crash_count=0`，空间 96%（399KB 可用）。
+- 截图：`T5.18-lib-light.png`、`T5.18-search.png`、`T5.18-search-hit.png`、`T5.18-pick-tian.png`、`T5.18-lib-dark.png`。
