@@ -38,7 +38,7 @@ extern int applib_unregister_app(const char *appname);
 #define SUBTITLE_MAX 240
 #define SUB_PX_DEFAULT 24
 #define BG_DIR "/var/upgrade/background"
-#define STUB_VERSION "2.3.38"
+#define STUB_VERSION "2.3.39"
 #define DASH_SHOW_SUBTITLE 0 /* 卡片式 dashboard 暂隐藏语音助手播报字幕；改 1 恢复居中字幕胶囊 */ /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
@@ -2227,12 +2227,15 @@ static void saver_clock_draw(int cx, int y, const char *s)
     const int DW = DASH_DIGIT_CW * 5 / 4; /* 60 */
     const int DH = DASH_DIGIT_CH * 5 / 4; /* 85 */
     int adv[16], total = 0, n = 0;
-    for (; s[n] && n < 16; n++) { adv[n] = (s[n] == ':') ? 18 : DW; total += adv[n]; }
+    for (; s[n] && n < 16; n++) { adv[n] = (s[n] == ':') ? 30 : DW; total += adv[n]; }
     int x = cx - total / 2;
     for (int i = 0; i < n; i++) {
         const char *p = strchr(keys, s[i]);
         int k = p ? (int)(p - keys) : 0;
         const uint8_t *g = g_dash_digit_atlas + (size_t)k * DASH_DIGIT_CW * DASH_DIGIT_CH * 3;
+        /* 冒号字形占满 60px 格子但墨迹居中，左移 (DW-adv)/2 使其精确落在窄推进槽中央，
+         * 否则冒号会紧贴右侧分钟数字 */
+        int ox = (adv[i] < DW) ? (x - (DW - adv[i]) / 2) : x;
         for (int dy = 0; dy < DH; dy++) {
             int sy = dy * 4 / 5, fy = (dy * 4) % 5;
             int sy1 = sy + 1 < DASH_DIGIT_CH ? sy + 1 : sy;
@@ -2249,7 +2252,7 @@ static void saver_clock_draw(int cx, int y, const char *s)
                 if (!a) continue;
                 int r = (q00[0] * w00 + q10[0] * w10 + q01[0] * w01 + q11[0] * w11) / 25;
                 int gg = (q00[1] * w00 + q10[1] * w10 + q01[1] * w01 + q11[1] * w11) / 25;
-                dash_blend_px(x + dx, y + dy, (uint16_t)(r | (gg << 8)), a);
+                dash_blend_px(ox + dx, y + dy, (uint16_t)(r | (gg << 8)), a);
             }
         }
         x += adv[i];
