@@ -236,3 +236,13 @@ T5.12 全部完成（P1–P9），设备 1.9.5 / sair 4.1.6-dev.244。截图归�
 - `T5.12-word-input.png`：换词软键盘输入页
 - `T5.12-voice-word-wait.png` / `T5.12-voice-word-result.png`：语音查词等待态 / 中文「你好」→ `hello` 结果卡
 - `T5.12-settings-hotspots.png`：扩大热区后的设置中心（1.9.4 已移除查词入口，仅留标题）
+
+---
+
+## §T5.24 音标按词典惯例用 [] 围起（2.3.32）
+
+**需求**：用户指出音标应以 `[...]` 围起，更符合词典排版习惯。
+
+**改动**：`ipa_24.bin`（GBF2 24px，160 字形）已覆盖 ASCII 0x20–0x7E，包含 `[` `]`，无需扩字库。`word_card_draw()` 新增 `word_wrap_ipa()`：对 `g_word_us` / `g_word_uk` 剥离首尾已有方括号与空格后统一输出 `[%s]`，空音标不绘制（避免出现裸 `[]`），再交给 `fb_ipa_text()` 用 24px 印刷体渲染。
+
+**验收（设备 2.3.32）**：`/tmp/fx_event "word <ts> hello"` 触发查词，日志 `word query ok word=hello us=həˈloʊ uk=həˈləʊ`；抓帧 `docs/screenshots/T5.24-word-ipa-brackets-light.png` 确认显示 `[həˈloʊ]` 与 `[həˈləʊ]`，方括号与 IPA 字形同族、无乱码与重叠。CI 51312205071，静态 17 PASS / 0 FAIL；crash 0，空间 97%（258.5KB 可用）。
