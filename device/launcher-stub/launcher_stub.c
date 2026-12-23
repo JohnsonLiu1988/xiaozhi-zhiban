@@ -37,7 +37,7 @@ extern int applib_unregister_app(const char *appname);
 #define SUBTITLE_MAX 240
 #define SUB_PX_DEFAULT 24
 #define BG_DIR "/var/upgrade/background"
-#define STUB_VERSION "1.8.1" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
+#define STUB_VERSION "1.8.2" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
 
@@ -3905,7 +3905,7 @@ static void word_input_draw(void)
         fb_ascii(60, 98, 3, ink, g_word_input_buf);
     else
         fb_subtitle(60, 98, 680, 1, muted, 20, "输入英文单词");
-    fb_subtitle(44, 152, 712, 1, muted, 14, "输入后点「查询」查看音标与发音");
+    fb_subtitle(44, 152, 712, 1, muted, 14, "输入后点查询 查看音标与发音");
 
     /* 三行字母：小写/大写切换 */
     static const char *rows[3] = {"QWERTYUIOP", "ASDFGHJKL", "ZXCVBNM"};
@@ -3921,7 +3921,7 @@ static void word_input_draw(void)
             int kx = ox + c * (kw + gap);
             ui_card(kx, ky, kw, kh, card, edge);
             char lab[2] = {rs[c], 0};
-            fb_ascii(kx + (kw - 6) / 2, ky + (kh - 7) / 2, 1, ink, lab);
+            fb_ascii(kx + (kw - 12) / 2, ky + (kh - 14) / 2, 2, ink, lab);
             int k = g_kb_key_n++;
             g_kb_key_x0[k]=kx; g_kb_key_y0[k]=ky;
             g_kb_key_x1[k]=kx+kw; g_kb_key_y1[k]=ky+kh;
