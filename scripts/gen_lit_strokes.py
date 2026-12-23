@@ -138,7 +138,8 @@ def main():
         plain_all = pinyin(ch, style=Style.NORMAL)[0][0].lower()
         ini_plain = next((x for x in INITIALS if plain_all.startswith(x)), "")
         fin_plain = plain_all[len(ini_plain):] if ini_plain else plain_all
-        plan.append((ch, ini, fin, fin_plain if fin else ""))
+        # 整体认读字 ini/fin 为空（拼读只播整字），仍写无调全拼供列表标注与拼音搜索
+        plan.append((ch, ini, fin, fin_plain if fin else plain_all))
     for ch in chars:
         j = json.load(open(os.path.join(CACHE_DIR, ch + ".json"), encoding="utf-8"))
         medians = j.get("medians") or []
