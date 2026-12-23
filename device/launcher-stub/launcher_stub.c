@@ -4667,7 +4667,7 @@ static int lit_stroke_load(void)
     memcpy(&py_cnt, p + 20, 4);
     if (memcmp(p, "CTIS", 4) != 0 || ver != 1 || count != g_lit_count ||
         data_off != 24 + count * 12 || py_cnt != count ||
-        py_off + (size_t)count * 24 > (size_t)st.st_size || py_off < data_off) {
+        py_off + (size_t)count * 32 > (size_t)st.st_size || py_off < data_off) {
         munmap(m, (size_t)st.st_size);
         logmsg("lit strokes bad header");
         return 0;
@@ -4731,13 +4731,14 @@ static int lit_stroke_info(int idx, uint32_t *off, int *nstrokes)
     return (*off >= (int)g_stroke_data_off && *off < g_stroke_map_size);
 }
 
-static void lit_pinyin_get(int idx, char *ini, char *fin)
+static void lit_pinyin_get(int idx, char *ini, char *fin, char *plain)
 {
-    ini[0] = fin[0] = 0;
+    ini[0] = fin[0] = plain[0] = 0;
     if (!g_stroke_map || idx < 0 || (uint32_t)idx >= g_stroke_count) return;
-    const uint8_t *p = g_stroke_map + g_stroke_pinyin_off + (size_t)idx * 24;
-    memcpy(ini, p + 8, 8);  ini[7] = 0;
-    memcpy(fin, p + 16, 8); fin[7] = 0;
+    const uint8_t *p = g_stroke_map + g_stroke_pinyin_off + (size_t)idx * 32;
+    memcpy(ini, p + 8, 8);   ini[7] = 0;
+    memcpy(fin, p + 16, 8);  fin[7] = 0;
+    memcpy(plain, p + 24, 8); plain[7] = 0;
 }
 
 static int lit_audio_find(const char *key, uint32_t *off, uint32_t *len)
@@ -4998,7 +4999,7 @@ static void lit_card_draw(void)
     if (lit_entry_get(g_lit_idx, &e)) {
         char seq[40];
         snprintf(seq, sizeof(seq), "%d / %u   %s", g_lit_idx + 1, (unsigned)g_lit_count, e.hanzi);
-        fb_subtitle(CX + 16, CY + 4, CW - 32, 1, muted, 13, seq);
+        fb_subtitle(360, 96, 340, 1, muted, 14, seq);
         /* 田字格边框 + 虚线十字 */
         fb_rect(OX - 2, OY - 2, 204, 2, edge);
         fb_rect(OX - 2, OY + 200, 204, 2, edge);
@@ -5016,12 +5017,12 @@ static void lit_card_draw(void)
         lit_bitmap_draw(g_lit_map + e.end_off, e.pw, e.ph,
                         OX + (200 - e.pw) / 2, OY + 206, accent);
 
-        char ini[8], fin[8];
-        lit_pinyin_get(g_lit_idx, ini, fin);
-        if (ini[0] || fin[0]) {
+        char ini[8], fin[8], plain[8];
+        lit_pinyin_get(g_lit_idx, ini, fin, plain);
+        if (ini[0] || plain[0]) {
             char split[32];
-            snprintf(split, sizeof(split), "%s + %s", ini, fin);
-            fb_ascii(360, 136, 4, accent, split);
+            snprintf(split, sizeof(split), "%s + %s", ini, plain);
+            fb_ascii(360, 140, 4, accent, split);
         } else {
             fb_subtitle(360, 136, 340, 1, accent, 20, "整体认读");
         }
@@ -5086,8 +5087,8 @@ static void lit_card_tap(int x, int y)
                        g_lit_idx, g_lit_done + 1, g_lit_total);
             }
         } else if (i == 4 || i == 5) { /* 拼读 / 整字 */
-            char ini[8], fin[8], seq[64] = "";
-            lit_pinyin_get(g_lit_idx, ini, fin);
+            char ini[8], fin[8], plain[8], seq[64] = "";
+            lit_pinyin_get(g_lit_idx, ini, fin, plain);
             if (i == 4) {
                 if (ini[0]) { strcat(seq, ini); strcat(seq, "|"); }
                 if (fin[0]) { strcat(seq, fin); strcat(seq, "|"); }
