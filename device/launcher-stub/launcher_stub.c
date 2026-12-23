@@ -38,7 +38,7 @@ extern int applib_unregister_app(const char *appname);
 #define SUBTITLE_MAX 240
 #define SUB_PX_DEFAULT 24
 #define BG_DIR "/var/upgrade/background"
-#define STUB_VERSION "2.3.21"
+#define STUB_VERSION "2.3.22"
 #define DASH_SHOW_SUBTITLE 0 /* 卡片式 dashboard 暂隐藏语音助手播报字幕；改 1 恢复居中字幕胶囊 */ /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
@@ -1256,6 +1256,10 @@ static int g_word_voice_x0 = 0, g_word_voice_y0 = 0, g_word_voice_x1 = 0, g_word
 static void word_card_tap(int x, int y);
 static void word_lookup_start(const char *word);
 static volatile int g_sub_dirty = 0;
+/* T5.19 触摸即时反馈：按下态 + 同轮重绘，消除「点了没反应」体感 */
+static volatile int g_tap_dirty = 0;
+static volatile int g_tp_pressed = 0;
+static int g_tp_press_x = 0, g_tp_press_y = 0;
 static pthread_mutex_t g_sub_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static int handle_msg(unsigned char *buf, int n)
@@ -1400,6 +1404,7 @@ static void key_activity_poll(void)
             g_key_last_ts = (uint64_t)ts;
             if (ts <= now && now - (uint64_t)ts <= 3000) {
                 g_key_evt = 1;
+                g_tap_dirty = 1; /* HOME 返回/双击/长按即时重绘 */
                 logmsg("key activity (%s)", src);
                 if (strcmp(src, "home") == 0) {
                     if (g_home_last_ms && now - g_home_last_ms <= 1000) {
@@ -2479,11 +2484,14 @@ static void settings_dim_region(int y0, int y1, int a)
     }
 }
 
-/* 圆角卡片（外描边 1px + 内填充） */
+static int btn_pressed(int x, int y, int w, int h);
+
+/* 圆角卡片（外描边 1px + 内填充；手指按下时整卡高亮） */
 static void settings_card(int x, int y, int w, int h, uint16_t fill, uint16_t edge)
 {
+    uint16_t f = btn_pressed(x, y, w, h) ? (ov_dark() ? 0x1A2C : 0xCF5E) : fill;
     fb_round_rect(x, y, w, h, 16, edge);
-    fb_round_rect(x + 1, y + 1, w - 2, h - 2, 15, fill);
+    fb_round_rect(x + 1, y + 1, w - 2, h - 2, 15, f);
 }
 
 /* 分区小标签（圆角底 + 抗锯齿字，light 浅底深字 / dark 深底白字） */
@@ -2603,11 +2611,19 @@ static void overlay_panel(int x, int y, int w, int h)
     }
 }
 
+/* 当前手指是否按在该按钮视觉框内（用于按下态高亮） */
+static int btn_pressed(int x, int y, int w, int h)
+{
+    return g_tp_pressed && g_tp_press_x >= x && g_tp_press_x <= x + w &&
+           g_tp_press_y >= y && g_tp_press_y <= y + h;
+}
+
 /* 统一圆角抗锯齿按钮（视觉框内居中；热区由各页面按原约定外扩） */
 static void overlay_btn(int x, int y, int w, int h, const char *label,
                         uint16_t edge, uint16_t tc)
 {
-    settings_card(x, y, w, h, g_pal.topbar, edge);
+    uint16_t fill = btn_pressed(x, y, w, h) ? (ov_dark() ? 0x1A2C : 0xCF5E) : g_pal.topbar;
+    settings_card(x, y, w, h, fill, edge);
     dash_text_center(x + w / 2, y + (h - DASH_SMALL_H) / 2, label, tc, 0);
 }
 
@@ -2615,7 +2631,8 @@ static void overlay_btn(int x, int y, int w, int h, const char *label,
 static void settings_step_button(int x, int y, int w, int h, const char *label,
                                  int *hx0, int *hy0, int *hx1, int *hy1)
 {
-    settings_card(x, y, w, h, g_pal.topbar, g_pal.edge);
+    uint16_t fill = btn_pressed(x, y, w, h) ? (ov_dark() ? 0x1A2C : 0xCF5E) : g_pal.topbar;
+    settings_card(x, y, w, h, fill, g_pal.edge);
     *hx0 = x - 4; *hy0 = y - 6; *hx1 = x + w + 4; *hy1 = y + h + 6;
     dash_text_center(x + w / 2, y + (h - DASH_SMALL_H) / 2, label, ov_title(), 0);
 }
@@ -3849,6 +3866,22 @@ static void wifi_hot_tap(int x, int y)
         logmsg("lit app opened by dashboard icon (%d,%d)", x, y);
     }
 }
+/* 按下/抬起的公共反馈处理：按下态高亮并置同轮重绘标记 */
+static void tp_press_begin(int lx, int ly)
+{
+    g_tp_down = 1; g_tp_start_x = lx; g_tp_start_y = ly;
+    g_tp_press_x = lx; g_tp_press_y = ly;
+    g_tp_pressed = 1; g_tap_dirty = 1;
+}
+
+static void tp_press_end(int lx, int ly)
+{
+    g_tp_down = 0; g_tp_pressed = 0; g_tap_dirty = 1;
+    if ((lx - g_tp_start_x) * (lx - g_tp_start_x) +
+        (ly - g_tp_start_y) * (ly - g_tp_start_y) <= TP_TAP_MOVE_MAX * TP_TAP_MOVE_MAX)
+        wifi_hot_tap((lx + g_tp_start_x) / 2, (ly + g_tp_start_y) / 2);
+}
+
 static void wakeup_trigger_from_off(void)
 {
     int fd = open("/tmp/xiaozhi_wakeup_trigger", O_WRONLY | O_CREAT | O_TRUNC, 0644);
@@ -3880,30 +3913,16 @@ static void top_touch_poll(void)
                 if (code == ABS_MT_POSITION_X || code == ABS_X) { g_tp_raw_x = val; g_tp_have_xy = 1; }
                 else if (code == ABS_MT_POSITION_Y || code == ABS_Y) { g_tp_raw_y = val; g_tp_have_xy = 1; }
                 else if (code == ABS_MT_TRACKING_ID) {
-                    if (val >= 0 && !g_tp_down) {
-                        int lx, ly; tp_map_logical(&lx, &ly);
-                        g_tp_down = 1; g_tp_start_x = lx; g_tp_start_y = ly;
-                    } else if (val < 0 && g_tp_down) {
-                        int lx, ly; tp_map_logical(&lx, &ly);
-                        g_tp_down = 0;
-                        if ((lx - g_tp_start_x) * (lx - g_tp_start_x) +
-                            (ly - g_tp_start_y) * (ly - g_tp_start_y) <= TP_TAP_MOVE_MAX * TP_TAP_MOVE_MAX)
-                            wifi_hot_tap((lx + g_tp_start_x) / 2, (ly + g_tp_start_y) / 2);
-                    }
+                    int lx, ly; tp_map_logical(&lx, &ly);
+                    if (val >= 0 && !g_tp_down) tp_press_begin(lx, ly);
+                    else if (val < 0 && g_tp_down) tp_press_end(lx, ly);
                 }
                 continue;
             }
             if (type == EV_KEY && code == BTN_TOUCH) {
-                if (val == 1 && !g_tp_down) {
-                    int lx, ly; tp_map_logical(&lx, &ly);
-                    g_tp_down = 1; g_tp_start_x = lx; g_tp_start_y = ly;
-                } else if (val == 0 && g_tp_down) {
-                    int lx, ly; tp_map_logical(&lx, &ly);
-                    g_tp_down = 0;
-                    if ((lx - g_tp_start_x) * (lx - g_tp_start_x) +
-                        (ly - g_tp_start_y) * (ly - g_tp_start_y) <= TP_TAP_MOVE_MAX * TP_TAP_MOVE_MAX)
-                        wifi_hot_tap((lx + g_tp_start_x) / 2, (ly + g_tp_start_y) / 2);
-                }
+                int lx, ly; tp_map_logical(&lx, &ly);
+                if (val == 1 && !g_tp_down) tp_press_begin(lx, ly);
+                else if (val == 0 && g_tp_down) tp_press_end(lx, ly);
                 continue;
             }
             if (type != 1) continue;
@@ -5985,6 +6004,10 @@ static void draw_ui(void)
         const char *lab[2] = { "识字", "查单词" };
         for (int k = 0; k < 2; k++) {
             const uint8_t *ic = (g_ui_theme == 2) ? icon_dark[k] : icon_light[k];
+            if (btn_pressed(cx[k] - 70, IY - 44, 140, 120)) {
+                fb_round_rect(cx[k] - 52, IY - 52, 104, 104, 24, 0xFFFF);
+                fb_round_rect(cx[k] - 50, IY - 50, 100, 100, 22, 0xCF5E);
+            }
             dash_blit_rgba(ic, DASH_ICON_SZ, DASH_ICON_SZ,
                            cx[k] - DASH_ICON_SZ / 2, IY - DASH_ICON_SZ / 2);
             int lw = dash_text_width(lab[k]) + 22;
@@ -6220,9 +6243,10 @@ static void *ui_thread(void *arg)
             logmsg("saver next idx=%d/%d order=%s", g_saver_idx, g_saver_count, g_saver_rand ? "rand" : "seq");
             need = 1;
         }
-        if (now != last_sec || g_sub_dirty || need || g_lit_dirty) {
+        if (now != last_sec || g_sub_dirty || g_tap_dirty || need || g_lit_dirty) {
             last_sec = now;
             g_lit_dirty = 0;
+            g_tap_dirty = 0;
             draw_ui(); /* 弹窗期间 draw_ui 内部走 wifi_dlg_draw 分支 */
         }
         usleep(g_lit_active ? 80000 : 200000); /* 识字页笔顺动画 12.5fps */
