@@ -38,7 +38,7 @@ extern int applib_unregister_app(const char *appname);
 #define SUBTITLE_MAX 240
 #define SUB_PX_DEFAULT 24
 #define BG_DIR "/var/upgrade/background"
-#define STUB_VERSION "2.3.23"
+#define STUB_VERSION "2.3.24"
 #define DASH_SHOW_SUBTITLE 0 /* 卡片式 dashboard 暂隐藏语音助手播报字幕；改 1 恢复居中字幕胶囊 */ /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
@@ -6243,11 +6243,14 @@ static void *ui_thread(void *arg)
             logmsg("saver next idx=%d/%d order=%s", g_saver_idx, g_saver_count, g_saver_rand ? "rand" : "seq");
             need = 1;
         }
+        int tapped = g_tap_dirty;
         if (now != last_sec || g_sub_dirty || g_tap_dirty || need || g_lit_dirty) {
+            uint64_t t_draw = mono_ms();
             last_sec = now;
             g_lit_dirty = 0;
             g_tap_dirty = 0;
             draw_ui(); /* 弹窗期间 draw_ui 内部走 wifi_dlg_draw 分支 */
+            if (tapped) logmsg("tap redraw ms=%u", (unsigned)(mono_ms() - t_draw));
         }
         usleep(30000); /* T5.20: 33Hz 轮询，触摸响应 ≤33ms；笔顺动画 220ms/笔约 7 帧 */
     }
