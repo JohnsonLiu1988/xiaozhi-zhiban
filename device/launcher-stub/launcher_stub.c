@@ -38,7 +38,7 @@ extern int applib_unregister_app(const char *appname);
 #define SUBTITLE_MAX 240
 #define SUB_PX_DEFAULT 24
 #define BG_DIR "/var/upgrade/background"
-#define STUB_VERSION "2.3.40"
+#define STUB_VERSION "2.3.41"
 #define DASH_SHOW_SUBTITLE 0 /* 卡片式 dashboard 暂隐藏语音助手播报字幕；改 1 恢复居中字幕胶囊 */ /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
@@ -6042,6 +6042,56 @@ static void vol_osd_draw(void)
     if (fill_w > 0) fb_rect(bar_x, bar_y, fill_w, bar_h, 0x07FF);
 }
 
+/* T5.30: 状态胶囊内 20x20 动态 WiFi 图标（bars=0..3 按实际 RSSI 点亮弧数，断连画斜杠） */
+static void dash_wifi_icon(int x, int y, int bars, uint16_t col, uint16_t dim)
+{
+    int cx = x + 10, cy = y + 16;
+    static const int rad[3] = { 4, 8, 12 };
+    for (int k = 0; k < 3; k++) {
+        uint16_t c = (k < bars) ? col : dim;
+        int r = rad[k], r2 = r * r, inner = (r - 1) * (r - 1);
+        for (int dy = -r; dy <= 0; dy++) {
+            for (int dx = -r; dx <= r; dx++) {
+                int d2 = dx * dx + dy * dy;
+                if (dy < 0 && d2 >= inner && d2 <= r2 && abs(dx) <= -dy * 5 / 4)
+                    fb_px(cx + dx, cy + dy, c);
+            }
+        }
+    }
+    fb_rect(cx - 1, cy - 1, 3, 3, bars ? col : dim);
+    if (bars == 0)
+        for (int i = 0; i < 14; i++) fb_px(x + 3 + i, y + 16 - i, col);
+}
+
+/* T5.30: 状态胶囊内 20x20 动态电池图标（按实际电量填充 0..4 格，低电量变橙/红） */
+static void dash_battery_icon(int x, int y, int pct, uint16_t col)
+{
+    fb_rect(x + 1, y + 4, 16, 1, col);
+    fb_rect(x + 1, y + 14, 16, 1, col);
+    fb_rect(x + 1, y + 4, 1, 11, col);
+    fb_rect(x + 16, y + 4, 1, 11, col);
+    fb_rect(x + 17, y + 7, 2, 5, col);
+    int cells = (pct < 0) ? 0 : (pct + 24) / 25;
+    if (cells > 4) cells = 4;
+    uint16_t fill = (pct >= 40) ? 0x1A63 : (pct >= 20) ? 0xFD20 : 0xF800;
+    for (int k = 0; k < 4; k++)
+        fb_rect(x + 3 + k * 3, y + 6, 2, 7, (k < cells) ? fill : 0xBDF7);
+}
+
+/* 统一 2x2 状态胶囊：左 8 + 图标区 20 + 间距 6 = 文字起点 x+34，
+ * 四枚胶囊共享同一内边距网格，icon_kind: 0=无 1=WiFi 2=电池 */
+static int dash_status_pill(int x, int y, int icon_kind, const char *text,
+                            uint16_t bg, uint16_t ink)
+{
+    int w = 34 + dash_text_width(text) + 10;
+    fb_round_rect(x, y, w, 28, 14, 0xFFFF);
+    fb_round_rect(x + 1, y + 1, w - 2, 26, 13, bg);
+    if (icon_kind == 1) dash_wifi_icon(x + 8, y + 4, wifi_bars(), 0x1A5F, 0xBDF7);
+    else if (icon_kind == 2) dash_battery_icon(x + 8, y + 4, battery_pct(), ink);
+    dash_text(x + 34, y + 4, text, ink, 0);
+    return w;
+}
+
 static void draw_ui(void)
 {
     static int lcd_on = 0;
@@ -6174,10 +6224,6 @@ static void draw_ui(void)
 
     snprintf(line, sizeof(line), "%02d:%02d", tmv.tm_hour, tmv.tm_min);
     dash_clock_draw(104, 52, line);
-    /* T5.29: 顶栏状态图标 WiFi + 电池，与时钟 (y=52..120, 中心 86) 垂直居中对齐，
-     * 左接时钟右缘 318（间隔 22），右缘 446 与胶囊区协调，不侵入右侧插画 */
-    dash_blit_rgba(g_dash_set_icons[0], DASH_SET_ICON_SZ, DASH_SET_ICON_SZ, 340, 62);
-    dash_blit_rgba(g_dash_set_icon_battery, DASH_SET_ICON_SZ, DASH_SET_ICON_SZ, 398, 62);
 
     static const char *wk[7] = {"星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"};
     char date[48];
@@ -6197,17 +6243,16 @@ static void draw_ui(void)
     snprintf(cap[1], sizeof(cap[1]), "电量%s", bat + 4);
     snprintf(cap[2], sizeof(cap[2]), "%s%s", spring.label, spring.value);
     snprintf(cap[3], sizeof(cap[3]), "%s%s", school.label, school.value);
-    /* 两行胶囊：SSID / 电量 · 距春节 / 距寒暑假，避开右侧小熊插画 */
+    /* T5.30: 2x2 状态胶囊网格，WiFi/电池图标与文案同胶囊并按实时值绘制，
+     * 四枚胶囊共享左边界 x=104 与文字起点 x+34，避开右侧小熊插画 */
     const int row_y[2] = { 166, 202 };
+    const int icon_kind[4] = { 1, 2, 0, 0 };
     for (int r = 0; r < 2; r++) {
         int x = 104;
         for (int c = 0; c < 2; c++) {
             int k = r * 2 + c;
-            int w = dash_text_width(cap[k]) + 22;
+            int w = dash_status_pill(x, row_y[r], icon_kind[k], cap[k], pill_bg, pill_ink);
             if (x + w > 470) break;
-            fb_round_rect(x, row_y[r], w, 28, 14, 0xFFFF);
-            fb_round_rect(x + 1, row_y[r] + 1, w - 2, 26, 13, pill_bg);
-            dash_text_center(x + w / 2, row_y[r] + 4, cap[k], pill_ink, 0);
             x += w + 8;
         }
     }
