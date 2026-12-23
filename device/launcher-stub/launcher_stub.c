@@ -38,7 +38,7 @@ extern int applib_unregister_app(const char *appname);
 #define SUBTITLE_MAX 240
 #define SUB_PX_DEFAULT 24
 #define BG_DIR "/var/upgrade/background"
-#define STUB_VERSION "2.3.6"
+#define STUB_VERSION "2.3.7"
 #define DASH_SHOW_SUBTITLE 0 /* 卡片式 dashboard 暂隐藏语音助手播报字幕；改 1 恢复居中字幕胶囊 */ /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
@@ -2404,12 +2404,15 @@ static void settings_set_brightness(int v)
 
 /* 设置页抗锯齿资源前置声明（定义在文件末尾 dash 资源段） */
 static void dash_blit_rgba(const uint8_t *rgba, int w, int h, int ox, int oy);
-static void dash_blit_tint(const uint8_t *rgba, int w, int h, int ox, int oy, uint16_t color);
+static void dash_blit_tint(const uint8_t *alpha, int w, int h, int ox, int oy, uint16_t color);
+static void dash_title_text(int x, int y, const char *s, uint16_t color);
 static void dash_text(int x, int y, const char *s, uint16_t color, int shadow);
 static int dash_text_width(const char *s);
 static void dash_text_center(int center_x, int y, const char *s, uint16_t color, int shadow);
 static void dash_tiny_text(int x, int y, const char *s, uint16_t color);
 static int dash_tiny_width(const char *s);
+static void dash_tiny_center(int cx, int y, const char *s, uint16_t color);
+static void dash_big_center(int cx, int y, const char *s, uint16_t color, int shadow);
 
 /* 对指定逻辑行区间叠半透明暗化层（保留插画氛围，保证卡片文字对比度） */
 static void settings_dim_region(int y0, int y1, int a)
@@ -2443,6 +2446,42 @@ static void settings_section(int y, const char *label)
     fb_round_rect(24, y - 2, w, 24, 10, g_pal.edge);
     fb_round_rect(25, y - 1, w - 2, 22, 9, g_pal.topbar);
     dash_text(34, y, label, 0xFFFF, 0);
+}
+
+/* 覆盖层统一背景：当前主题插画 + 暗化层（与设置页同款，零额外资产） */
+static void overlay_bg_init(void)
+{
+    bg_render();
+    settings_dim_region(0, UI_H, (g_ui_theme == 2) ? 145 : 130);
+    g_draw_shadow = 0;
+}
+
+/* 覆盖层统一顶栏：半透明暗化 + 48px 彩色圆形图标 + 36px 抗锯齿标题
+ * icon_id: -1 无图标；0..5 设置图标；6=识字 7=查单词（按主题自动选明暗版） */
+static void overlay_topbar(const char *title, int icon_id)
+{
+    settings_dim_region(0, 76, 205);
+    fb_rect(0, 75, UI_W, 1, g_pal.edge);
+    int tx = 28;
+    if (icon_id >= 0) {
+        const uint8_t *ic = NULL;
+        if (icon_id == 6) ic = (g_ui_theme == 2) ? g_dash_set_icon_lit_dark : g_dash_set_icon_lit;
+        else if (icon_id == 7) ic = (g_ui_theme == 2) ? g_dash_set_icon_word_dark : g_dash_set_icon_word;
+        else if (icon_id < 6) ic = g_dash_set_icons[icon_id];
+        if (ic) {
+            dash_blit_rgba(ic, DASH_SET_ICON_SZ, DASH_SET_ICON_SZ, 20, 14);
+            tx = 80;
+        }
+    }
+    dash_title_text(tx, 20, title, 0xFFFF);
+}
+
+/* 统一圆角抗锯齿按钮（视觉框内居中；热区由各页面按原约定外扩） */
+static void overlay_btn(int x, int y, int w, int h, const char *label,
+                        uint16_t edge, uint16_t tc)
+{
+    settings_card(x, y, w, h, g_pal.topbar, edge);
+    dash_text_center(x + w / 2, y + (h - DASH_SMALL_H) / 2, label, tc, 0);
 }
 
 /* 画一个 −/+ 圆角步进按钮，热区 = 视觉框外扩（左右 +4，上下 +6） */
@@ -2539,17 +2578,11 @@ static void settings_draw(void)
 {
     const uint16_t CARD = g_pal.card, EDGE = g_pal.edge;
     const uint16_t INK = g_pal.ink, MUTED = g_pal.muted, ACCENT = g_pal.accent;
-    bg_render();
-    settings_dim_region(0, UI_H, (g_ui_theme == 2) ? 145 : 130);
-    settings_dim_region(0, 76, 205); /* 顶栏更强暗化，透出插画但标题清晰 */
-    g_draw_shadow = 0;
+    overlay_bg_init();
+    overlay_topbar("设置", 4);
 
-    /* 顶栏 76px：只留抗锯齿大标题「设置」；左上角保留隐形返回热区 */
-    fb_rect(0, 75, UI_W, 1, EDGE);
+    /* 顶栏左上角保留隐形返回热区 */
     g_set_back_x0 = 0; g_set_back_y0 = 0; g_set_back_x1 = 140; g_set_back_y1 = 76;
-    dash_blit_tint(g_dash_title_set, DASH_TITLE_W, DASH_TITLE_H, 28, 20, INK);
-    dash_blit_tint(g_dash_title_set + (size_t)DASH_TITLE_W * DASH_TITLE_H * 3,
-                   DASH_TITLE_W, DASH_TITLE_H, 28 + DASH_TITLE_W + 4, 20, INK);
     {
         const char *mt = (g_theme_mode == 0) ? (g_ui_theme == 2 ? "自动·暗夜" : "自动·明亮") :
                          (g_theme_mode == 2 ? "手动·暗夜" : "手动·明亮");
@@ -3025,15 +3058,14 @@ static void wifi_dlg_tick(int user_activity)
     if (g_wifi_page == 0 && user_activity) wifi_dlg_close("touch");
 }
 
-/* 卡片背景 + 顶栏标题 */
+/* 卡片背景 + 顶栏标题：统一插画暗化背景 + 圆角卡片 + 彩色图标 + 抗锯齿标题 */
 static void wifi_page_frame(const char *title)
 {
     const int bx = 40, by = 30, bw = 720, bh = 420;
-    g_draw_shadow = 0;
-    fb_fill(0x0841);
-    ui_card(bx, by, bw, bh, 0x10A2, 0x5AEB);
-    fb_rect(bx + 20, by + 44, bw - 40, 2, 0x5AEB);
-    fb_ascii(bx + 24, by + 12, 3, 0x07FF, title);
+    overlay_bg_init();
+    settings_card(bx, by, bw, bh, g_pal.card, g_pal.accent);
+    dash_text(bx + 24, by + 14, title, g_pal.accent, 0);
+    fb_rect(bx + 20, by + 44, bw - 40, 1, g_pal.edge);
 }
 
 /* 页面0：信息展示（当前网络 + 附近 AP 摘要 + 进入选择按钮） */
@@ -3043,25 +3075,27 @@ static void wifi_page_info(void)
     const int bx = 40, by = 30;
     char line[128];
     snprintf(line, sizeof(line), "当前网络: %s", g_wifi_dlg_ssid[0] ? g_wifi_dlg_ssid : "未连接");
-    fb_subtitle(bx + 30, by + 62, 660, 1, 0xBDF7, 16, line);
+    dash_tiny_text(bx + 30, by + 62, line, 0xBDF7);
     snprintf(line, sizeof(line), "IP: %s", g_wifi_dlg_ip[0] ? g_wifi_dlg_ip : "--");
-    fb_subtitle(bx + 30, by + 90, 660, 1, 0x8C71, 16, line);
-    fb_subtitle(bx + 30, by + 124, 660, 1, 0x07FF, 16, "附近网络 (仅支持 2.4G):");
+    dash_tiny_text(bx + 30, by + 90, line, g_pal.muted);
+    dash_tiny_text(bx + 30, by + 124, "附近网络 (仅支持 2.4G):", g_pal.accent);
     if (g_wifi_dlg_nap == 0)
-        fb_subtitle(bx + 44, by + 152, 640, 1, 0x8C71, 16, "暂无扫描结果");
+        dash_tiny_text(bx + 44, by + 152, "暂无扫描结果", g_pal.muted);
     for (int i = 0; i < g_wifi_dlg_nap && i < 4; i++)
-        fb_subtitle(bx + 44, by + 152 + i * 24, 640, 1, 0xFFFF, 16, g_wifi_dlg_aps[i]);
-    /* 两个入口按钮：扫描选网 / 已保存网络 */
+        dash_tiny_text(bx + 44, by + 152 + i * 24, g_wifi_dlg_aps[i], 0xFFFF);
+    /* 两个入口按钮：扫描选网 / 已保存网络（圆角 + 彩色图标 + 抗锯齿字） */
     const int aby = 300, abw = 320, abh = 56;
     const int abx1 = 68, abx2 = 412;
-    ui_card(abx1, aby, abw, abh, 0x0841, 0x07FF);
-    fb_text_box(abx1, aby, abw, abh, 0x07FF, 18, "扫描选网");
+    settings_card(abx1, aby, abw, abh, g_pal.topbar, g_pal.accent);
+    dash_blit_rgba(g_dash_set_icons[0], DASH_SET_ICON_SZ, DASH_SET_ICON_SZ, abx1 + 16, aby + 4);
+    dash_text(abx1 + 78, aby + 18, "扫描选网", g_pal.accent, 0);
     g_set_wifi_x0 = abx1; g_set_wifi_y0 = aby; g_set_wifi_x1 = abx1 + abw; g_set_wifi_y1 = aby + abh;
-    ui_card(abx2, aby, abw, abh, 0x0841, 0xBDF7);
-    fb_text_box(abx2, aby, abw, abh, 0xBDF7, 18, "已保存网络");
+    settings_card(abx2, aby, abw, abh, g_pal.topbar, 0xBDF7);
+    dash_blit_rgba(g_dash_set_icons[1], DASH_SET_ICON_SZ, DASH_SET_ICON_SZ, abx2 + 16, aby + 4);
+    dash_text(abx2 + 78, aby + 18, "已保存网络", 0xBDF7, 0);
     g_wifi_saved_btn_x0 = abx2; g_wifi_saved_btn_y0 = aby;
     g_wifi_saved_btn_x1 = abx2 + abw; g_wifi_saved_btn_y1 = aby + abh;
-    fb_subtitle(bx + 30, by + 388, 660, 1, 0x8C71, 14, "按任意触摸键 / 30 秒后关闭");
+    dash_tiny_text(bx + 30, by + 388, "按任意触摸键 / 30 秒后关闭", g_pal.muted);
 }
 
 /* 页面1：AP 列表（可选中，5G 灰显不可选，进入密码页） */
@@ -3069,17 +3103,16 @@ static void wifi_page_list(void)
 {
     wifi_page_frame("WIFI NETWORKS");
     const int bx = 40, by = 30;
-    fb_subtitle(bx + 30, by + 58, 660, 1, 0x8C71, 14, "点选网络, 2.4G 可连接, 5G 暂不支持");
+    dash_tiny_text(bx + 30, by + 58, "点选网络, 2.4G 可连接, 5G 暂不支持", g_pal.muted);
     if (g_wifi_ap_n == 0) {
-        fb_subtitle(bx + 30, by + 120, 660, 1, 0x8C71, 16, "暂无扫描结果，请稍后重试");
+        dash_tiny_text(bx + 30, by + 120, "暂无扫描结果，请稍后重试", g_pal.muted);
     }
     for (int i = 0; i < g_wifi_ap_n; i++) {
         int ry = by + 86 + i * 40;
-        uint16_t col = g_wifi_ap_list[i].band ? (i == g_wifi_sel ? 0x07FF : 0xFFFF) : 0x4208;
+        uint16_t col = g_wifi_ap_list[i].band ? (i == g_wifi_sel ? g_pal.accent : 0xFFFF) : 0x4208;
         if (i == g_wifi_sel && g_wifi_ap_list[i].band) {
-            fb_rect(bx + 22, ry - 2, 660, 38, 0x0820);
-            fb_rect(bx + 22, ry - 2, 660, 1, 0x07FF);
-            fb_rect(bx + 22, ry + 35, 660, 1, 0x07FF);
+            fb_round_rect(bx + 22, ry - 2, 660, 38, 10, g_pal.accent);
+            fb_round_rect(bx + 23, ry - 1, 658, 36, 9, 0x0820);
         }
         char line[96];
         snprintf(line, sizeof(line), "%c %s  %ddBm  %s%s",
@@ -3087,13 +3120,13 @@ static void wifi_page_list(void)
                  g_wifi_ap_list[i].rssi,
                  g_wifi_ap_list[i].band ? "2.4G" : "5G",
                  g_wifi_ap_list[i].secured ? " [加密]" : " [开放]");
-        fb_subtitle(bx + 30, ry, 640, 1, col, 16, line);
+        dash_tiny_text(bx + 32, ry + 4, line, col);
     }
     /* 底部功能键：返回 / 刷新 / 连接 */
     const int fy = 400;
-    ui_card(50, fy, 180, 44, 0x0841, 0x2945);  fb_text_box(50, fy, 180, 44, 0xBDF7, 16, "返回");
-    ui_card(250, fy, 180, 44, 0x0841, 0x2945); fb_text_box(250, fy, 180, 44, 0xBDF7, 16, "刷新");
-    ui_card(450, fy, 280, 44, 0x0841, 0x07FF); fb_text_box(450, fy, 280, 44, 0x07FF, 16, "连接所选");
+    overlay_btn(50, fy, 180, 44, "返回", g_pal.edge, 0xBDF7);
+    overlay_btn(250, fy, 180, 44, "刷新", g_pal.edge, 0xBDF7);
+    overlay_btn(450, fy, 280, 44, "连接所选", g_pal.accent, g_pal.accent);
     /* 列表项点击热区 + 功能键热区复用 g_kb_key_* 数组 */
     g_kb_key_n = 0;
     for (int i = 0; i < g_wifi_ap_n; i++) {
@@ -3118,22 +3151,20 @@ static void wifi_page_keyboard(void)
     char line[96];
     snprintf(line, sizeof(line), "网络: %s  %s", g_wifi_target_ssid,
              g_wifi_target_band ? "2.4G" : "5G");
-    fb_subtitle(bx + 30, by + 56, 660, 1, 0xBDF7, 16, line);
-    /* 密码显示：掩码或明文 */
+    dash_tiny_text(bx + 30, by + 56, line, 0xBDF7);
+    /* 密码显示：掩码或明文（超长时显示末尾 54 字符，避免溢出） */
     char shown[WIFI_KB_BUF + 2] = "";
     if (g_wifi_kb_buf[0]) {
         if (g_wifi_kb_masked) memset(shown, '*', strlen(g_wifi_kb_buf));
         else snprintf(shown, sizeof(shown), "%s", g_wifi_kb_buf);
         shown[strlen(g_wifi_kb_buf)] = 0;
     } else snprintf(shown, sizeof(shown), "(输入密码)");
-    fb_rect(bx + 24, by + 84, 672, 36, 0x0820);
-    fb_rect(bx + 24, by + 84, 672, 1, 0x5AEB);
-    fb_rect(bx + 24, by + 119, 672, 1, 0x5AEB);
-    /* 密码均为 ASCII：fb_ascii scale=2 画，掩码 * 更清晰 */
-    fb_ascii(bx + 34, by + 92, 2, 0xFFFF, shown);
-    /* 功能键：显示/隐藏、返回 */
-    ui_card(590, by + 56, 100, 26, 0x0841, 0x2945);
-    fb_text_box(590, by + 56, 100, 26, 0xBDF7, 12, g_wifi_kb_masked ? "显示" : "隐藏");
+    settings_card(bx + 24, by + 84, 672, 36, 0x0820, 0x5AEB);
+    int slen = (int)strlen(shown);
+    dash_tiny_text(bx + 34, by + 95, shown + (slen > 54 ? slen - 54 : 0), 0xFFFF);
+    /* 功能键：显示/隐藏 */
+    settings_card(590, by + 56, 100, 26, g_pal.topbar, g_pal.edge);
+    dash_tiny_center(640, by + 62, g_wifi_kb_masked ? "显示" : "隐藏", 0xBDF7);
 
     /* 三套键盘布局 */
     static const char *rows_lower[3] = {"QWERTYUIOP", "ASDFGHJKL", "ZXCVBNM"};
@@ -3154,9 +3185,9 @@ static void wifi_page_keyboard(void)
         int ky = ky0 + r * (kh + cg);
         for (int c = 0; c < len; c++) {
             int kx = ox + c * (cw + cg);
-            ui_card(kx, ky, cw, kh, 0x0841, 0x2945);
+            settings_card(kx, ky, cw, kh, g_pal.topbar, g_pal.edge);
             char lab[2] = {rs[c], 0};
-            fb_ascii(kx + (cw - 6) / 2, ky + (kh - 7) / 2, 1, 0xFFFF, lab);
+            dash_text_center(kx + cw / 2, ky + (kh - DASH_SMALL_H) / 2, lab, 0xFFFF, 0);
             int k = g_kb_key_n++;
             g_kb_key_x0[k]=kx-3; g_kb_key_y0[k]=ky-3;
             g_kb_key_x1[k]=kx+cw+3; g_kb_key_y1[k]=ky+kh+3;
@@ -3172,8 +3203,9 @@ static void wifi_page_keyboard(void)
     };
     int fx = 29;
     for (unsigned i = 0; i < sizeof(fkeys)/sizeof(fkeys[0]); i++) {
-        ui_card(fx, fy, fkeys[i].w, kh, 0x0841, fkeys[i].fn == KB_FN_OK ? 0x07FF : 0x2945);
-        fb_text_box(fx, fy, fkeys[i].w, kh, fkeys[i].fn == KB_FN_OK ? 0x07FF : 0xBDF7, 13, fkeys[i].lab);
+        overlay_btn(fx, fy, fkeys[i].w, kh, fkeys[i].lab,
+                    fkeys[i].fn == KB_FN_OK ? g_pal.accent : g_pal.edge,
+                    fkeys[i].fn == KB_FN_OK ? g_pal.accent : 0xBDF7);
         int k = g_kb_key_n++;
         g_kb_key_x0[k]=fx-3; g_kb_key_y0[k]=fy-3;
         g_kb_key_x1[k]=fx+fkeys[i].w+3; g_kb_key_y1[k]=fy+kh+3;
@@ -3193,15 +3225,15 @@ static void wifi_page_connecting(void)
     const int bx = 40, by = 30;
     char line[128];
     snprintf(line, sizeof(line), "正在连接: %s", g_wifi_target_ssid);
-    fb_subtitle(bx + 30, by + 90, 660, 1, 0xBDF7, 18, line);
+    dash_text(bx + 30, by + 90, line, 0xBDF7, 0);
     /* 读状态文件阶段提示 */
     char st[128] = "";
     int fd = open(WIFI_CTL_STATE, O_RDONLY);
     if (fd >= 0) { int n = read(fd, st, sizeof(st)-1); close(fd); if (n > 0) st[n] = 0; }
     char *sp = strchr(st, ' ');
     if (sp) sp = strchr(sp + 1, ' ');
-    fb_subtitle(bx + 30, by + 140, 660, 1, 0x07FF, 16, sp ? sp + 1 : "准备中...");
-    fb_subtitle(bx + 30, by + 190, 660, 1, 0x8C71, 14, "请勿退出，最多等待 20 秒");
+    dash_text(bx + 30, by + 140, sp ? sp + 1 : "准备中...", g_pal.accent, 0);
+    dash_tiny_text(bx + 30, by + 190, "请勿退出，最多等待 20 秒", g_pal.muted);
 }
 
 /* 页面4：结果 */
@@ -3210,10 +3242,9 @@ static void wifi_page_result(void)
     wifi_page_frame("WIFI RESULT");
     const int bx = 40, by = 30;
     int ok = !strcmp(g_wifi_ctl_result, "OK");
-    fb_subtitle(bx + 30, by + 100, 660, 1, ok ? 0x07FF : 0xF81F, 24, ok ? "连接成功" : "连接失败");
-    fb_subtitle(bx + 30, by + 150, 660, 1, 0xFFFF, 16, g_wifi_ctl_msg);
-    ui_card(280, 300, 240, 52, 0x0841, 0x07FF);
-    fb_text_box(280, 300, 240, 52, 0x07FF, 18, "返回");
+    dash_text(bx + 30, by + 100, ok ? "连接成功" : "连接失败", ok ? g_pal.accent : 0xF81F, 0);
+    dash_tiny_text(bx + 30, by + 150, g_wifi_ctl_msg, 0xFFFF);
+    overlay_btn(280, 300, 240, 52, "返回", g_pal.accent, g_pal.accent);
     int k = 0;
     g_kb_key_n = 0;
     g_kb_key_x0[k]=280; g_kb_key_y0[k]=300; g_kb_key_x1[k]=520; g_kb_key_y1[k]=352; g_kb_key_ch[k]=KB_FN_BACK;
@@ -3251,22 +3282,21 @@ static void wifi_page_saved(void)
 {
     wifi_page_frame("SAVED NETWORKS");
     const int bx = 40, by = 30;
-    fb_subtitle(bx + 30, by + 56, 660, 1, 0x8C71, 14, "点选网络后按「切换」或「删除」");
+    dash_tiny_text(bx + 30, by + 56, "点选网络后按「切换」或「删除」", g_pal.muted);
     if (g_wifi_saved_n == 0)
-        fb_subtitle(bx + 30, by + 110, 660, 1, 0x8C71, 16, "暂无已保存网络");
+        dash_tiny_text(bx + 30, by + 110, "暂无已保存网络", g_pal.muted);
     for (int i = 0; i < g_wifi_saved_n; i++) {
         int ry = by + 84 + i * 34;
-        uint16_t col = (i == g_wifi_saved_sel) ? 0x07FF : (g_wifi_saved[i].current ? 0xBDF7 : 0xFFFF);
+        uint16_t col = (i == g_wifi_saved_sel) ? g_pal.accent : (g_wifi_saved[i].current ? 0xBDF7 : 0xFFFF);
         if (i == g_wifi_saved_sel) {
-            fb_rect(bx + 22, ry - 2, 660, 32, 0x0820);
-            fb_rect(bx + 22, ry - 2, 660, 1, 0x07FF);
-            fb_rect(bx + 22, ry + 29, 660, 1, 0x07FF);
+            fb_round_rect(bx + 22, ry - 2, 660, 32, 8, g_pal.accent);
+            fb_round_rect(bx + 23, ry - 1, 658, 30, 7, 0x0820);
         }
         char line[96];
         snprintf(line, sizeof(line), "%c %-24s id=%s%s", i == g_wifi_saved_sel ? '>' : ' ',
                  g_wifi_saved[i].ssid, g_wifi_saved[i].id,
                  g_wifi_saved[i].current ? " [当前]" : "");
-        fb_subtitle(bx + 30, ry, 640, 1, col, 15, line);
+        dash_tiny_text(bx + 32, ry + 4, line, col);
     }
     g_kb_key_n = 0;
     /* 列表项热区 */
@@ -3278,12 +3308,12 @@ static void wifi_page_saved(void)
     }
     /* 底部功能键 */
     const int fy = 400;
-    ui_card(40, fy, 150, 44, 0x0841, 0x2945);  fb_text_box(40, fy, 150, 44, 0xBDF7, 15, "返回");
-    ui_card(210, fy, 170, 44, 0x0841, 0x07FF); fb_text_box(210, fy, 170, 44, 0x07FF, 15, "切换");
-    ui_card(400, fy, 170, 44, 0x0841, (g_wifi_del_confirm>=0)?0xF81F:0x2945);
-    fb_text_box(400, fy, 170, 44, (g_wifi_del_confirm>=0)?0xF81F:0xBDF7, 15,
-                (g_wifi_del_confirm>=0) ? "确认删除?" : "删除");
-    ui_card(590, fy, 170, 44, 0x0841, 0x2945); fb_text_box(590, fy, 170, 44, 0xBDF7, 15, "手动加网");
+    overlay_btn(40, fy, 150, 44, "返回", g_pal.edge, 0xBDF7);
+    overlay_btn(210, fy, 170, 44, "切换", g_pal.accent, g_pal.accent);
+    overlay_btn(400, fy, 170, 44, (g_wifi_del_confirm>=0) ? "确认删除?" : "删除",
+                (g_wifi_del_confirm>=0)?0xF81F:g_pal.edge,
+                (g_wifi_del_confirm>=0)?0xF81F:0xBDF7);
+    overlay_btn(590, fy, 170, 44, "手动加网", g_pal.edge, 0xBDF7);
     int k;
     k=g_kb_key_n++; g_kb_key_x0[k]=40;  g_kb_key_y0[k]=fy; g_kb_key_x1[k]=190;  g_kb_key_y1[k]=fy+44; g_kb_key_ch[k]=KB_FN_BACK;
     k=g_kb_key_n++; g_kb_key_x0[k]=210; g_kb_key_y0[k]=fy; g_kb_key_x1[k]=380;  g_kb_key_y1[k]=fy+44; g_kb_key_ch[k]=0x91; /* 切换 */
@@ -3296,14 +3326,13 @@ static void wifi_page_manual_ssid(void)
 {
     wifi_page_frame("MANUAL SSID");
     const int bx = 40, by = 30;
-    fb_subtitle(bx + 30, by + 56, 660, 1, 0xBDF7, 16, "输入隐藏网络的 SSID（区分大小写）");
+    dash_tiny_text(bx + 30, by + 56, "输入隐藏网络的 SSID（区分大小写）", 0xBDF7);
     char shown[WIFI_KB_BUF + 2] = "";
     if (g_wifi_kb_buf[0]) snprintf(shown, sizeof(shown), "%s", g_wifi_kb_buf);
     else snprintf(shown, sizeof(shown), "(输入 SSID)");
-    fb_rect(bx + 24, by + 84, 672, 36, 0x0820);
-    fb_rect(bx + 24, by + 84, 672, 1, 0x5AEB);
-    fb_rect(bx + 24, by + 119, 672, 1, 0x5AEB);
-    fb_ascii(bx + 34, by + 92, 2, 0xFFFF, shown);
+    settings_card(bx + 24, by + 84, 672, 36, 0x0820, 0x5AEB);
+    int slen = (int)strlen(shown);
+    dash_tiny_text(bx + 34, by + 95, shown + (slen > 54 ? slen - 54 : 0), 0xFFFF);
     /* 键位复用键盘布局（与 wifi_page_keyboard 相同，这里只画字母/数字/符号三页之一） */
     static const char *rows_lower[3] = {"QWERTYUIOP", "ASDFGHJKL", "ZXCVBNM"};
     static const char *rows_upper[3] = {"QWERTYUIOP", "ASDFGHJKL", "ZXCVBNM"};
@@ -3317,9 +3346,9 @@ static void wifi_page_manual_ssid(void)
         int total=len*kw+(len-1)*gap, ox=(UI_W-total)/2, ky=ky0+r*(kh+gap);
         for (int c=0;c<len;c++) {
             int kx=ox+c*(kw+gap);
-            ui_card(kx,ky,kw,kh,0x0841,0x2945);
+            settings_card(kx,ky,kw,kh,g_pal.topbar,g_pal.edge);
             char lab[2]={rs[c],0};
-            fb_ascii(kx+(kw-6)/2,ky+(kh-7)/2,1,0xFFFF,lab);
+            dash_text_center(kx+kw/2,ky+(kh-DASH_SMALL_H)/2,lab,0xFFFF,0);
             int k=g_kb_key_n++;
             g_kb_key_x0[k]=kx;g_kb_key_y0[k]=ky;g_kb_key_x1[k]=kx+kw;g_kb_key_y1[k]=ky+kh;
             g_kb_key_ch[k]=(g_wifi_kb_page==1)?(char)rs[c]:rs[c];
@@ -3333,8 +3362,9 @@ static void wifi_page_manual_ssid(void)
     };
     int fx=29;
     for (unsigned i=0;i<sizeof(fkeys)/sizeof(fkeys[0]);i++) {
-        ui_card(fx,fy,fkeys[i].w,kh,0x0841,fkeys[i].fn==KB_FN_OK?0x07FF:0x2945);
-        fb_text_box(fx,fy,fkeys[i].w,kh,fkeys[i].fn==KB_FN_OK?0x07FF:0xBDF7,13,fkeys[i].lab);
+        overlay_btn(fx,fy,fkeys[i].w,kh,fkeys[i].lab,
+                    fkeys[i].fn==KB_FN_OK?g_pal.accent:g_pal.edge,
+                    fkeys[i].fn==KB_FN_OK?g_pal.accent:0xBDF7);
         int k=g_kb_key_n++;
         g_kb_key_x0[k]=fx;g_kb_key_y0[k]=fy;g_kb_key_x1[k]=fx+fkeys[i].w;g_kb_key_y1[k]=fy+kh;
         g_kb_key_ch[k]=(char)fkeys[i].fn;
@@ -4090,26 +4120,24 @@ static void word_card_tick(void)
 /* ---- 查词输入页：复用 QWERTY 键位热区数组，输入任意英文单词 ---- */
 static void word_input_draw(void)
 {
-    uint16_t bg = g_ui_theme ? 0xEF7D : 0x0000;
     uint16_t card = g_pal.card, edge = g_pal.edge, ink = g_pal.ink;
     uint16_t muted = g_pal.muted, accent = g_pal.accent;
-    fb_fill(bg);
-    g_draw_shadow = 0;
-    fb_rect(0, 0, UI_W, 64, g_pal.topbar);
+    overlay_bg_init();
+    settings_dim_region(0, 64, 205);
     fb_rect(0, 63, UI_W, 1, edge);
-    fb_subtitle(28, 18, 240, 1, ink, 28, "查单词");
+    const uint8_t *wic = (g_ui_theme == 2) ? g_dash_set_icon_word_dark : g_dash_set_icon_word;
+    dash_blit_rgba(wic, DASH_SET_ICON_SZ, DASH_SET_ICON_SZ, 20, 8);
+    dash_title_text(80, 14, "查单词", 0xFFFF);
     /* 右上角关闭 */
     g_word_close_x0 = 730; g_word_close_y0 = 4;
     g_word_close_x1 = 794; g_word_close_y1 = 58;
-    fb_text_box(736, 10, 52, 42, muted, 18, "X");
+    dash_text_center(762, 20, "X", muted, 0);
 
-    /* 输入框：ASCII scale=3 显示真实大小写 */
-    ui_card(40, 84, 720, 60, card, accent);
-    if (g_word_input_buf[0])
-        fb_ascii(60, 98, 3, ink, g_word_input_buf);
-    else
-        fb_subtitle(60, 98, 680, 1, muted, 20, "输入英文单词");
-    fb_subtitle(44, 152, 712, 1, muted, 14, "输入后点查询 查看音标与发音");
+    /* 输入框：抗锯齿 18px 显示真实大小写 */
+    settings_card(40, 84, 720, 60, card, accent);
+    dash_text(60, 104, g_word_input_buf[0] ? g_word_input_buf : "输入英文单词",
+              g_word_input_buf[0] ? ink : muted, 0);
+    dash_tiny_text(44, 152, "输入后点查询 查看音标与发音", muted);
 
     /* 三行字母：小写/大写切换 */
     static const char *rows[3] = {"QWERTYUIOP", "ASDFGHJKL", "ZXCVBNM"};
@@ -4123,9 +4151,9 @@ static void word_input_draw(void)
         int ky = ky0 + r * (kh + gap);
         for (int c = 0; c < len; c++) {
             int kx = ox + c * (kw + gap);
-            ui_card(kx, ky, kw, kh, card, edge);
+            settings_card(kx, ky, kw, kh, card, edge);
             char lab[2] = {rs[c], 0};
-            fb_ascii(kx + (kw - 12) / 2, ky + (kh - 14) / 2, 2, ink, lab);
+            dash_text_center(kx + kw / 2, ky + (kh - DASH_SMALL_H) / 2, lab, ink, 0);
             int k = g_kb_key_n++;
             /* 热区外扩 3px（键间 gap=6 刚好接壤），手指偏移容错 */
             g_kb_key_x0[k]=kx-3; g_kb_key_y0[k]=ky-3;
@@ -4140,10 +4168,9 @@ static void word_input_draw(void)
     };
     int fx = (UI_W - 640) / 2;
     for (unsigned i = 0; i < sizeof(fkeys)/sizeof(fkeys[0]); i++) {
-        ui_card(fx, fy, fkeys[i].w, kh, card,
-                fkeys[i].fn == KB_FN_OK ? accent : edge);
-        fb_text_box(fx, fy, fkeys[i].w, kh,
-                    fkeys[i].fn == KB_FN_OK ? accent : ink, 14, fkeys[i].lab);
+        overlay_btn(fx, fy, fkeys[i].w, kh, fkeys[i].lab,
+                    fkeys[i].fn == KB_FN_OK ? accent : edge,
+                    fkeys[i].fn == KB_FN_OK ? accent : ink);
         int k = g_kb_key_n++;
         g_kb_key_x0[k]=fx-3; g_kb_key_y0[k]=fy-3;
         g_kb_key_x1[k]=fx+fkeys[i].w+3; g_kb_key_y1[k]=fy+kh+3;
@@ -4197,73 +4224,70 @@ static void word_input_tap(int x, int y)
 /* 语音查词等待态：提示用户只说要查的内容（如「你好」），由 sair 拦截 ASR 后转发 */
 static void word_voice_draw(void)
 {
-    uint16_t bg = g_ui_theme ? 0xEF7D : 0x0000;
     uint16_t card = g_pal.card, edge = g_pal.edge, ink = g_pal.ink;
     uint16_t muted = g_pal.muted, accent = g_pal.accent;
-    fb_fill(bg);
-    g_draw_shadow = 0;
+    overlay_bg_init();
     const int X = 40, Y = 40, W = 720, H = 400;
-    ui_card(X, Y, W, H, card, edge);
-    fb_rect(X + 1, Y + 1, W - 2, 3, accent);
-    fb_subtitle(X + 30, Y + 22, 240, 1, accent, 18, "查单词");
+    settings_card(X, Y, W, H, card, edge);
+    fb_round_rect(X + 1, Y + 1, W - 2, 3, 1, accent);
+    const uint8_t *wic = (g_ui_theme == 2) ? g_dash_set_icon_word_dark : g_dash_set_icon_word;
+    dash_blit_rgba(wic, DASH_SET_ICON_SZ, DASH_SET_ICON_SZ, X + 20, Y + 10);
+    dash_title_text(X + 76, Y + 16, "查单词", 0xFFFF);
     fb_rect(X + 30, Y + 66, W - 60, 1, edge);
     /* 热区 = 视觉框外扩 4px（相邻框间隙 8px，热区刚好接壤不重叠） */
     g_word_chg_x0 = X + W - 184; g_word_chg_y0 = Y + 2;
     g_word_chg_x1 = X + W - 72;  g_word_chg_y1 = Y + 66;
-    ui_card(X + W - 180, Y + 6, 104, 56, g_pal.topbar, accent);
-    fb_text_box(X + W - 180, Y + 6, 104, 56, accent, 18, "换词");
+    overlay_btn(X + W - 180, Y + 6, 104, 56, "换词", accent, accent);
     g_word_close_x0 = X + W - 72; g_word_close_y0 = Y + 2;
     g_word_close_x1 = X + W - 4;  g_word_close_y1 = Y + 66;
-    fb_text_box(X + W - 68, Y + 6, 60, 56, muted, 20, "X");
+    dash_text_center(X + W - 38, Y + 16, "X", muted, 0);
 
-    fb_icon_v(UI_W / 2 - 32, Y + 92, 64, accent, IC_MIC);
-    fb_text_box(X + 40, Y + 186, W - 80, 40, ink, 24, "请说出要查的内容");
-    fb_text_box(X + 40, Y + 236, W - 80, 32, accent, 20, "例如：你好");
-    fb_subtitle(X + 40, Y + 300, W - 80, 1, muted, 15, "唤醒后直接说单词或中文，说完自动查询");
-    fb_subtitle(X + 40, Y + 338, W - 80, 1, muted, 15, "也可说：你好，用英语怎么说");
+    const uint8_t *big_ic = (g_ui_theme == 2) ? g_dash_icon_word_dark : g_dash_icon_word;
+    dash_blit_rgba(big_ic, DASH_ICON_SZ, DASH_ICON_SZ, UI_W / 2 - DASH_ICON_SZ / 2, Y + 100);
+    dash_text_center(UI_W / 2, Y + 186, "请说出要查的内容", ink, 0);
+    dash_text_center(UI_W / 2, Y + 232, "例如：你好", accent, 0);
+    dash_tiny_center(UI_W / 2, Y + 300, "唤醒后直接说单词或中文，说完自动查询", muted);
+    dash_tiny_center(UI_W / 2, Y + 336, "也可说：你好，用英语怎么说", muted);
 }
 
 static void word_card_draw(void)
 {
     if (g_word_input_active) { word_input_draw(); return; }
     if (g_word_voice_wait) { word_voice_draw(); return; }
-    uint16_t bg = g_ui_theme ? 0xEF7D : 0x0000;
     uint16_t card = g_pal.card, edge = g_pal.edge, ink = g_pal.ink;
     uint16_t muted = g_pal.muted, accent = g_pal.accent;
-    fb_fill(bg);
-    g_draw_shadow = 0; /* 音标矢量字形与背景直接混合，关阴影避免脏边 */
+    overlay_bg_init(); /* 音标字形与背景直接混合，g_draw_shadow 已置 0 */
 
     /* 主卡片 720x400 居中（Y=40..440），层次：顶栏 / 单词 / 释义 / 音标 / 按钮 */
     const int X = 40, Y = 40, W = 720, H = 400;
-    ui_card(X, Y, W, H, card, edge);
-    fb_rect(X + 1, Y + 1, W - 2, 3, accent); /* 顶部强调条 */
-    /* 顶栏：标题 + 分隔线 + 语音/换词/关闭 */
-    fb_subtitle(X + 30, Y + 22, 240, 1, accent, 18, "查单词");
+    settings_card(X, Y, W, H, card, accent);
+    fb_round_rect(X + 1, Y + 1, W - 2, 3, 1, accent); /* 顶部强调条 */
+    /* 顶栏：48px 彩色图标 + 36px 抗锯齿标题 + 分隔线 + 语音/换词/关闭 */
+    const uint8_t *wic = (g_ui_theme == 2) ? g_dash_set_icon_word_dark : g_dash_set_icon_word;
+    dash_blit_rgba(wic, DASH_SET_ICON_SZ, DASH_SET_ICON_SZ, X + 20, Y + 10);
+    dash_title_text(X + 76, Y + 16, "查单词", 0xFFFF);
     fb_rect(X + 30, Y + 66, W - 60, 1, edge);
     g_word_voice_x0 = X + W - 304; g_word_voice_y0 = Y + 2;
     g_word_voice_x1 = X + W - 184; g_word_voice_y1 = Y + 66;
-    ui_card(X + W - 300, Y + 6, 112, 56, g_pal.topbar, accent);
-    fb_text_box(X + W - 300, Y + 6, 112, 56, accent, 18, "语音");
+    overlay_btn(X + W - 300, Y + 6, 112, 56, "语音", accent, accent);
     /* 热区 = 视觉框外扩 4px（相邻框间隙 8px，热区刚好接壤不重叠） */
     g_word_chg_x0 = X + W - 184; g_word_chg_y0 = Y + 2;
     g_word_chg_x1 = X + W - 72;  g_word_chg_y1 = Y + 66;
-    ui_card(X + W - 180, Y + 6, 104, 56, g_pal.topbar, accent);
-    fb_text_box(X + W - 180, Y + 6, 104, 56, accent, 18, "换词");
+    overlay_btn(X + W - 180, Y + 6, 104, 56, "换词", accent, accent);
     g_word_close_x0 = X + W - 72; g_word_close_y0 = Y + 2;
     g_word_close_x1 = X + W - 4;  g_word_close_y1 = Y + 66;
-    fb_text_box(X + W - 68, Y + 6, 60, 56, muted, 20, "X");
+    dash_text_center(X + W - 38, Y + 16, "X", muted, 0);
 
-    /* 单词大字（ASCII scale=5 居中，长词自动缩到 3） */
-    int sc = 5;
-    int tw = (int)strlen(g_word_text) * 6 * sc - sc;
-    if (tw > W - 80) { sc = 3; tw = (int)strlen(g_word_text) * 6 * sc - sc; }
-    if (tw > W - 80) tw = W - 80;
-    fb_ascii(X + (W - tw) / 2, Y + 94, sc, ink, g_word_text);
+    /* 单词大字（36x46 抗锯齿 ASCII 居中，长词自动缩 18px 小字） */
+    if (dash_text_width(g_word_text) <= W - 80)
+        dash_big_center(UI_W / 2, Y + 88, g_word_text, ink, 1);
+    else
+        dash_text_center(UI_W / 2, Y + 100, g_word_text, ink, 1);
 
     if (g_word_query_src[0]) {
         char src[96];
         snprintf(src, sizeof(src), "语音输入: %s -> %s", g_word_query_src, g_word_text);
-        fb_subtitle(X + 40, Y + 74, W - 80, 1, accent, 14, src);
+        dash_tiny_text(X + 40, Y + 74, src, accent);
     }
 
     /* 中文释义（1-2 行，gb2312 字库直接渲染） */
@@ -4279,14 +4303,13 @@ static void word_card_draw(void)
         const char *tag[2] = {"美", "英"};
         const char *phon[2] = {g_word_us, g_word_uk};
         for (int k = 0; k < 2; k++) {
-            /* 左侧色块 chip */
-            ui_card(X + 40, ry[k], 52, 34, g_pal.topbar, accent);
-            fb_text_box(X + 40, ry[k], 52, 34, accent, 16, tag[k]);
+            /* 左侧圆角 chip */
+            overlay_btn(X + 40, ry[k], 52, 34, tag[k], accent, accent);
             /* 24px 印刷体 IPA 音标 */
             fb_ipa_text(X + 108, ry[k] + 3, 4, ink, phon[k]);
         }
     } else if (!g_word_busy) {
-        fb_text_box(X + 40, Y + 186, W - 80, 60, muted, 18, "未查到音标");
+        dash_text(X + 40, Y + 186, "未查到音标", muted, 0);
     }
 
     /* 两个发音按钮：热区覆盖整个框并向外扩 10px（两框间隙 20px，刚好不重叠） */
@@ -4294,17 +4317,17 @@ static void word_card_draw(void)
     int us_x = X + 50, uk_x = X + W - 50 - BW;
     g_word_us_x0 = us_x - PAD;        g_word_us_y0 = BY - PAD;
     g_word_us_x1 = us_x + BW + PAD;   g_word_us_y1 = BY + BH + PAD;
-    ui_card(us_x, BY, BW, BH, g_pal.topbar, accent);
-    fb_icon_v(us_x + 34, BY + 18, 32, accent, IC_SPEAKER);
-    fb_subtitle(us_x + 78, BY + 22, BW - 90, 1, accent, 20, "美音");
+    settings_card(us_x, BY, BW, BH, g_pal.topbar, accent);
+    dash_blit_rgba(g_dash_set_icon_volume, DASH_SET_ICON_SZ, DASH_SET_ICON_SZ, us_x + 18, BY + 10);
+    dash_text(us_x + 78, BY + 22, "美音", accent, 0);
 
     g_word_uk_x0 = uk_x - PAD;        g_word_uk_y0 = BY - PAD;
     g_word_uk_x1 = uk_x + BW + PAD;   g_word_uk_y1 = BY + BH + PAD;
-    ui_card(uk_x, BY, BW, BH, g_pal.topbar, accent);
-    fb_icon_v(uk_x + 34, BY + 18, 32, accent, IC_SPEAKER);
-    fb_subtitle(uk_x + 78, BY + 22, BW - 90, 1, accent, 20, "英音");
-    /* 底部提示：独立应用入口用法 */
-    fb_subtitle(X + 40, Y + H - 30, W - 80, 1, muted, 14, "点换词 输入任意英文单词 查看音标与发音");
+    settings_card(uk_x, BY, BW, BH, g_pal.topbar, accent);
+    dash_blit_rgba(g_dash_set_icon_volume, DASH_SET_ICON_SZ, DASH_SET_ICON_SZ, uk_x + 18, BY + 10);
+    dash_text(uk_x + 78, BY + 22, "英音", accent, 0);
+    /* 底部提示 */
+    dash_tiny_text(X + 40, Y + H - 28, "换词输入  查看音标与发音", muted);
 }
 
 /* ---- 发音播放：设备原生 libmusic_player_api（§2.4 已验证可播有道 MP3） ----
@@ -5138,28 +5161,25 @@ static void lit_card_tick(void)
 
 static void lit_card_draw(void)
 {
-    uint16_t bg = g_ui_theme ? 0xEF7D : 0x0000;
     uint16_t card = g_pal.card, edge = g_pal.edge, ink = g_pal.ink;
     uint16_t muted = g_pal.muted, accent = g_pal.accent;
-    fb_fill(bg);
-    g_draw_shadow = 0;
+    overlay_bg_init();
 
-    /* 顶栏 76px */
-    fb_rect(0, 0, UI_W, 76, g_pal.topbar);
-    fb_rect(0, 75, UI_W, 1, edge);
-    fb_subtitle(28, 22, 240, 1, accent, 28, "识字");
+    /* 顶栏 76px：统一插画暗化顶栏 + 48px 识字图标 + 36px 抗锯齿标题 */
+    overlay_topbar("识字", 6);
     g_lit_close_x0 = 730; g_lit_close_y0 = 4;
     g_lit_close_x1 = 794; g_lit_close_y1 = 58;
-    fb_text_box(736, 10, 52, 42, muted, 18, "X");
+    dash_text_center(762, 26, "X", muted, 0);
 
     /* 中央大字卡：左侧田字格 200×200（灰色楷体底稿 + 红色笔顺），右侧拼音拆分 */
     const int CX = 60, CY = 84, CW = 680, CH = 270;
     const int OX = 110, OY = 100;
-    ui_card(CX, CY, CW, CH, card, accent);
+    settings_card(CX, CY, CW, CH, card, accent);
     struct lit_entry e;
     if (lit_entry_get(g_lit_idx, &e)) {
         char seq[40];
         snprintf(seq, sizeof(seq), "%d / %u   %s", g_lit_idx + 1, (unsigned)g_lit_count, e.hanzi);
+        /* 汉字序号含动态字形，序号用抗锯齿 ASCII + 点阵汉字保持完整 */
         fb_subtitle(360, 96, 340, 1, muted, 14, seq);
         /* 田字格边框 + 虚线十字 */
         fb_rect(OX - 2, OY - 2, 204, 2, edge);
@@ -5183,21 +5203,21 @@ static void lit_card_draw(void)
         if (ini[0] || plain[0]) {
             char split[32];
             snprintf(split, sizeof(split), "%s + %s", ini, plain);
-            fb_ascii(360, 140, 4, accent, split);
+            dash_text(360, 138, split, accent, 0);
         } else {
-            fb_subtitle(360, 136, 340, 1, accent, 20, "整体认读");
+            dash_text(360, 136, "整体认读", accent, 0);
         }
         char pinfo[48];
         snprintf(pinfo, sizeof(pinfo), "笔画 %d / %d",
                  g_lit_done < g_lit_total ? g_lit_done + 1 : g_lit_total, g_lit_total);
-        fb_subtitle(360, 186, 340, 1, ink, 16, pinfo);
+        dash_tiny_text(360, 186, pinfo, ink);
         const char *st = g_lit_auto ? "动态笔顺中" :
                          (g_lit_step_anim ? "单步书写中" :
                           (g_lit_playing ? "拼读发音中" : "红色为笔顺"));
-        fb_subtitle(360, 224, 340, 1, g_lit_auto || g_lit_step_anim ? LIT_RED : muted, 16, st);
-        fb_subtitle(360, 264, 340, 1, muted, 14, "点拼读听声母+韵母+整字");
+        dash_tiny_text(360, 224, st, g_lit_auto || g_lit_step_anim ? LIT_RED : muted);
+        dash_tiny_text(360, 264, "点拼读听声母+韵母+整字", muted);
     } else {
-        fb_text_box(CX, CY + 100, CW, 60, muted, 20, "字形数据不可用");
+        dash_text_center(CX + CW / 2, CY + 110, "字形数据不可用", muted, 0);
     }
 
     /* 底部两行 6 按钮：热区整框外扩 4px（行间 8px 不重叠） */
@@ -5211,8 +5231,7 @@ static void lit_card_draw(void)
         uint16_t tc = (i == 2 || i == 4 || i == 5) ? accent : ink;
         g_lit_btn[i][0] = x - 4; g_lit_btn[i][1] = y - 4;
         g_lit_btn[i][2] = x + BW + 4; g_lit_btn[i][3] = y + BH + 4;
-        ui_card(x, y, BW, BH, card, ec);
-        fb_text_box(x, y, BW, BH, tc, 18, labels[i]);
+        overlay_btn(x, y, BW, BH, labels[i], ec, tc);
     }
 }
 
@@ -5291,15 +5310,39 @@ static void dash_blit_rgba(const uint8_t *rgba, int w, int h, int ox, int oy)
     }
 }
 
-/* 按单色着色小字形（rgba 仅取 alpha） */
-static void dash_blit_tint(const uint8_t *rgba, int w, int h, int ox, int oy, uint16_t color)
+/* 按单色着色字形（1B/像素 alpha，省 2/3 体积） */
+static void dash_blit_tint(const uint8_t *alpha, int w, int h, int ox, int oy, uint16_t color)
 {
     if (!g_fb) return;
     for (int yy = 0; yy < h; yy++) {
+        const uint8_t *row = alpha + (size_t)yy * w;
         for (int xx = 0; xx < w; xx++) {
-            int a = rgba[((size_t)yy * w + xx) * 3 + 2];
+            int a = row[xx];
             if (a) dash_blend_px(ox + xx, oy + yy, color, a);
         }
+    }
+}
+
+/* 36x36 抗锯齿大标题单字（设置/查单词/识字） */
+static void dash_title_draw(int x, int y, uint32_t cp, uint16_t color)
+{
+    for (int i = 0; i < DASH_TITLE_N; i++) {
+        if (g_dash_title_cp[i] == cp) {
+            dash_blit_tint(g_dash_title_atlas + (size_t)i * DASH_TITLE_W * DASH_TITLE_H,
+                           DASH_TITLE_W, DASH_TITLE_H, x, y, color);
+            return;
+        }
+    }
+}
+
+static void dash_title_text(int x, int y, const char *s, uint16_t color)
+{
+    if (!s) return;
+    const unsigned char *p = (const unsigned char *)s;
+    while (*p) {
+        uint32_t cp = utf8_next(&p);
+        dash_title_draw(x, y, cp, color);
+        x += DASH_TITLE_W + 2;
     }
 }
 
@@ -5332,7 +5375,7 @@ static void dash_text(int x, int y, const char *s, uint16_t color, int shadow)
         uint32_t cp = utf8_next(&p);
         int k = dash_glyph_idx(cp);
         if (k >= 0) {
-            const uint8_t *g = g_dash_small_font + (size_t)k * DASH_SMALL_W * DASH_SMALL_H * 3;
+            const uint8_t *g = g_dash_small_font + (size_t)k * DASH_SMALL_W * DASH_SMALL_H;
             if (shadow) dash_blit_tint(g, DASH_SMALL_W, DASH_SMALL_H, cx + 1, y + 1, 0x014A);
             dash_blit_tint(g, DASH_SMALL_W, DASH_SMALL_H, cx, y, color);
         }
@@ -5363,10 +5406,36 @@ static void dash_tiny_text(int x, int y, const char *s, uint16_t color)
         uint32_t cp = utf8_next(&p);
         int k = dash_glyph_idx(cp);
         if (k >= 0) {
-            const uint8_t *g = g_dash_tiny_font + (size_t)k * DASH_TINY_W * DASH_TINY_H * 3;
+            const uint8_t *g = g_dash_tiny_font + (size_t)k * DASH_TINY_W * DASH_TINY_H;
             dash_blit_tint(g, DASH_TINY_W, DASH_TINY_H, cx, y, color);
         }
         cx += DASH_TINY_W;
+    }
+}
+
+static void dash_tiny_center(int cx, int y, const char *s, uint16_t color)
+{
+    dash_tiny_text(cx - dash_tiny_width(s) / 2, y, s, color);
+}
+
+/* 查词页单词大字（36x46 抗锯齿 ASCII，缺失字符回退 dash_text） */
+static void dash_big_center(int cx, int y, const char *s, uint16_t color, int shadow)
+{
+    if (!g_fb || !s) return;
+    int total = (int)strlen(s) * DASH_BIG_W;
+    int x = cx - total / 2;
+    for (; *s; s++) {
+        const char *p = strchr(g_dash_big_cp, *s);
+        if (p) {
+            const uint8_t *g = g_dash_big_ascii + (size_t)(p - g_dash_big_cp) * DASH_BIG_W * DASH_BIG_H;
+            if (shadow) dash_blit_tint(g, DASH_BIG_W, DASH_BIG_H, x + 1, y + 2, 0x014A);
+            dash_blit_tint(g, DASH_BIG_W, DASH_BIG_H, x, y, color);
+            x += DASH_BIG_W;
+        } else {
+            char tmp[2] = {*s, 0};
+            dash_text(x, y + 12, tmp, color, shadow);
+            x += DASH_SMALL_W;
+        }
     }
 }
 

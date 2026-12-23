@@ -24,11 +24,20 @@ SW, SH = 18, 20
 # dashboard 卡片内所有文案覆盖：ASCII 32..126 + 固定汉字
 SMALL_CP = list(range(32, 127)) + [ord(c) for c in dict.fromkeys(
     "月日星期一二三四五六电量距放寒假春节暑假开学天识字查单词点按认汉字词听发音未连接信号音量语音助手电池今日播报"
-    "设置网络状态已卡管理配置声音与显示系统亮度外观主题自动当前明亮暗夜插画切关于本机手动")]
+    "设置网络状态已卡管理配置声音与显示系统亮度外观主题自动当前明亮暗夜插画切关于本机手动"
+    # WiFi 弹窗 / 查单词 / 识字页全部文案汉字（2.3.7 三页风格统一）
+    "上下不个中为么也书仅任体你例保入内写准出分删到刷功加勿区可后唤回在备多大失好如存完容密小形待怎意成或所扫拼持换据描摸支数整文新无暂最果标正步母用的直看码确秒稍笔等红结美色英藏要触试询说请读败输近返退选醒重键闭附除隐韵顺"
+    "无线附网络附近密码显示隐藏刷新连接所选扫描已保存手动加网切换删除确认下一步请勿退出最多等待准备中加密开放暂不支持"
+    "语音换词美音英音未查到正在查询输入英文单词请说出要查的内容例如唤醒后直接说单词或中文说完自动查询也可说你好用英语怎么说"
+    "上一个下一个动态笔顺单步拼读整字笔画动态笔顺中单步书写中拼读发音中红色为笔顺点拼读听声母韵母整字整体认读字形数据不可用"
+    "（）：，「」")]
 SET_ICON_SZ = 48
 SET_ICON_KINDS = ("wifi", "status", "volume", "bright", "theme", "about")
+TITLE_CHARS = "设置查单词识字"
 TITLE_W, TITLE_H = 36, 36
 TW, TH = 12, 14  # 紧凑抗锯齿字形（设置页次级信息行）
+BIG_CP = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz'-"
+BW, BH = 36, 46  # 查词页单词大字
 FONT_SMALL_ASCII = "/System/Library/Fonts/SFNSRounded.ttf"
 FONT_SMALL_CJK = "/System/Library/Fonts/Hiragino Sans GB.ttc"
 
@@ -46,6 +55,11 @@ def pack_rgba(im):
         out.append(c >> 8)
         out.append(a)
     return bytes(out)
+
+
+def pack_alpha(im):
+    """单色抗锯齿字形 -> 1B/像素 alpha（设备端按 tint 单色混合，省 2/3 体积）"""
+    return bytes(a for _, _, _, a in im.get_flattened_data())
 
 
 def emit_array(f, name, raw):
@@ -77,7 +91,7 @@ def make_digits():
     return bytes(atlas)
 
 
-def make_icon(kind, dark=False):
+def make_icon(kind, dark=False, size=ICON_SZ):
     S = ICON_SZ * SS
     im = Image.new("RGBA", (S, S), (0, 0, 0, 0))
     d = ImageDraw.Draw(im)
@@ -127,7 +141,7 @@ def make_icon(kind, dark=False):
             rr = (10 + k * 5) * SS
             d.arc((cx + 5 * SS - rr, cy - rr, cx + 5 * SS + rr, cy + rr),
                   -50, 50, fill=(255, 255, 255, 255), width=2 * SS)
-    return pack_rgba(im.resize((ICON_SZ, ICON_SZ), Image.Resampling.LANCZOS))
+    return pack_rgba(im.resize((size, size), Image.Resampling.LANCZOS))
 
 
 def make_small_font():
@@ -147,7 +161,7 @@ def make_small_font():
         sw = SS if cp < 128 else 0
         d.text((x, y), ch, font=font, fill=(255, 255, 255, 255),
                stroke_width=sw, stroke_fill=(255, 255, 255, 255))
-        atlas.extend(pack_rgba(layer.resize((SW, SH), Image.Resampling.LANCZOS)))
+        atlas.extend(pack_alpha(layer.resize((SW, SH), Image.Resampling.LANCZOS)))
     return bytes(atlas)
 
 
@@ -164,7 +178,7 @@ def make_tiny_font():
         x = (TW * SS - (bbox[2] - bbox[0])) // 2 - bbox[0]
         y = (TH * SS - (bbox[3] - bbox[1])) // 2 - bbox[1]
         d.text((x, y), chr(cp), font=font, fill=(255, 255, 255, 255))
-        atlas.extend(pack_rgba(layer.resize((TW, TH), Image.Resampling.LANCZOS)))
+        atlas.extend(pack_alpha(layer.resize((TW, TH), Image.Resampling.LANCZOS)))
     return bytes(atlas)
 
 
@@ -233,18 +247,33 @@ def make_set_icon(kind):
     return pack_rgba(im.resize((SET_ICON_SZ, SET_ICON_SZ), Image.Resampling.LANCZOS))
 
 
+def make_big_ascii():
+    """查词页单词大字 36x46 抗锯齿 alpha 字形（与时钟/小字同 SFNSRounded 家族）。"""
+    f = ImageFont.truetype(FONT_ROUND, 34 * SS)
+    atlas = bytearray()
+    for ch in BIG_CP:
+        layer = Image.new("RGBA", (BW * SS, BH * SS), (0, 0, 0, 0))
+        d = ImageDraw.Draw(layer)
+        bbox = d.textbbox((0, 0), ch, font=f)
+        x = (BW * SS - (bbox[2] - bbox[0])) // 2 - bbox[0]
+        y = (BH * SS - (bbox[3] - bbox[1])) // 2 - bbox[1]
+        d.text((x, y), ch, font=f, fill=(255, 255, 255, 255))
+        atlas.extend(pack_alpha(layer.resize((BW, BH), Image.Resampling.LANCZOS)))
+    return bytes(atlas)
+
+
 def make_title():
-    """设置页大标题「设置」36x36 抗锯齿字形（白色）。"""
+    """覆盖层大标题 36x36 抗锯齿 alpha 字形（设置/查单词/识字）。"""
     f = ImageFont.truetype(FONT_CJK, 30 * SS)
     atlas = bytearray()
-    for ch in "设置":
+    for ch in TITLE_CHARS:
         layer = Image.new("RGBA", (TITLE_W * SS, TITLE_H * SS), (0, 0, 0, 0))
         d = ImageDraw.Draw(layer)
         bbox = d.textbbox((0, 0), ch, font=f)
         x = (TITLE_W * SS - (bbox[2] - bbox[0])) // 2 - bbox[0]
         y = (TITLE_H * SS - (bbox[3] - bbox[1])) // 2 - bbox[1]
         d.text((x, y), ch, font=f, fill=(255, 255, 255, 255))
-        atlas.extend(pack_rgba(layer.resize((TITLE_W, TITLE_H), Image.Resampling.LANCZOS)))
+        atlas.extend(pack_alpha(layer.resize((TITLE_W, TITLE_H), Image.Resampling.LANCZOS)))
     return bytes(atlas)
 
 
@@ -254,10 +283,15 @@ def main():
     word = make_icon("word")
     lit_dark = make_icon("lit", dark=True)
     word_dark = make_icon("word", dark=True)
+    lit48 = make_icon("lit", size=SET_ICON_SZ)
+    word48 = make_icon("word", size=SET_ICON_SZ)
+    lit48_dark = make_icon("lit", dark=True, size=SET_ICON_SZ)
+    word48_dark = make_icon("word", dark=True, size=SET_ICON_SZ)
     small = make_small_font()
     set_icons = [make_set_icon(k) for k in SET_ICON_KINDS]
     title = make_title()
     tiny = make_tiny_font()
+    big = make_big_ascii()
     with open(OUT, "w", encoding="ascii") as f:
         f.write("/* Auto-generated by scripts/gen_dash_assets.py -- DO NOT EDIT */\n")
         f.write("#ifndef DASH_ASSETS_H\n#define DASH_ASSETS_H\n\n")
@@ -266,10 +300,13 @@ def main():
         f.write("#define DASH_ICON_SZ %d\n" % ICON_SZ)
         f.write("#define DASH_SET_ICON_SZ %d\n#define DASH_SET_ICON_N %d\n" %
                 (SET_ICON_SZ, len(SET_ICON_KINDS)))
-        f.write("#define DASH_TITLE_W %d\n#define DASH_TITLE_H %d\n" % (TITLE_W, TITLE_H))
+        f.write("#define DASH_TITLE_W %d\n#define DASH_TITLE_H %d\n#define DASH_TITLE_N %d\n" %
+                (TITLE_W, TITLE_H, len(TITLE_CHARS)))
         f.write("#define DASH_SMALL_W %d\n#define DASH_SMALL_H %d\n#define DASH_SMALL_N %d\n"
                 % (SW, SH, len(SMALL_CP)))
-        f.write("#define DASH_TINY_W %d\n#define DASH_TINY_H %d\n\n" % (TW, TH))
+        f.write("#define DASH_TINY_W %d\n#define DASH_TINY_H %d\n" % (TW, TH))
+        f.write("#define DASH_BIG_W %d\n#define DASH_BIG_H %d\n#define DASH_BIG_N %d\n\n" %
+                (BW, BH, len(BIG_CP)))
         emit_array(f, "g_dash_digit_atlas", digits)
         emit_array(f, "g_dash_icon_lit", lit)
         emit_array(f, "g_dash_icon_word", word)
@@ -277,21 +314,30 @@ def main():
         emit_array(f, "g_dash_icon_word_dark", word_dark)
         for kind, raw in zip(SET_ICON_KINDS, set_icons):
             emit_array(f, "g_dash_set_icon_%s" % kind, raw)
-        emit_array(f, "g_dash_title_set", title)
+        emit_array(f, "g_dash_set_icon_lit", lit48)
+        emit_array(f, "g_dash_set_icon_word", word48)
+        emit_array(f, "g_dash_set_icon_lit_dark", lit48_dark)
+        emit_array(f, "g_dash_set_icon_word_dark", word48_dark)
         f.write("static const uint8_t *const g_dash_set_icons[] = {\n  " +
                 ",".join("g_dash_set_icon_%s" % k for k in SET_ICON_KINDS) + "\n};\n\n")
+        f.write("static const uint32_t g_dash_title_cp[] = {\n  " +
+                ",".join("0x%04X" % ord(c) for c in TITLE_CHARS) + "\n};\n\n")
+        emit_array(f, "g_dash_title_atlas", title)
         f.write("static const uint32_t g_dash_small_cp[] = {\n")
         for i in range(0, len(SMALL_CP), 12):
             f.write("  " + ",".join("0x%04X" % c for c in SMALL_CP[i:i + 12]) + ",\n")
         f.write("};\n\n")
         emit_array(f, "g_dash_small_font", small)
         emit_array(f, "g_dash_tiny_font", tiny)
+        f.write("static const char g_dash_big_cp[] = \"%s\";\n\n" % BIG_CP)
+        emit_array(f, "g_dash_big_ascii", big)
         f.write("#endif\n")
     icons = (len(lit) + len(word) + len(lit_dark) + len(word_dark) +
-             sum(len(x) for x in set_icons) + len(title))
-    print("dash_assets.h: digits=%d icons=%d small=%d(%d glyphs) tiny=%d total=%d bytes" %
-          (len(digits), icons, len(small), len(SMALL_CP), len(tiny),
-           len(digits) + icons + len(small) + len(tiny)))
+             sum(len(x) for x in set_icons) +
+             len(lit48) + len(word48) + len(lit48_dark) + len(word48_dark))
+    print("dash_assets.h: digits=%d icons=%d title=%d small=%d(%d glyphs) tiny=%d big=%d total=%d bytes" %
+          (len(digits), icons, len(title), len(small), len(SMALL_CP), len(tiny), len(big),
+           len(digits) + icons + len(title) + len(small) + len(tiny) + len(big)))
     return 0
 
 
