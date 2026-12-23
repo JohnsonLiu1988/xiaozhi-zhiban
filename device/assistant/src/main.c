@@ -1146,6 +1146,8 @@ static void on_proto_audio(audio_packet_t *packet, void *user_data)
  * 命中中文问法（怎么发音/怎么读/读音/发音/怎么念）或英文 pronounce 后，
  * 取字符串中第一个连续英文单词（长度 1..32），归一成小写。
  * 返回 1 表示命中并写入 out；0 表示非查词请求。 */
+/* 停用：查词入口已收敛到 dashboard 应用图标（保留实现供后续语音模式复用） */
+__attribute__((unused))
 static int extract_pronounce_word(const char *text, char *out, size_t out_n)
 {
     if (!text || !out || out_n < 2) return 0;
@@ -1327,19 +1329,8 @@ static void on_proto_json(const char *json, size_t len, void *user_data)
         if (stt_text[0])
         {
             subtitle_set(SUBTITLE_TYPE_ASR, stt_text);
-            /* T5.12-P2：查词意图 → 转发英文单词给 stub（3s 内同词去重，防流式重复触发） */
-            char word[40];
-            if (extract_pronounce_word(stt_text, word, sizeof(word))) {
-                static char s_last_word[40] = "";
-                static uint64_t s_last_word_ms = 0;
-                uint64_t now = get_time_ms();
-                if (strcmp(s_last_word, word) != 0 || now - s_last_word_ms > 3000) {
-                    snprintf(s_last_word, sizeof(s_last_word), "%s", word);
-                    s_last_word_ms = now;
-                    PLOG_I("WORD", "查词意图命中: word='%s' (stt='%.64s')", word, stt_text);
-                    fx_event_notify_word(word);
-                }
-            }
+            /* T5.12 入口收敛：查词改由 dashboard 应用图标独立进入，
+             * 不再从普通 ASR 问句自动弹查词卡，避免与语音助手 LLM/TTS 回复并发打架。 */
         }
     }
     else if (strcmp(type_str, "llm") == 0)

@@ -35,7 +35,9 @@ extern int applib_unregister_app(const char *appname);
 #define FB_PAN_DISPLAY_IOCTL 0x4606
 #define FB_LCD_ENABLE_IOCTL 0x4611 /* 厂商 swc_enable_lcd(1) 用的开屏 ioctl，参数 0=enable */
 #define SUBTITLE_MAX 240
-#define STUB_VERSION "1.7.2" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
+#define SUB_PX_DEFAULT 24
+#define BG_DIR "/var/upgrade/background"
+#define STUB_VERSION "1.8.0" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
 
@@ -238,6 +240,64 @@ static const uint8_t *gb_lookup(uint32_t cp)
             memcpy(&off, e + 4, 4);
             if ((uint64_t)g_gb_bitmap + off + glyph_bytes > (uint64_t)g_gb_size) return NULL;
             return g_gb + g_gb_bitmap + off;
+        }
+        if (u < cp) lo = mid + 1;
+        else hi = mid;
+    }
+    return NULL;
+}
+
+/* ---- 字幕独立 24px 中英混排字库（GBF2，含 GB2312 + ASCII 0x20-0x7E）----
+ * 主字库保持 16px 给 18/20px UI 文字用；字幕英文不再用 5x7 放大 6 倍（马赛克且过大）。
+ * 找不到时回退主字库/5x7，保证向后兼容。 */
+static uint8_t *g_subf = NULL;
+static size_t g_subf_size = 0;
+static void *g_subf_map = NULL;
+static size_t g_subf_map_size = 0;
+static uint32_t g_subf_count = 0, g_subf_index = 0, g_subf_bitmap = 0;
+static int g_subf_px = 0;
+
+static void subf_ensure(void)
+{
+    if (g_subf) return;
+    char path[128];
+    snprintf(path, sizeof(path), "%s/gb2312_%d.bin", BG_DIR, SUB_PX_DEFAULT);
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) return;
+    struct stat st;
+    if (fstat(fd, &st) != 0 || st.st_size < 24) { close(fd); return; }
+    void *m = mmap(NULL, st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
+    close(fd);
+    if (m == MAP_FAILED) return;
+    uint8_t *p = (uint8_t *)m;
+    int px = 0;
+    if (memcmp(p, "GBF2", 4) == 0) memcpy(&px, p + 20, 2);
+    if (px != SUB_PX_DEFAULT) { munmap(m, (size_t)st.st_size); return; }
+    g_subf_map = m; g_subf_map_size = (size_t)st.st_size;
+    g_subf = p; g_subf_size = (size_t)st.st_size;
+    memcpy(&g_subf_count, p + 8, 4);
+    memcpy(&g_subf_index, p + 12, 4);
+    memcpy(&g_subf_bitmap, p + 16, 4);
+    g_subf_px = px;
+    logmsg("sub font loaded px=%d chars=%u size=%u", px, (unsigned)g_subf_count, (unsigned)g_subf_size);
+}
+
+static const uint8_t *subf_lookup(uint32_t cp)
+{
+    if (!g_subf) return NULL;
+    uint32_t lo = 0, hi = g_subf_count;
+    int rb = (g_subf_px + 7) / 8;
+    uint32_t glyph_bytes = (uint32_t)rb * (uint32_t)g_subf_px;
+    while (lo < hi) {
+        uint32_t mid = (lo + hi) / 2;
+        uint8_t *e = g_subf + g_subf_index + mid * 8;
+        uint32_t u;
+        memcpy(&u, e, 4);
+        if (u == cp) {
+            uint32_t off;
+            memcpy(&off, e + 4, 4);
+            if ((uint64_t)g_subf_bitmap + off + glyph_bytes > (uint64_t)g_subf_size) return NULL;
+            return g_subf + g_subf_bitmap + off;
         }
         if (u < cp) lo = mid + 1;
         else hi = mid;
@@ -516,7 +576,7 @@ static void ic_end(void)
 
 /* 图标类型：在 32x32 设计画布上定义，按 size 等比缩放 */
 enum { IC_WIFI = 0, IC_BATTERY, IC_MIC, IC_GEAR, IC_BACK, IC_SUN, IC_SPEAKER,
-       IC_BATTERY_LVL, IC_WIFI_LVL };
+       IC_BATTERY_LVL, IC_WIFI_LVL, IC_WORD };
 /* 动态图标的级别，由调用前设置：电池=电量百分比(0..100)，WiFi=信号格数(0..3) */
 static int g_icon_level = 0;
 
@@ -583,6 +643,15 @@ static void fb_icon_v(int ox, int oy, int size, uint16_t color, int type)
         ic_seg(IX(17), IX(8),  IX(17), IX(24), IW(1));
         ic_seg(IX(17), IX(24), IX(11), IX(19), IW(1));
         ic_seg(IX(11), IX(19), IX(7),  IX(19), IW(1));
+        break;
+    case IC_WORD:
+        /* 字母 A + 右侧三道声波：表达「查单词 + 读音」 */
+        ic_seg(IX(4),  IX(25), IX(11), IX(7),  IW(1));
+        ic_seg(IX(11), IX(7),  IX(18), IX(25), IW(1));
+        ic_seg(IX(7),  IX(19), IX(15), IX(19), IW(1));
+        ic_seg(IX(23), IX(13), IX(23), IX(19), IW(1));
+        ic_seg(IX(26), IX(10), IX(26), IX(22), IW(1));
+        ic_seg(IX(29), IX(7),  IX(29), IX(25), IW(1));
         break;
     case IC_BATTERY_LVL: {
         /* 外框固定 + 正极；内部按电量百分比填充 4 段（每段 25%）。
@@ -784,18 +853,20 @@ static int gb_ink_w(const uint8_t *b, int px)
  * 字库无 ASCII 时回退 5x7 位图放大(6*s_ascii); 空格/空白按 px/4 */
 static int sub_char_w(uint32_t cp, int px, int s_ascii)
 {
-    if (cp >= 0x80) return px;
     if (cp == ' ') return px / 4 > 1 ? px / 4 : 1;
-    int iw = gb_ink_w(gb_lookup(cp), g_gb_px);
+    int iw = gb_ink_w(subf_lookup(cp), g_subf_px);
+    if (iw > 0) return iw + 1; /* 24px 中英字库：按墨宽紧凑推进 */
+    iw = gb_ink_w(gb_lookup(cp), g_gb_px);
     if (iw > 0) return iw + 1;
-    return 6 * s_ascii;
+    return (cp >= 0x80) ? px : 6 * s_ascii;
 }
 
 static void sub_draw_cp(int x, int y, uint16_t color, int px, int s_ascii, uint32_t cp)
 {
-    const uint8_t *g = gb_lookup(cp);
+    const uint8_t *g = subf_lookup(cp);
+    int gpx = g_subf_px;
+    if (!g) { g = gb_lookup(cp); gpx = g_gb_px ? g_gb_px : px; }
     if (g) {
-        int gpx = g_gb_px ? g_gb_px : px;
         fb_glyph_n(x, y, color, g, gpx);
     } else if (cp < 0x80) {
         char tmp[2] = {(char)cp, 0};
@@ -1138,6 +1209,7 @@ static uint64_t mono_ms(void);
 static void screen_off_wake_check(void);
 /* T5.12 查词卡前向声明（定义在下，供 wifi_dlg_tick / wifi_hot_tap 引用） */
 static volatile int g_word_active = 0;
+static int g_dash_word_x0 = 0, g_dash_word_y0 = 0, g_dash_word_x1 = 0, g_dash_word_y1 = 0;
 static void word_card_tap(int x, int y);
 static void word_lookup_start(const char *word);
 static volatile int g_sub_dirty = 0;
@@ -1327,7 +1399,6 @@ static void status_volume(char *out, int n)
  * 2026-12-22：从 /mnt/card/background 迁到 /var/upgrade/background——
  * 本设备 mmc0 是 SDIO WiFi 模块（无存储卡），/mnt/card 只是 nand0p5 的 bind mount、
  * reboot 即丢失；/var/upgrade 是持久分区，主题/背景/待机配置放这里才可靠。 */
-#define BG_DIR "/var/upgrade/background"
 #define BG_PATH BG_DIR "/bg.bmp"
 /* 屏保照片轮播目录：面板上传 800x480 BMP，launcher 进入屏保时按文件名序轮播 */
 #define SAVER_DIR BG_DIR "/saver"
@@ -1540,7 +1611,6 @@ static void bg_render(void)
  * 另有分隔线（STATE 上方）：`line_color R G B`、`line_thick N`（1–20）、`line_width N`（40–800）。
  * 缺失项用内置默认；每秒读内容比对，变化即生效。 */
 #define THEME_PATH BG_DIR "/theme.txt"
-#define SUB_PX_DEFAULT 42
 enum { Z_CLOCK, Z_DATE, Z_STATUS, Z_SUB, Z_LABEL, Z_WAIT, Z_FOOT, Z_OSD, Z_COUNT };
 struct zone_cfg {
     const char *key;
@@ -3489,10 +3559,14 @@ static void wifi_hot_tap(int x, int y)
         return;
     }
     if (screen_is_off()) return;               /* 熄屏态触摸只点亮、不进设置 */
-    /* S5.2：dashboard 卡片改为纯状态展示，不再作为设置/WiFi 入口。
-     * 进入设置中心的唯一用户入口 = 长按 HOME 0.5s（wifi_entry_tick）。
-     * 面板/ADB 的 fx_event "settings" 是自动化通道，保留。 */
-    (void)x; (void)y;
+    /* S5.2：四张状态卡仍为纯展示；设置中心唯一用户入口 = 长按 HOME 0.5s。
+     * 查单词应用图标是独立入口，不经过语音助手对话，避免与 TTS 交互打架。 */
+    if (x >= g_dash_word_x0 && x <= g_dash_word_x1 &&
+        y >= g_dash_word_y0 && y <= g_dash_word_y1) {
+        g_key_evt = 0;
+        word_lookup_start(NULL);
+        logmsg("word app opened by dashboard icon (%d,%d)", x, y);
+    }
 }
 static void wakeup_trigger_from_off(void)
 {
@@ -4250,7 +4324,8 @@ static void draw_ui(void)
         draw_saver();
         goto present;
     }
-    gb_ensure(zone_scale(sub_n > 0 ? Z_SUB : Z_WAIT));
+    gb_ensure(16); /* 主字库固定 16px，供 18/20px UI 文字使用；字幕另有 24px 独立字库 */
+    subf_ensure();
     bg_render();
 
     time_t now = time(NULL);
@@ -4322,13 +4397,24 @@ static void draw_ui(void)
     fb_subtitle(CX1 + 62, CY1 + 10, CARD_W - 76, 1, g_pal.ink, 18, "音量");
     fb_subtitle(CX1 + 62, CY1 + 42, CARD_W - 76, 1, g_pal.muted, 14, vlab + 4); /* vlab="VOL:N" → "N" */
 
-    /* 字幕区：卡片下方 y=306..470；无字幕时留白（S4：不再画唤醒提示/ZHIBAN 1X） */
+    /* 查单词应用图标（独立入口，居中，风格与四卡一致） */
+    {
+        const int IX = 300, IY = 308, IS = 56;
+        ui_card(IX, IY, IS, IS, card_fill, accent);
+        fb_icon_v(IX + 12, IY + 12, 32, accent, IC_WORD);
+        fb_subtitle(IX + IS + 16, IY + 4, 140, 1, g_pal.ink, 20, "查单词");
+        fb_subtitle(IX + IS + 16, IY + 34, 160, 1, g_pal.muted, 14, "点按查词 听发音");
+        g_dash_word_x0 = IX - 8; g_dash_word_y0 = 302;
+        g_dash_word_x1 = IX + IS + 170; g_dash_word_y1 = 370;
+    }
+
+    /* 字幕区：应用图标下方 y=378..470；24px 独立中英混排字库，无字幕时留白 */
     if (sub_n > 0) {
         int px = zone_scale(Z_SUB);
         int s_ascii = (px + 3) / 7;
         if (s_ascii < 1) s_ascii = 1;
         int lh = sub_line_h(px);
-        int top = 306, bottom = 470;
+        int top = 378, bottom = 470;
         int max_lines = (bottom - top) / lh;
         if (max_lines < 1) max_lines = 1;
         zone_apply(Z_SUB);
@@ -4567,7 +4653,8 @@ int main(int argc, char **argv)
 
     bg_mkdir_if_card();
     if (bl_get() == 0) bl_set(200); /* 上次熄屏未恢复时兜底点亮 */
-    gb_ensure(zone_scale(Z_WAIT));
+    gb_ensure(16);
+    subf_ensure();
     g_sub[0] = 0;
     vol_osd_poll();
     g_boot_until_ms = mono_ms() + FX_BOOT_MS; /* T5.8: 首帧即展示开机动画 */

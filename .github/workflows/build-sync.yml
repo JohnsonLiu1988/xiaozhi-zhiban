@@ -106,9 +106,10 @@ jobs:
           cp device/launcher-stub/manager.wrapper.sh device/launcher-stub/build/
           cp device/launcher-stub/resp device/launcher-stub/build/
           cp device/launcher-stub/gb2312_16.bin device/launcher-stub/build/
+          cp device/launcher-stub/gb2312_24.bin device/launcher-stub/build/
           cp device/launcher-stub/ipa_24.bin device/launcher-stub/build/
           # manifest 记录源码 md5，便于本地核对
-          (cd device/launcher-stub && md5sum launcher_stub.c sound_fx.c sound_fx.h manager.wrapper.sh resp build.sh gb2312_16.bin ipa_24.bin) \
+          (cd device/launcher-stub && md5sum launcher_stub.c sound_fx.c sound_fx.h manager.wrapper.sh resp build.sh gb2312_16.bin gb2312_24.bin ipa_24.bin) \
             > device/launcher-stub/build/SOURCE_MD5
 
       - name: 上传 launcher stub 产物
@@ -121,6 +122,7 @@ jobs:
             device/launcher-stub/build/manager.wrapper.sh
             device/launcher-stub/build/resp
             device/launcher-stub/build/gb2312_16.bin
+            device/launcher-stub/build/gb2312_24.bin
             device/launcher-stub/build/ipa_24.bin
             device/launcher-stub/build/SOURCE_MD5
           if-no-files-found: error
