@@ -9,7 +9,8 @@
                + uint32 pinyin_off + uint32 pinyin_count
   Index 12B  : uint32 off + uint8 nstrokes + uint8 res[3] + uint32 len
   Stroke     : uint8 npts + uint8 xs[npts] + uint8 ys[npts]
-  Pinyin 24B : char hanzi[8] + char initial[8] + char final[8]（UTF-8, NUL 结尾）
+  Pinyin 32B : char hanzi[8] + char initial[8] + char final_tone[8] + char final_plain[8]
+               （UTF-8, NUL 结尾；带调韵母用于音频 key，无调韵母用于 5x7 ASCII 显示）
   坐标源域 0..1024（原点左下，y 向上）→ 翻转 y 后量化到 0..255（q = (1024-y)/4），
   绘制时 x = ox + q*200/255（与 glyphs.bin 200x200 左上角原点对齐）
 """
@@ -22,7 +23,8 @@ import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
-from lit_pinyin import build_plan
+from lit_pinyin import INITIALS, split_pinyin
+from pypinyin import pinyin, Style
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CHARS_TXT = os.path.join(ROOT, ".workbuddy", "chars303.txt")
@@ -129,7 +131,13 @@ def main():
 
     data = bytearray()
     index = []
-    plan = build_plan(chars)
+    plan = []
+    for ch in chars:
+        ini, fin, whole = split_pinyin(ch)
+        plain_all = pinyin(ch, style=Style.NORMAL)[0][0].lower()
+        ini_plain = next((x for x in INITIALS if plain_all.startswith(x)), "")
+        fin_plain = plain_all[len(ini_plain):] if ini_plain else plain_all
+        plan.append((ch, ini, fin, fin_plain if fin else ""))
     for ch in chars:
         j = json.load(open(os.path.join(CACHE_DIR, ch + ".json"), encoding="utf-8"))
         medians = j.get("medians") or []
@@ -165,9 +173,9 @@ def main():
     for off, nstrokes, clen in index:
         out.extend(struct.pack("<IB3sI", off, min(nstrokes, 255), b"\0\0\0", clen))
     out.extend(data)
-    for ch, ini, fin, whole in plan:
-        row = bytearray(24)
-        for slot, val in enumerate((ch, ini, fin)):
+    for ch, ini, fin, fin_plain in plan:
+        row = bytearray(32)
+        for slot, val in enumerate((ch, ini, fin, fin_plain)):
             b = val.encode("utf-8")[:7]
             row[slot * 8:slot * 8 + len(b)] = b
         out.extend(row)
