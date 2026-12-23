@@ -518,3 +518,21 @@ S1 绘制原语 ──▶ S2 设置中心 ──▶ S3 设置项接线 ──▶
 - CI 51283671882，静态验证 17 PASS / 0 FAIL；crash 0、`.b_boot_crash_count=0`，空间 96%（449KB 可用）。
 
 **已知限制**：重启瞬间 `wlan0/operstate` 未 up 时 SSID 胶囊短时显示 `DOWN`，连上后自动恢复；字幕当前隐藏（`DASH_SHOW_SUBTITLE 0`），恢复时需重新评估与卡片文案的字库一致性。
+
+---
+
+## §T5.19 触摸即时反馈（2.3.22）
+
+**背景**：竞品与硬件分析（见对话 2026-12-23）指出，3.97" 屏 1 逻辑像素仅 0.108mm，靠 3–10px 热区外扩补不上与 9mm 触控建议的差距；更主要的「点不准」体感来自**点击后最长等 1 秒才重绘**且**无按下态反馈**。按用户要求先落地第 1 项（零布局改动）。
+
+**改动**：
+1. **同轮重绘**：新增 `g_tap_dirty`；`top_touch_poll()` 的按下/抬起统一走 `tp_press_begin()` / `tp_press_end()`，两者均置 `g_tap_dirty=1`；`key_activity_poll()` 收到 HOME 活动也置位。因轮询位于主循环重绘判断之前，点击在**同一轮**触发 `draw_ui()`（响应 ≤200ms，不再等 `now != last_sec` 的 1 秒节拍）。
+2. **按下态高亮**：新增 `g_tp_pressed` / `g_tp_press_x,y` 与 `btn_pressed(x,y,w,h)`；`settings_card()`、`overlay_btn()`、`settings_step_button()` 在手指按下落入控件时把填充切为按下色（light `0xCF5E` 浅青 / dark `0x1A2C` 亮蓝）；dashboard 的识字/查词图标按住时叠加 100×100 圆角高亮底。覆盖设置、WiFi、查词、识字、字库列表与键盘的全部卡片/按钮。
+3. TAP 判定与热区坐标完全不变（`TP_TAP_MOVE_MAX 24`、`EVIOCGABS` 映射、既有各页热区外扩）。
+
+**验收（设备 2.3.22）**：
+- 真机按住 dashboard 识字图标抓帧 `T5.19-press-dash.png`：浅青圆角按下高亮清晰；按住设置页音量卡抓帧 `T5.19-press-settings.png`：整卡浅青高亮。
+- 抬起后 0.15–0.25s 内日志确认 `lit app opened by dashboard icon (249,289)`、`settings volume cmd -> 8`，页面同轮切换。
+- CI 51294076287，静态验证 17 PASS / 0 FAIL；crash 0、`.b_boot_crash_count=0`，空间 96%（371KB 可用）。
+
+**后续（待用户确认）**：第 2 项降密度增大控件（识字 6 按钮 2×3 大按钮、WiFi 列表行 38→56px、字库网格 12×5→8×4、键盘键高 52→64px）尚未实施。
