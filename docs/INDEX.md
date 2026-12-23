@@ -1,7 +1,7 @@
 # 文档索引
 
 > 建立日期：2026-12-22　｜　用途：一页看清所有文档的分类、状态与用途，避免遗漏或重复踩坑。
-> 设备当前版本：**launcher 1.9.5 / sair 4.1.6-dev.244**（见 `LAUNCHER_REPLACE_TODO.md`）。
+> 设备当前版本：**launcher 1.9.7 / sair 4.1.6-dev.244**（见 `LAUNCHER_REPLACE_TODO.md`）。
 
 ---
 
@@ -62,6 +62,7 @@
 | `T5.8-boot-animation.png` / `T5.8-shutdown-banner.png` | T5.8 开机动画 / 关机横幅 |
 | `S5-theme-graphite-dashboard.png` / `S5-theme-paper-dashboard.png` | S5 石墨 / 纸白主题四卡 |
 | `S5-dynamic-icons-dashboard.png` / `S5-settings-clean-topbar.png` | S5.1 实时图标 / 精简顶栏 |
+| `S5-dashboard-countdown.png` | S6 日期放大 + 春节/上海寒暑假倒计时布局（1.9.7） |
 | `S5-wifi-subpage-graphite.png` | S5 WiFi 子页 |
 | `T5.12-dashboard-word-icon.png` / `T5.12-subtitle-mixed-font.png` | dashboard 查单词应用图标 / 24px 中英混排字幕 |
 | `T5.12-word-card.png` / `T5.12-word-input.png` | 查词结果卡（语音+换词+音标+释义+美英音）/ 换词软键盘输入页 |
