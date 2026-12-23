@@ -440,4 +440,35 @@ S1 绘制原语 ──▶ S2 设置中心 ──▶ S3 设置项接线 ──▶
 - 新热区点击：`(250,290)` → `lit app opened`；`(520,290)` → `word app opened` + `word query ok hello`；crash 0、`.b_boot_crash_count=0`，空间 97%（293KB 可用）。
 - CI 51245644405–51262174868，静态验证 17 PASS / 0 FAIL；`dash_assets.h` 纳入 SOURCE_MD5。
 
+---
+
+## §T5.14 覆盖层风格统一与专属背景（设备 2.3.7–2.3.14）
+
+> 需求：把 WiFi 弹窗、查词、识字页统一成设置中心那套「圆角卡片 + 彩色圆形图标 + 抗锯齿字体」风格，并为设置页 / WiFi 页 / 识字页 / 查单词页各自设计**独立背景**（与 dashboard 童趣插画区分）。
+
+### 1. 空间清理与专属背景资产
+- 清理前 `/var/upgrade` 仅剩 246KB，放不下新全屏 BMP。先完整备份到 `.workbuddy/backup/var_upgrade_20261223/`（1.0MB）后清理失效资源/日志/缓存（详见 `docs/DEVICE-CLEANUP-var-upgrade-20261223.md`），可用空间回到 **893KB**。
+- `scripts/gen_overlay_bg.py` 4× 超采样 + 4×4 Bayer 抖动生成 4 张 16bit RGB565 BMP，`bg_render()` 增加整数双线性插值放大，无全屏大图压力：
+
+| 文件 | 尺寸 / 体积 | 设计 | 用于 |
+|---|---|---|---|
+| `bg_settings.bmp` | 400×240 / 188KB | 深青灰渐变 + 点阵网格 + 右上光晕 + 抽象弧线 | 设置中心 |
+| `bg_wifi.bmp` | 400×240 / 188KB | 深青蓝径向渐变 + 同心信号波纹 + 点阵 | WiFi 弹窗（7 子页） |
+| `bg_lit.bmp` | 320×192 / 120KB | 暖杏渐变 + 淡田字格暗纹 | 识字页 |
+| `bg_word.bmp` | 320×192 / 120KB | 浅青蓝渐变 + 淡音波弧 + 点阵 | 查单词（结果卡 / 输入 / 语音等待） |
+
+- 背景槽从 3 槽扩展到 7 槽（light / dark / saver / settings / wifi / lit / word），均 mmap 常驻 + 按 mtime 原子重载；`overlay_bg_init(kind)` 显式切槽并在绘制后恢复主题槽，`bg_render()` 仅在 `g_bg` 为 light/dark 主题槽时按主题选择（2.3.14 修复此前无条件覆盖专属槽的问题）；专属 BMP 缺失时回退 dashboard 插画 + 暗化。
+
+### 2. 覆盖层 UI 统一
+- 公共原语：`overlay_bg_init()`、`overlay_topbar()`（48px 彩色圆形图标 + 36px 抗锯齿标题）、`overlay_panel()`（半透明圆角大面板，逐像素圆角描边，透出专属背景）、`overlay_btn()`、`settings_card()`、`settings_section()`。
+- **WiFi 弹窗**：7 个子页统一圆角卡片、圆角键盘按键、抗锯齿标题/按钮/列表，`overlay_panel` 半透明透出信号波纹；热区全部保持兼容。
+- **查单词**：结果卡 / 输入页 / 语音等待页统一圆角面板、彩色图标、36px 标题、36×46 抗锯齿单词大字 `g_dash_big_ascii`、圆角音标 chip 与发音按钮；音标仍用 24px IPA 字库，动态释义保留 GB2312 点阵避免缺字。
+- **识字页**：顶栏统一图标 + 抗锯齿标题，中央田字格与灰底稿/红笔顺动画/单步循环/拼音拼读逻辑完全不变，右侧文案与 6 个按钮改抗锯齿。
+- **资源压缩**：单色字形（18×20 / 12×14 / 36×36 标题 / 36×46 单词大字）改为 **1B/像素 alpha**，字库扩至 294 字并新增 4 枚 48×48 查词/识字图标，`dash_assets.h` 总量反而从 501KB 降至 493KB。
+
+### 3. 验收（设备 2.3.14）
+- 真机抓帧：`T5.14-bg-settings-light.png`（深青灰科技网格）、`T5.14-bg-settings-dark.png`（暗夜卡片 + 同一专属背景）、`T5.14-bg-wifi.png`（信号波纹）、`T5.14-bg-lit.png`（暖杏田字格）、`T5.14-bg-word.png`（浅青蓝音波）。
+- 6 个背景槽启动全部加载（`background loaded ...`）；自动主题 `theme auto` 19:00→dark、恢复北京时间→light 正常；三态主题卡、WiFi 入口、识字笔顺与发音、查词 `hello` 查询回归通过。
+- CI 51264514278–51271299027，静态验证 17 PASS / 0 FAIL；crash 0、`.b_boot_crash_count=0`，空间 95%（546KB 可用）。
+
 **已知限制**：重启瞬间 `wlan0/operstate` 未 up 时 SSID 胶囊短时显示 `DOWN`，连上后自动恢复；字幕当前隐藏（`DASH_SHOW_SUBTITLE 0`），恢复时需重新评估与卡片文案的字库一致性。
