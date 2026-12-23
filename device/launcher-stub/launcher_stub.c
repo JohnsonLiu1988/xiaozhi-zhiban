@@ -37,7 +37,7 @@ extern int applib_unregister_app(const char *appname);
 #define SUBTITLE_MAX 240
 #define SUB_PX_DEFAULT 24
 #define BG_DIR "/var/upgrade/background"
-#define STUB_VERSION "2.1.0" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
+#define STUB_VERSION "2.1.1" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
 
@@ -4768,7 +4768,56 @@ static void lit_bitmap_draw(const uint8_t *b, int bw, int ph, int ox, int oy, ui
     }
 }
 
-/* 红色笔顺粗线：5x5 方刷沿中心线插值，端点圆润 */
+/* 笔画轮廓多边形扫描线填充：灰底稿与已完成红笔用同一轮廓，100% 覆盖 */
+static void lit_poly_fill(const uint8_t *pts, int n, int ox, int oy, uint16_t color)
+{
+    if (n < 3) return;
+    int xs[256];
+    for (int y = 0; y < 200; y++) {
+        int sy = (y * 255 + 100) / 200; /* 量化坐标 0..255 对应像素行 0..199 */
+        int cnt = 0;
+        for (int i = 0, j = n - 1; i < n; j = i++) {
+            int y0 = pts[j * 2 + 1], y1 = pts[i * 2 + 1];
+            if ((y0 > sy) == (y1 > sy)) continue;
+            int x0 = pts[j * 2], x1 = pts[i * 2];
+            if (cnt < 256)
+                xs[cnt++] = (x0 + (sy - y0) * (x1 - x0) / (y1 - y0)) * 200 / 255;
+        }
+        if (cnt < 2) continue;
+        for (int a = 1; a < cnt; a++) {
+            int v = xs[a], b = a - 1;
+            while (b >= 0 && xs[b] > v) { xs[b + 1] = xs[b]; b--; }
+            xs[b + 1] = v;
+        }
+        for (int a = 0; a + 1 < cnt; a += 2) {
+            int x0 = ox + xs[a], x1 = ox + xs[a + 1];
+            if (x1 < x0) continue;
+            fb_rect(x0, oy + y, x1 - x0 + 1, 1, color);
+        }
+    }
+}
+
+/* 同源灰色楷体底稿：按全部笔画轮廓填充，与红色笔顺像素级对齐 */
+static void lit_outline_base_draw(int idx, int ox, int oy, uint16_t color)
+{
+    if (!g_stroke_map) return;
+    uint32_t off = 0;
+    int nstrokes = 0;
+    if (!lit_stroke_info(idx, &off, &nstrokes)) return;
+    const uint8_t *p = g_stroke_map + off;
+    for (int s = 0; s < nstrokes; s++) {
+        int no = p[0];
+        const uint8_t *op = p + 1;
+        if ((size_t)(p - g_stroke_map) + 2 + (size_t)no * 2 > g_stroke_map_size) break;
+        lit_poly_fill(op, no, ox, oy, color);
+        p += 1 + (size_t)no * 2;
+        int nm = p[0];
+        if ((size_t)(p - g_stroke_map) + 1 + (size_t)nm * 2 > g_stroke_map_size) break;
+        p += 1 + (size_t)nm * 2;
+    }
+}
+
+/* 红色笔顺粗线：9x9 方刷沿中心线插值，用于当前笔渐进动画 */
 static void lit_thick_line(int x0, int y0, int x1, int y1, uint16_t color)
 {
     int dx = x1 - x0, dy = y1 - y0;
@@ -4777,11 +4826,11 @@ static void lit_thick_line(int x0, int y0, int x1, int y1, uint16_t color)
     for (int i = 0; i <= n; i++) {
         int x = x0 + dx * i / n;
         int y = y0 + dy * i / n;
-        fb_rect(x - 2, y - 2, 5, 5, color);
+        fb_rect(x - 4, y - 4, 9, 9, color);
     }
 }
 
-/* 从 CTIS 点列绘制前 done 笔 + 第 done 笔的 frac% 进度 */
+/* 从 CTIS 点列绘制前 done 笔（轮廓填充，完全覆盖灰底稿）+ 第 done 笔的 frac% 渐进 */
 static void lit_stroke_draw(int idx, int ox, int oy, int done, int frac)
 {
     if (!g_stroke_map) return;
@@ -4789,32 +4838,39 @@ static void lit_stroke_draw(int idx, int ox, int oy, int done, int frac)
     int nstrokes = 0;
     if (!lit_stroke_info(idx, &off, &nstrokes)) return;
     if (done > nstrokes) done = nstrokes;
-    int limit = done + (frac > 0 && done < nstrokes ? 1 : 0);
     const uint8_t *p = g_stroke_map + off;
-    for (int s = 0; s < limit; s++) {
-        int npts = p[0]; p++;
-        if (npts < 2 || (size_t)(p - g_stroke_map) + 1 + (size_t)npts * 2 > g_stroke_map_size) break;
-        int pct = (s < done) ? 100 : frac;
-        /* 折线总长按点数折算，最后一段内按比例插值终点 */
-        int segs = (npts - 1) * pct / 100;
-        if (segs < 1) segs = 1;
-        if (segs > npts - 1) segs = npts - 1;
-        int rem = (npts - 1) * pct - segs * 100;
-        int last_x = ox + p[0] * 200 / 255;
-        int last_y = oy + p[1] * 200 / 255;
-        for (int k = 1; k <= segs; k++) {
-            int nx = ox + p[k * 2] * 200 / 255;
-            int ny = oy + p[k * 2 + 1] * 200 / 255;
-            if (k == segs && rem > 0 && k < npts - 1) {
-                int tx = ox + p[(k + 1) * 2] * 200 / 255;
-                int ty = oy + p[(k + 1) * 2 + 1] * 200 / 255;
-                nx = nx + (tx - nx) * rem / 100;
-                ny = ny + (ty - ny) * rem / 100;
+    for (int s = 0; s < nstrokes; s++) {
+        int no = p[0];
+        const uint8_t *op = p + 1;
+        if ((size_t)(p - g_stroke_map) + 2 + (size_t)no * 2 > g_stroke_map_size) break;
+        p += 1 + (size_t)no * 2;
+        int nm = p[0];
+        const uint8_t *mp = p + 1;
+        if ((size_t)(p - g_stroke_map) + 1 + (size_t)nm * 2 > g_stroke_map_size) break;
+        p += 1 + (size_t)nm * 2;
+        if (s < done) {
+            lit_poly_fill(op, no, ox, oy, LIT_RED);
+        } else if (s == done && frac > 0 && nm >= 2) {
+            /* 当前笔按中心线渐进书写，完成后由轮廓填充接管实现全覆盖 */
+            int segs = (nm - 1) * frac / 100;
+            if (segs < 1) segs = 1;
+            if (segs > nm - 1) segs = nm - 1;
+            int rem = (nm - 1) * frac - segs * 100;
+            int last_x = ox + mp[0] * 200 / 255;
+            int last_y = oy + mp[1] * 200 / 255;
+            for (int k = 1; k <= segs; k++) {
+                int nx = ox + mp[k * 2] * 200 / 255;
+                int ny = oy + mp[k * 2 + 1] * 200 / 255;
+                if (k == segs && rem > 0 && k < nm - 1) {
+                    int tx = ox + mp[(k + 1) * 2] * 200 / 255;
+                    int ty = oy + mp[(k + 1) * 2 + 1] * 200 / 255;
+                    nx = nx + (tx - nx) * rem / 100;
+                    ny = ny + (ty - ny) * rem / 100;
+                }
+                lit_thick_line(last_x, last_y, nx, ny, LIT_RED);
+                last_x = nx; last_y = ny;
             }
-            lit_thick_line(last_x, last_y, nx, ny, LIT_RED);
-            last_x = nx; last_y = ny;
         }
-        p += (size_t)npts * 2;
     }
 }
 
@@ -5009,8 +5065,8 @@ static void lit_card_draw(void)
             fb_rect(OX + k, OY + 99, 5, 2, edge);
             fb_rect(OX + 99, OY + k, 2, 5, edge);
         }
-        /* 灰色楷体底稿（与红色笔顺同坐标系） */
-        lit_bitmap_draw(g_lit_map + e.glyph_off, 200, 200, OX, OY, muted);
+        /* 灰色楷体底稿（与红色笔顺同源轮廓，保证完全覆盖） */
+        lit_outline_base_draw(g_lit_idx, OX, OY, muted);
         /* 红色笔顺：已完成 + 当前进度 */
         lit_stroke_draw(g_lit_idx, OX, OY, g_lit_done, g_lit_frac);
         /* 带声调拼音位图居中于田字格下方 */
@@ -5077,15 +5133,15 @@ static void lit_card_tap(int x, int y)
             g_lit_stroke_start_ms = mono_ms();
             g_lit_dirty = 1;
             logmsg("lit stroke auto start idx=%d total=%d", g_lit_idx, g_lit_total);
-        } else if (i == 3) { /* 单步（下一笔渐进动画） */
+        } else if (i == 3) { /* 单步（下一笔渐进动画，写完整字后自动从头循环） */
             g_lit_auto = 0;
-            if (g_lit_done < g_lit_total) {
-                g_lit_frac = 0; g_lit_step_anim = 1;
-                g_lit_stroke_start_ms = mono_ms();
-                g_lit_dirty = 1;
-                logmsg("lit stroke step idx=%d stroke=%d/%d",
-                       g_lit_idx, g_lit_done + 1, g_lit_total);
-            }
+            if (g_lit_total <= 0) return;
+            if (g_lit_done >= g_lit_total) g_lit_done = 0;
+            g_lit_frac = 0; g_lit_step_anim = 1;
+            g_lit_stroke_start_ms = mono_ms();
+            g_lit_dirty = 1;
+            logmsg("lit stroke step idx=%d stroke=%d/%d",
+                   g_lit_idx, g_lit_done + 1, g_lit_total);
         } else if (i == 4 || i == 5) { /* 拼读 / 整字 */
             char ini[8], fin[8], plain[8], seq[64] = "";
             lit_pinyin_get(g_lit_idx, ini, fin, plain);

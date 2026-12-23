@@ -8,7 +8,8 @@
   Header 24B : "CTIS" + uint32 ver=1 + uint32 count=303 + uint32 data_off
                + uint32 pinyin_off + uint32 pinyin_count
   Index 12B  : uint32 off + uint8 nstrokes + uint8 res[3] + uint32 len
-  Stroke     : uint8 npts + uint8 xs[npts] + uint8 ys[npts]
+  Stroke     : uint8 no + uint8 ox[no] + uint8 oy[no]   (笔画轮廓闭合多边形，灰底稿/红色填充同源)
+               uint8 nm + uint8 mx[nm] + uint8 my[nm]   (笔画中心线，渐进动画)
   Pinyin 32B : char hanzi[8] + char initial[8] + char final_tone[8] + char final_plain[8]
                （UTF-8, NUL 结尾；带调韵母用于音频 key，无调韵母用于 5x7 ASCII 显示）
   坐标源域 0..1024（原点左下，y 向上）→ 翻转 y 后量化到 0..255（q = (1024-y)/4），
@@ -145,6 +146,13 @@ def main():
                        all(len(m) >= 2 for m in medians))
         char_data = bytearray()
         for si, path in enumerate(j["strokes"]):
+            # 轮廓多边形：灰底稿与红色完成笔均用它填充，保证 100% 覆盖
+            outline = sample_stroke(path)
+            if len(outline) < 3:
+                outline = [(0, 0), (255, 0), (255, 255)]
+            if len(outline) > 255:
+                outline = outline[:255]
+            # 中心线：渐进书写动画
             if use_medians:
                 pts = []
                 for xy in medians[si]:
@@ -157,6 +165,10 @@ def main():
                 pts = [(0, 0), (255, 255)]
             if len(pts) > 255:
                 pts = pts[:255]
+            char_data.append(len(outline))
+            for x, y in outline:
+                char_data.append(x)
+                char_data.append(y)
             char_data.append(len(pts))
             for x, y in pts:
                 char_data.append(x)
