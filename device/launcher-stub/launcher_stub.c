@@ -38,7 +38,7 @@ extern int applib_unregister_app(const char *appname);
 #define SUBTITLE_MAX 240
 #define SUB_PX_DEFAULT 24
 #define BG_DIR "/var/upgrade/background"
-#define STUB_VERSION "2.3.31"
+#define STUB_VERSION "2.3.32"
 #define DASH_SHOW_SUBTITLE 0 /* 卡片式 dashboard 暂隐藏语音助手播报字幕；改 1 恢复居中字幕胶囊 */ /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
@@ -4450,6 +4450,19 @@ static void word_voice_draw(void)
     dash_blit_rgba(big_ic, DASH_ICON_SZ, DASH_ICON_SZ, UI_W / 2 - DASH_ICON_SZ / 2, Y + 160);
 }
 
+/* T5.24: 音标按词典惯例用 [] 围起；若数据源已带方括号则先剥离，避免 [[...]] */
+static void word_wrap_ipa(const char *src, char *dst, size_t n)
+{
+    if (!dst || n < 3) return;
+    dst[0] = 0;
+    if (!src || !*src || src[0] == '-') return;
+    while (*src == '[') src++;
+    size_t len = strlen(src);
+    while (len > 0 && (src[len - 1] == ']' || src[len - 1] == ' ')) len--;
+    if (len == 0) return;
+    snprintf(dst, n, "[%.*s]", (int)len, src);
+}
+
 static void word_card_draw(void)
 {
     if (g_word_input_active) { word_input_draw(); return; }
@@ -4488,16 +4501,18 @@ static void word_card_draw(void)
         fb_subtitle(X + 40, Y + 140, W - 80, 1, muted, 16,
                     g_word_busy ? "正在查询..." : "");
 
-    /* 音标两行：chip 标签「美」「英」+ 24px IPA 字库 */
+    /* 音标两行：chip 标签「美」「英」+ 24px IPA 字库（[] 围起，符合词典惯例） */
     if (g_word_us[0] && g_word_us[0] != '-') {
         int ry[2] = {Y + 186, Y + 232};
         const char *tag[2] = {"美", "英"};
-        const char *phon[2] = {g_word_us, g_word_uk};
+        char phon[2][80];
+        word_wrap_ipa(g_word_us, phon[0], sizeof(phon[0]));
+        word_wrap_ipa(g_word_uk, phon[1], sizeof(phon[1]));
         for (int k = 0; k < 2; k++) {
             /* 左侧圆角 chip */
             overlay_btn(X + 40, ry[k], 52, 34, tag[k], accent, accent);
             /* 24px 印刷体 IPA 音标 */
-            fb_ipa_text(X + 108, ry[k] + 3, 4, ink, phon[k]);
+            if (phon[k][0]) fb_ipa_text(X + 108, ry[k] + 3, 4, ink, phon[k]);
         }
     } else if (!g_word_busy) {
         dash_text(X + 40, Y + 186, "未查到音标", muted, 0);
