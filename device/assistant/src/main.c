@@ -1314,6 +1314,10 @@ static void on_proto_json(const char *json, size_t len, void *user_data)
                         s_last_q_ms = now;
                         PLOG_I("WORD", "语音查词命中: mode=%d query='%.64s'", wm, q);
                         fx_event_notify_word_text(q);
+                        /* 查询一次即结束语音助手会话：abort 云端 listening +
+                         * 主循环收敛到 Idle，避免唤醒后继续交互（顶部触摸唤醒场景） */
+                        protocol_handler_send_abort(&app->proto, "word_query_done");
+                        app->pending_stop_request = 1;
                     }
                     if (wm) word_mode_set(0); /* 一次性查词，自动退出模式 */
                 }

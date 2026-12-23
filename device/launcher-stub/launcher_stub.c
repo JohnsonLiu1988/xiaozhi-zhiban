@@ -37,7 +37,7 @@ extern int applib_unregister_app(const char *appname);
 #define SUBTITLE_MAX 240
 #define SUB_PX_DEFAULT 24
 #define BG_DIR "/var/upgrade/background"
-#define STUB_VERSION "1.9.1" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
+#define STUB_VERSION "1.9.2" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
 
@@ -2440,18 +2440,18 @@ static void settings_draw(void)
     g_draw_shadow = 0;
     fb_fill(BG);
 
-    /* 顶栏 64px：只留标题「设置」（S5.2 精简：移除返回/电量/亮度图标，
-     * 左上角保留隐形返回热区，避免用户卡在设置页；退出也可用 HOME 键或超时）。 */
-    fb_rect(0, 0, UI_W, 64, g_pal.topbar);
-    fb_rect(0, 63, UI_W, 1, EDGE);
-    g_set_back_x0 = 16; g_set_back_y0 = 8; g_set_back_x1 = 64; g_set_back_y1 = 56;
-    /* 标题中文「设置」：gb2312 点阵字库，28px（顶栏 64px 内垂直居中） */
-    fb_subtitle(28, 18, 240, 1, INK, 28, "设置");
-    /* 顶栏右侧「查单词」入口（T5.12）：点击演示最近查过的词，主入口仍是语音问词 */
-    g_set_word_x0 = 592; g_set_word_y0 = 10;
-    g_set_word_x1 = 776; g_set_word_y1 = 54;
-    ui_card(g_set_word_x0, g_set_word_y0, 184, 44, BG, ACCENT);
-    fb_text_box(g_set_word_x0, g_set_word_y0, 184, 44, ACCENT, 18, "查单词");
+    /* 顶栏 76px：只留标题「设置」（S5.2 精简：移除返回/电量/亮度图标，
+     * 左上角保留大尺寸隐形返回热区，避免用户卡在设置页；退出也可用 HOME 键或超时）。 */
+    fb_rect(0, 0, UI_W, 76, g_pal.topbar);
+    fb_rect(0, 75, UI_W, 1, EDGE);
+    g_set_back_x0 = 0; g_set_back_y0 = 0; g_set_back_x1 = 140; g_set_back_y1 = 76;
+    /* 标题中文「设置」：gb2312 点阵字库，28px */
+    fb_subtitle(28, 22, 240, 1, INK, 28, "设置");
+    /* 顶栏右侧「查单词」入口（T5.12）：加大到 206x56 便于点击 */
+    g_set_word_x0 = 570; g_set_word_y0 = 10;
+    g_set_word_x1 = 776; g_set_word_y1 = 66;
+    ui_card(g_set_word_x0, g_set_word_y0, 206, 56, BG, ACCENT);
+    fb_text_box(g_set_word_x0, g_set_word_y0, 206, 56, ACCENT, 20, "查单词");
 
     /* 分区：网络 */
     fb_subtitle(28, 78, 400, 1, ACCENT, 16, "网络");
@@ -2488,9 +2488,9 @@ static void settings_draw(void)
     if (g_set_vol < 0) snprintf(line, sizeof(line), "-- / 40");
     else snprintf(line, sizeof(line), "%d / 40", g_set_vol);
     fb_subtitle(gx + 18, 282, cw - 36, 1, MUTED, 16, line);
-    settings_step_button(gx + cw - 148, 254, 52, 44, "-",
+    settings_step_button(gx + cw - 160, 248, 64, 56, "-",
                          &g_set_vol_minus_x0,&g_set_vol_minus_y0,&g_set_vol_minus_x1,&g_set_vol_minus_y1);
-    settings_step_button(gx + cw - 88, 254, 52, 44, "+",
+    settings_step_button(gx + cw - 88, 248, 64, 56, "+",
                          &g_set_vol_plus_x0,&g_set_vol_plus_y0,&g_set_vol_plus_x1,&g_set_vol_plus_y1);
     /* 音量滑块（40 格，进度条用强调色） */
     fb_rect(gx + 18, 316, cw - 36, 6, g_pal.track);
@@ -2501,9 +2501,9 @@ static void settings_draw(void)
     if (g_set_bl < 0) snprintf(line, sizeof(line), "-- / 400");
     else snprintf(line, sizeof(line), "%d / 400", g_set_bl);
     fb_subtitle(ox + 18, 282, cw - 36, 1, MUTED, 16, line);
-    settings_step_button(ox + cw - 148, 254, 52, 44, "-",
+    settings_step_button(ox + cw - 160, 248, 64, 56, "-",
                          &g_set_bl_minus_x0,&g_set_bl_minus_y0,&g_set_bl_minus_x1,&g_set_bl_minus_y1);
-    settings_step_button(ox + cw - 88, 254, 52, 44, "+",
+    settings_step_button(ox + cw - 88, 248, 64, 56, "+",
                          &g_set_bl_plus_x0,&g_set_bl_plus_y0,&g_set_bl_plus_x1,&g_set_bl_plus_y1);
     fb_rect(ox + 18, 316, cw - 36, 6, g_pal.track);
     if (g_set_bl > 0) fb_rect(ox + 18, 316, (cw - 36) * g_set_bl / 400, 6, ACCENT);
@@ -3050,7 +3050,8 @@ static void wifi_page_keyboard(void)
             char lab[2] = {rs[c], 0};
             fb_ascii(kx + (cw - 6) / 2, ky + (kh - 7) / 2, 1, 0xFFFF, lab);
             int k = g_kb_key_n++;
-            g_kb_key_x0[k]=kx; g_kb_key_y0[k]=ky; g_kb_key_x1[k]=kx+cw; g_kb_key_y1[k]=ky+kh;
+            g_kb_key_x0[k]=kx-3; g_kb_key_y0[k]=ky-3;
+            g_kb_key_x1[k]=kx+cw+3; g_kb_key_y1[k]=ky+kh+3;
             g_kb_key_ch[k] = (g_wifi_kb_page == 1) ? (char)(rs[c]) : rs[c];
         }
     }
@@ -3066,7 +3067,8 @@ static void wifi_page_keyboard(void)
         ui_card(fx, fy, fkeys[i].w, kh, 0x0841, fkeys[i].fn == KB_FN_OK ? 0x07FF : 0x2945);
         fb_text_box(fx, fy, fkeys[i].w, kh, fkeys[i].fn == KB_FN_OK ? 0x07FF : 0xBDF7, 13, fkeys[i].lab);
         int k = g_kb_key_n++;
-        g_kb_key_x0[k]=fx; g_kb_key_y0[k]=fy; g_kb_key_x1[k]=fx+fkeys[i].w; g_kb_key_y1[k]=fy+kh;
+        g_kb_key_x0[k]=fx-3; g_kb_key_y0[k]=fy-3;
+        g_kb_key_x1[k]=fx+fkeys[i].w+3; g_kb_key_y1[k]=fy+kh+3;
         g_kb_key_ch[k] = (char)fkeys[i].fn;
         fx += fkeys[i].w + gap;
     }
@@ -3996,7 +3998,7 @@ static void word_input_draw(void)
 
     /* 三行字母：小写/大写切换 */
     static const char *rows[3] = {"QWERTYUIOP", "ASDFGHJKL", "ZXCVBNM"};
-    const int kh = 44, gap = 6, kw = 62, ky0 = 184;
+    const int kh = 52, gap = 6, kw = 68, ky0 = 176;
     g_kb_key_n = 0;
     for (int r = 0; r < 3; r++) {
         const char *rs = rows[r];
@@ -4010,8 +4012,9 @@ static void word_input_draw(void)
             char lab[2] = {rs[c], 0};
             fb_ascii(kx + (kw - 12) / 2, ky + (kh - 14) / 2, 2, ink, lab);
             int k = g_kb_key_n++;
-            g_kb_key_x0[k]=kx; g_kb_key_y0[k]=ky;
-            g_kb_key_x1[k]=kx+kw; g_kb_key_y1[k]=ky+kh;
+            /* 热区外扩 3px（键间 gap=6 刚好接壤），手指偏移容错 */
+            g_kb_key_x0[k]=kx-3; g_kb_key_y0[k]=ky-3;
+            g_kb_key_x1[k]=kx+kw+3; g_kb_key_y1[k]=ky+kh+3;
             g_kb_key_ch[k] = g_word_input_upper ? rs[c] : (char)(rs[c] - 'A' + 'a');
         }
     }
@@ -4020,15 +4023,15 @@ static void word_input_draw(void)
         {"Del", KB_FN_DEL, 80}, {"Clr", KB_FN_CLR, 80}, {"Space", KB_FN_SPACE, 100},
         {"A/a", KB_FN_SHIFT, 80}, {"查询", KB_FN_OK, 130}, {"返回", KB_FN_BACK, 100},
     };
-    int fx = (UI_W - 600) / 2;
+    int fx = (UI_W - 640) / 2;
     for (unsigned i = 0; i < sizeof(fkeys)/sizeof(fkeys[0]); i++) {
         ui_card(fx, fy, fkeys[i].w, kh, card,
                 fkeys[i].fn == KB_FN_OK ? accent : edge);
         fb_text_box(fx, fy, fkeys[i].w, kh,
                     fkeys[i].fn == KB_FN_OK ? accent : ink, 14, fkeys[i].lab);
         int k = g_kb_key_n++;
-        g_kb_key_x0[k]=fx; g_kb_key_y0[k]=fy;
-        g_kb_key_x1[k]=fx+fkeys[i].w; g_kb_key_y1[k]=fy+kh;
+        g_kb_key_x0[k]=fx-3; g_kb_key_y0[k]=fy-3;
+        g_kb_key_x1[k]=fx+fkeys[i].w+3; g_kb_key_y1[k]=fy+kh+3;
         g_kb_key_ch[k] = (char)fkeys[i].fn;
         fx += fkeys[i].w + 8;
     }
@@ -4087,15 +4090,15 @@ static void word_voice_draw(void)
     const int X = 40, Y = 40, W = 720, H = 400;
     ui_card(X, Y, W, H, card, edge);
     fb_rect(X + 1, Y + 1, W - 2, 3, accent);
-    fb_subtitle(X + 30, Y + 18, 240, 1, accent, 18, "查单词");
-    fb_rect(X + 30, Y + 54, W - 60, 1, edge);
-    g_word_chg_x0 = X + W - 170; g_word_chg_y0 = Y + 10;
-    g_word_chg_x1 = X + W - 76;  g_word_chg_y1 = Y + 52;
-    ui_card(g_word_chg_x0, g_word_chg_y0, 94, 42, g_pal.topbar, accent);
-    fb_text_box(g_word_chg_x0, g_word_chg_y0, 94, 42, accent, 16, "换词");
-    g_word_close_x0 = X + W - 62; g_word_close_y0 = Y + 10;
-    g_word_close_x1 = X + W - 10; g_word_close_y1 = Y + 52;
-    fb_text_box(g_word_close_x0, g_word_close_y0, 52, 42, muted, 18, "X");
+    fb_subtitle(X + 30, Y + 22, 240, 1, accent, 18, "查单词");
+    fb_rect(X + 30, Y + 66, W - 60, 1, edge);
+    g_word_chg_x0 = X + W - 180; g_word_chg_y0 = Y + 6;
+    g_word_chg_x1 = X + W - 76;  g_word_chg_y1 = Y + 62;
+    ui_card(g_word_chg_x0, g_word_chg_y0, 104, 56, g_pal.topbar, accent);
+    fb_text_box(g_word_chg_x0, g_word_chg_y0, 104, 56, accent, 18, "换词");
+    g_word_close_x0 = X + W - 68; g_word_close_y0 = Y + 6;
+    g_word_close_x1 = X + W - 8;  g_word_close_y1 = Y + 62;
+    fb_text_box(g_word_close_x0, g_word_close_y0, 60, 56, muted, 20, "X");
 
     fb_icon_v(UI_W / 2 - 32, Y + 92, 64, accent, IC_MIC);
     fb_text_box(X + 40, Y + 186, W - 80, 40, ink, 24, "请说出要查的内容");
@@ -4119,38 +4122,38 @@ static void word_card_draw(void)
     ui_card(X, Y, W, H, card, edge);
     fb_rect(X + 1, Y + 1, W - 2, 3, accent); /* 顶部强调条 */
     /* 顶栏：标题 + 分隔线 + 语音/换词/关闭 */
-    fb_subtitle(X + 30, Y + 18, 240, 1, accent, 18, "查单词");
-    fb_rect(X + 30, Y + 54, W - 60, 1, edge);
-    g_word_voice_x0 = X + W - 282; g_word_voice_y0 = Y + 10;
-    g_word_voice_x1 = X + W - 186; g_word_voice_y1 = Y + 52;
-    ui_card(g_word_voice_x0, g_word_voice_y0, 96, 42, g_pal.topbar, accent);
-    fb_text_box(g_word_voice_x0, g_word_voice_y0, 96, 42, accent, 16, "语音");
-    g_word_chg_x0 = X + W - 170; g_word_chg_y0 = Y + 10;
-    g_word_chg_x1 = X + W - 76;  g_word_chg_y1 = Y + 52;
-    ui_card(g_word_chg_x0, g_word_chg_y0, 94, 42, g_pal.topbar, accent);
-    fb_text_box(g_word_chg_x0, g_word_chg_y0, 94, 42, accent, 16, "换词");
-    g_word_close_x0 = X + W - 62; g_word_close_y0 = Y + 10;
-    g_word_close_x1 = X + W - 10; g_word_close_y1 = Y + 52;
-    fb_text_box(g_word_close_x0, g_word_close_y0, 52, 42, muted, 18, "X");
+    fb_subtitle(X + 30, Y + 22, 240, 1, accent, 18, "查单词");
+    fb_rect(X + 30, Y + 66, W - 60, 1, edge);
+    g_word_voice_x0 = X + W - 300; g_word_voice_y0 = Y + 6;
+    g_word_voice_x1 = X + W - 188; g_word_voice_y1 = Y + 62;
+    ui_card(g_word_voice_x0, g_word_voice_y0, 112, 56, g_pal.topbar, accent);
+    fb_text_box(g_word_voice_x0, g_word_voice_y0, 112, 56, accent, 18, "语音");
+    g_word_chg_x0 = X + W - 180; g_word_chg_y0 = Y + 6;
+    g_word_chg_x1 = X + W - 76;  g_word_chg_y1 = Y + 62;
+    ui_card(g_word_chg_x0, g_word_chg_y0, 104, 56, g_pal.topbar, accent);
+    fb_text_box(g_word_chg_x0, g_word_chg_y0, 104, 56, accent, 18, "换词");
+    g_word_close_x0 = X + W - 68; g_word_close_y0 = Y + 6;
+    g_word_close_x1 = X + W - 8;  g_word_close_y1 = Y + 62;
+    fb_text_box(g_word_close_x0, g_word_close_y0, 60, 56, muted, 20, "X");
 
     /* 单词大字（ASCII scale=5 居中，长词自动缩到 3） */
     int sc = 5;
     int tw = (int)strlen(g_word_text) * 6 * sc - sc;
     if (tw > W - 80) { sc = 3; tw = (int)strlen(g_word_text) * 6 * sc - sc; }
     if (tw > W - 80) tw = W - 80;
-    fb_ascii(X + (W - tw) / 2, Y + 82, sc, ink, g_word_text);
+    fb_ascii(X + (W - tw) / 2, Y + 94, sc, ink, g_word_text);
 
     if (g_word_query_src[0]) {
         char src[96];
         snprintf(src, sizeof(src), "语音输入: %s -> %s", g_word_query_src, g_word_text);
-        fb_subtitle(X + 40, Y + 60, W - 80, 1, accent, 14, src);
+        fb_subtitle(X + 40, Y + 74, W - 80, 1, accent, 14, src);
     }
 
     /* 中文释义（1-2 行，gb2312 字库直接渲染） */
     if (g_word_def[0])
-        fb_subtitle(X + 40, Y + 128, W - 80, 2, muted, 16, g_word_def);
+        fb_subtitle(X + 40, Y + 140, W - 80, 2, muted, 16, g_word_def);
     else
-        fb_subtitle(X + 40, Y + 128, W - 80, 1, muted, 16,
+        fb_subtitle(X + 40, Y + 140, W - 80, 1, muted, 16,
                     g_word_busy ? "正在查询..." : "");
 
     /* 音标两行：chip 标签「美」「英」+ 24px IPA 字库 */
@@ -4683,13 +4686,14 @@ static void draw_ui(void)
 
     /* 查单词应用图标（独立入口，居中，风格与四卡一致） */
     {
-        const int IX = 300, IY = 308, IS = 56;
+        const int IX = 292, IY = 302, IS = 68;
         ui_card(IX, IY, IS, IS, card_fill, accent);
-        fb_icon_v(IX + 12, IY + 12, 32, accent, IC_WORD);
-        fb_subtitle(IX + IS + 16, IY + 4, 140, 1, g_pal.ink, 20, "查单词");
-        fb_subtitle(IX + IS + 16, IY + 34, 160, 1, g_pal.muted, 14, "点按查词 听发音");
-        g_dash_word_x0 = IX - 8; g_dash_word_y0 = 302;
-        g_dash_word_x1 = IX + IS + 170; g_dash_word_y1 = 370;
+        fb_icon_v(IX + 18, IY + 18, 32, accent, IC_WORD);
+        fb_subtitle(IX + IS + 16, IY + 6, 140, 1, g_pal.ink, 20, "查单词");
+        fb_subtitle(IX + IS + 16, IY + 38, 160, 1, g_pal.muted, 14, "点按查词 听发音");
+        /* 热区大幅外扩（300x80），手指偏移也能命中 */
+        g_dash_word_x0 = IX - 32; g_dash_word_y0 = 296;
+        g_dash_word_x1 = IX + IS + 200; g_dash_word_y1 = 376;
     }
 
     /* 字幕区：应用图标下方 y=378..470；24px 独立中英混排字库，无字幕时留白 */
