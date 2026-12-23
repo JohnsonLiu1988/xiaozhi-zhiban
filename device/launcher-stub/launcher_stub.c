@@ -4365,9 +4365,9 @@ static void fx_event_poll(void)
     unsigned long long ts = 0;
     if (sscanf(line, "%23s %llu", ev, &ts) != 2) return;
     if (ts == 0 || (uint64_t)ts <= g_fx_last_ts) return;
-    g_fx_last_ts = (uint64_t)ts;
     uint64_t now = mono_ms();
-    if ((uint64_t)ts > now || now - (uint64_t)ts > 3000) return; /* 重启残留事件 */
+    if ((uint64_t)ts > now || now - (uint64_t)ts > 3000) return; /* 重启残留/异常时间戳不毒化 g_fx_last_ts */
+    g_fx_last_ts = (uint64_t)ts;
     if (strcmp(ev, "wake") == 0) {
         int r = sound_fx_play_wav(FX_WAKE_WAV);
         logmsg("wake fx play wav=%s ret=%d", FX_WAKE_WAV, r);
