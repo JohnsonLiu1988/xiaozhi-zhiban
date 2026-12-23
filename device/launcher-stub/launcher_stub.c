@@ -38,7 +38,7 @@ extern int applib_unregister_app(const char *appname);
 #define SUBTITLE_MAX 240
 #define SUB_PX_DEFAULT 24
 #define BG_DIR "/var/upgrade/background"
-#define STUB_VERSION "2.3.27"
+#define STUB_VERSION "2.3.28"
 #define DASH_SHOW_SUBTITLE 0 /* 卡片式 dashboard 暂隐藏语音助手播报字幕；改 1 恢复居中字幕胶囊 */ /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
@@ -1260,7 +1260,7 @@ static volatile int g_sub_dirty = 0;
 static volatile int g_tap_dirty = 0;
 static volatile int g_tp_pressed = 0;
 static int g_tp_press_x = 0, g_tp_press_y = 0;
-static int g_tp_down = 0, g_tp_start_x = 0, g_tp_start_y = 0;
+static int g_tp_down = 0, g_tp_start_x = 0, g_tp_start_y = 0, g_tp_start_valid = 0;
 static uint64_t g_tp_down_ms = 0; /* T5.21: 抬起丢失防御，按下超时强制释放 */
 static pthread_mutex_t g_sub_lock = PTHREAD_MUTEX_INITIALIZER;
 
@@ -3899,11 +3899,15 @@ static void wifi_hot_tap(int x, int y)
 static void tp_press_begin(int lx, int ly)
 {
     /* 无条件开始新一次按下：即使上一次抬起事件丢失导致状态粘滞，
-     * 新按下也会重置起点与按下坐标，保证随后的抬起能正确触发 TAP */
-    g_tp_down = 1; g_tp_start_x = lx; g_tp_start_y = ly;
-    g_tp_down_ms = mono_ms();
-    g_tp_press_x = lx; g_tp_press_y = ly;
+     * 新按下也会重置起点与按下坐标，保证随后的抬起能正确触发 TAP。
+     * goodix-ts 可能先报 TRACKING_ID 后报坐标，此时等坐标到达再补记起点。 */
+    g_tp_down = 1; g_tp_down_ms = mono_ms();
     g_tp_pressed = 1; g_tap_dirty = 1;
+    g_tp_start_valid = g_tp_have_xy;
+    if (g_tp_have_xy) {
+        g_tp_start_x = lx; g_tp_start_y = ly;
+        g_tp_press_x = lx; g_tp_press_y = ly;
+    }
 }
 
 static void tp_press_end(int lx, int ly)
@@ -3911,10 +3915,11 @@ static void tp_press_end(int lx, int ly)
     int d2 = (lx - g_tp_start_x) * (lx - g_tp_start_x) +
              (ly - g_tp_start_y) * (ly - g_tp_start_y);
     g_tp_down = 0; g_tp_pressed = 0; g_tap_dirty = 1;
-    logmsg("tp end (%d,%d) start=(%d,%d) d2=%d off=%d",
-           lx, ly, g_tp_start_x, g_tp_start_y, d2, screen_is_off());
-    if (d2 <= TP_TAP_MOVE_MAX * TP_TAP_MOVE_MAX)
+    logmsg("tp end (%d,%d) start=(%d,%d) d2=%d valid=%d off=%d",
+           lx, ly, g_tp_start_x, g_tp_start_y, d2, g_tp_start_valid, screen_is_off());
+    if (g_tp_start_valid && d2 <= TP_TAP_MOVE_MAX * TP_TAP_MOVE_MAX)
         wifi_hot_tap((lx + g_tp_start_x) / 2, (ly + g_tp_start_y) / 2);
+    g_tp_start_valid = 0;
 }
 
 static void wakeup_trigger_from_off(void)
@@ -3956,6 +3961,13 @@ static void top_touch_poll(void)
                     int lx, ly; tp_map_logical(&lx, &ly);
                     if (val >= 0) tp_press_begin(lx, ly);
                     else if (val < 0 && g_tp_down) tp_press_end(lx, ly);
+                }
+                /* 先报 TRACKING_ID 后报坐标时，坐标到达后立即补记起点 */
+                if (g_tp_have_xy && g_tp_down && !g_tp_start_valid) {
+                    int lx, ly; tp_map_logical(&lx, &ly);
+                    g_tp_start_x = lx; g_tp_start_y = ly;
+                    g_tp_press_x = lx; g_tp_press_y = ly;
+                    g_tp_start_valid = 1; g_tap_dirty = 1;
                 }
                 continue;
             }
