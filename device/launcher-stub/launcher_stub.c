@@ -38,7 +38,7 @@ extern int applib_unregister_app(const char *appname);
 #define SUBTITLE_MAX 240
 #define SUB_PX_DEFAULT 24
 #define BG_DIR "/var/upgrade/background"
-#define STUB_VERSION "2.3.28"
+#define STUB_VERSION "2.3.29"
 #define DASH_SHOW_SUBTITLE 0 /* 卡片式 dashboard 暂隐藏语音助手播报字幕；改 1 恢复居中字幕胶囊 */ /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
@@ -1408,7 +1408,7 @@ static void key_activity_poll(void)
                 g_key_evt = 1;
                 g_tap_dirty = 1; /* HOME 返回/双击/长按即时重绘 */
                 /* HOME 退出时清掉可能粘滞的触摸按下态，避免图标高亮残留与下次点击起点错乱 */
-                g_tp_down = 0; g_tp_pressed = 0;
+                g_tp_down = 0; g_tp_pressed = 0; g_tp_start_valid = 0;
                 logmsg("key activity (%s)", src);
                 if (strcmp(src, "home") == 0) {
                     if (g_home_last_ms && now - g_home_last_ms <= 1000) {
@@ -3941,7 +3941,7 @@ static void top_touch_poll(void)
     }
     /* 抬起事件丢失兜底：2s 仍处按下态则强制释放，避免按钮高亮与起点永久粘滞 */
     if (g_tp_down && mono_ms() - g_tp_down_ms > 2000) {
-        g_tp_down = 0; g_tp_pressed = 0; g_tap_dirty = 1;
+        g_tp_down = 0; g_tp_pressed = 0; g_tp_start_valid = 0; g_tap_dirty = 1;
         logmsg("touch press stuck, force release");
     }
     unsigned char ev[16 * 16];
