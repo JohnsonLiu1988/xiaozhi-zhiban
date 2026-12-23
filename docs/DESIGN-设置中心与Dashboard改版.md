@@ -423,15 +423,21 @@ S1 绘制原语 ──▶ S2 设置中心 ──▶ S3 设置项接线 ──▶
 - **2.2.5 空间优化**：明亮版 `bg.bmp` 也改 16bit RGB565（视觉无损，省 384KB）；设备可用空间回升至 598KB（94%）。
 - **2.2.6–2.2.9 切换与背景丢失修复**：修正 `theme switched to` 日志；旧 `bg_reload_if_changed()` **先 `bg_unload()` 释放旧图再加载新图**，切换瞬间文件不可读/校验失败即进入无背景纯色态。改为 `bg_slot` 三槽（明亮/暗夜/屏保）各自 mmap 常驻 + **原子重载**（先 mmap 并校验成功才替换，失败保留上一份有效图）；主题切换只换 `g_bg` 指针，零 I/O、零空窗；`theme_reload_if_changed()` 检测主题变化即置 `g_sub_dirty=1` 触发立即重绘。
 - **2.3.0/2.3.1 主题收敛为两套（用户定案「背景只需要两套，dark 和 light」）**：移除 paper 纸白档（此前纸白走程序化浅灰无插画，用户切到后观感为背景丢失），`theme.txt` 仅识别 `theme light|dark`（兼容旧 `graphite`=light），设置中心「外观主题」卡在 **明亮插画 ↔ 暗夜插画** 两档循环；删除 `PAL_PAPER` 与纸白专用时钟/背景分支，默认 `light`。
+- **2.3.2–2.3.6 自动主题 + 设置中心 UI 统一**（用户两项新需求）：
+  1. **按时间自动切换**：`theme.txt` 新增 `theme auto`（默认），19:00–次日 07:00 自动 `dark`、其余 `light`（设备本地时间，与 dashboard 时钟一致）；`light`/`dark` 为手动固定，设置中心「外观主题」卡三态循环 `auto → light → dark → auto`，顶栏右上角显示「自动·明亮 / 手动·暗夜」等当前模式。
+  2. **设置页插画风格**：复用当前主题插画背景 + 分级半透明暗化（全屏 130/145、顶栏 205，透出插画又保证文字对比）；卡片改 `fb_round_rect` 圆角 16px、分区改深底圆角小标签 + 白色抗锯齿字；6 枚 48×48 彩色圆形设置图标（WiFi/连接/音量/亮度/主题/关于）+ 36×36 抗锯齿「设置」大标题；全部文案改 18×20 与 12×14 两套抗锯齿字形（`dash_text` / `dash_tiny_text`），步进按钮改圆角胶囊、滑块改圆角；保留所有热区坐标兼容；暗夜 `PAL_DARK` 的 topbar/accent/track 改为深蓝亮青，与暗夜插画协调。
+  3. **覆盖层联动修复**：`theme_reload_if_changed()` 前移到 `draw_ui()` 覆盖层分支之前（此前设置页/识字/查词打开时自动时段判断被跳过），`g_sub_dirty` 先清后检查避免吞掉主题重绘标记；`bg_render()` 同步主题槽（此前覆盖层内只换卡片配色、背景要回 dashboard 才更新）。
 
-### 3. 验收（设备 2.3.1）
+### 3. 验收（设备 2.3.6）
 - **两档主题切换实测**（设置中心「外观主题」卡 `(200,416)`，见 `T5.13-theme-light.png` / `T5.13-theme-dark.png`）：
   - `light 明亮插画` → `bg.bmp` 16bit 青蓝天空 + 橙/青图标 + 白色时钟/日期；
   - `dark 暗夜插画` → `bg_dark.bmp` 16bit 夜空月亮 + 青色发光暗色图标 + 白色时钟/日期；
   - 两档均有完整插画背景，日志 `theme switched to dark/light` 正确，默认 `light`。
 - 真机抓帧：`T5.13-dash-card-v1/v2/v3.png`（迭代过程）、`T5.13-theme-switch-back.png`（暗夜切回明亮回归）。时钟/日期/胶囊/图标风格统一无毛刺，双倒计时完整，字幕隐藏生效（注入 `sub_test` 不显示）。
 - **背景丢失回归（2.2.9–2.3.1）**：启动同时加载 `bg.bmp` 与 `bg_dark.bmp` 双槽；暗夜↔明亮快速连续切换 10 次（0.35s 间隔），每次抓帧卡片区唯一色数 2641/2853 严格交替、无纯色帧；临时移除 `bg.bmp` 后从暗夜切回明亮仍显示完整插画（常驻槽保留旧图），恢复文件后无异常。
-- 新热区点击：`(250,290)` → `lit app opened`；`(520,290)` → `word app opened` + `word query ok hello`；crash 0、`.b_boot_crash_count=0`，空间 95%。
-- CI 51245644405–51257531512，静态验证 17 PASS / 0 FAIL；`dash_assets.h` 纳入 SOURCE_MD5。
+- **自动主题时段边界实测**（`date -s` 改设备时间，`theme auto`）：18:59:50 保持 light → 19:00:10 `theme auto switched to dark` → 06:59:50 保持 dark → 07:00:10 `theme auto switched to light`；设置页打开期间改时间到 19:30 / 回 14:08，背景与卡片配色**同帧自动切换**（截图 `T5.13-settings-light.png` / `T5.13-settings-dark.png`、暗夜 dashboard `T5.13-theme-auto-dark.png`）。
+- **设置页三态与热区回归**：主题卡 `(200,416)` 连点 3 次 `auto → light(手动) → dark(手动) → auto`，`theme.txt` 与日志一致；音量 `+` `(328,276)` → `8`、亮度 `+` `(712,276)` → `400`、WiFi 卡 `(200,150)` → `wifi dialog open`、返回 `(60,40)` → `settings close (back)`，全部正常；测试后恢复音量 4、时间、待机配置与 `theme auto`。
+- 新热区点击：`(250,290)` → `lit app opened`；`(520,290)` → `word app opened` + `word query ok hello`；crash 0、`.b_boot_crash_count=0`，空间 97%（293KB 可用）。
+- CI 51245644405–51262174868，静态验证 17 PASS / 0 FAIL；`dash_assets.h` 纳入 SOURCE_MD5。
 
 **已知限制**：重启瞬间 `wlan0/operstate` 未 up 时 SSID 胶囊短时显示 `DOWN`，连上后自动恢复；字幕当前隐藏（`DASH_SHOW_SUBTITLE 0`），恢复时需重新评估与卡片文案的字库一致性。
