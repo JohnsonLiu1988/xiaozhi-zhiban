@@ -38,7 +38,7 @@ extern int applib_unregister_app(const char *appname);
 #define SUBTITLE_MAX 240
 #define SUB_PX_DEFAULT 24
 #define BG_DIR "/var/upgrade/background"
-#define STUB_VERSION "2.3.14"
+#define STUB_VERSION "2.3.15"
 #define DASH_SHOW_SUBTITLE 0 /* 卡片式 dashboard 暂隐藏语音助手播报字幕；改 1 恢复居中字幕胶囊 */ /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
@@ -3173,7 +3173,7 @@ static void wifi_page_frame(const char *title)
 /* 页面0：信息展示（当前网络 + 附近 AP 摘要 + 进入选择按钮） */
 static void wifi_page_info(void)
 {
-    wifi_page_frame("WIFI SETUP");
+    wifi_page_frame("无线设置");
     const int bx = 40, by = 30;
     char line[128];
     snprintf(line, sizeof(line), "当前网络: %s", g_wifi_dlg_ssid[0] ? g_wifi_dlg_ssid : "未连接");
@@ -3203,7 +3203,7 @@ static void wifi_page_info(void)
 /* 页面1：AP 列表（可选中，5G 灰显不可选，进入密码页） */
 static void wifi_page_list(void)
 {
-    wifi_page_frame("WIFI NETWORKS");
+    wifi_page_frame("选择网络");
     const int bx = 40, by = 30;
     dash_tiny_text(bx + 30, by + 58, "点选网络, 2.4G 可连接, 5G 暂不支持", g_pal.muted);
     if (g_wifi_ap_n == 0) {
@@ -3247,7 +3247,7 @@ static void wifi_page_list(void)
 /* 键盘页：三套布局 + 功能键 + 密码框 */
 static void wifi_page_keyboard(void)
 {
-    wifi_page_frame("WIFI PASSWORD");
+    wifi_page_frame("输入密码");
     const int bx = 40, by = 30;
     /* 目标 SSID + 密码框 */
     char line[96];
@@ -3323,7 +3323,7 @@ static void wifi_page_keyboard(void)
 /* 页面3：连接中 */
 static void wifi_page_connecting(void)
 {
-    wifi_page_frame("CONNECTING");
+    wifi_page_frame("正在连接");
     const int bx = 40, by = 30;
     char line[128];
     snprintf(line, sizeof(line), "正在连接: %s", g_wifi_target_ssid);
@@ -3341,7 +3341,7 @@ static void wifi_page_connecting(void)
 /* 页面4：结果 */
 static void wifi_page_result(void)
 {
-    wifi_page_frame("WIFI RESULT");
+    wifi_page_frame("连接结果");
     const int bx = 40, by = 30;
     int ok = !strcmp(g_wifi_ctl_result, "OK");
     dash_text(bx + 30, by + 100, ok ? "连接成功" : "连接失败", ok ? g_pal.accent : 0xF81F, 0);
@@ -3382,7 +3382,7 @@ static void wifi_saved_fill(const char *cur_id)
 /* 页面5：已保存网络（切换 / 删除二次确认） */
 static void wifi_page_saved(void)
 {
-    wifi_page_frame("SAVED NETWORKS");
+    wifi_page_frame("已保存网络");
     const int bx = 40, by = 30;
     dash_tiny_text(bx + 30, by + 56, "点选网络后按「切换」或「删除」", g_pal.muted);
     if (g_wifi_saved_n == 0)
@@ -3426,7 +3426,7 @@ static void wifi_page_saved(void)
 /* 页面6：手动 SSID 输入（隐藏网络）——共用键盘，输完 SSID 后进入密码页 */
 static void wifi_page_manual_ssid(void)
 {
-    wifi_page_frame("MANUAL SSID");
+    wifi_page_frame("手动添加网络");
     const int bx = 40, by = 30;
     dash_tiny_text(bx + 30, by + 56, "输入隐藏网络的 SSID（区分大小写）", 0xBDF7);
     char shown[WIFI_KB_BUF + 2] = "";
@@ -4230,10 +4230,7 @@ static void word_input_draw(void)
     const uint8_t *wic = (g_ui_theme == 2) ? g_dash_set_icon_word_dark : g_dash_set_icon_word;
     dash_blit_rgba(wic, DASH_SET_ICON_SZ, DASH_SET_ICON_SZ, 20, 8);
     dash_title_text(80, 14, "查单词", 0xFFFF);
-    /* 右上角关闭 */
-    g_word_close_x0 = 730; g_word_close_y0 = 4;
-    g_word_close_x1 = 794; g_word_close_y1 = 58;
-    dash_text_center(762, 20, "X", muted, 0);
+    /* 关闭统一用短按 HOME，不再绘制 X 按钮 */
 
     /* 输入框：抗锯齿 18px 显示真实大小写 */
     settings_card(40, 84, 720, 60, card, accent);
@@ -4284,10 +4281,6 @@ static void word_input_draw(void)
 static void word_input_tap(int x, int y)
 {
     g_word_until_ms = mono_ms() + WORD_CARD_MS;
-    if (x >= g_word_close_x0 && x <= g_word_close_x1 &&
-        y >= g_word_close_y0 && y <= g_word_close_y1) {
-        word_card_close("input-close"); return;
-    }
     for (int i = 0; i < g_kb_key_n; i++) {
         if (x < g_kb_key_x0[i] || x > g_kb_key_x1[i] ||
             y < g_kb_key_y0[i] || y > g_kb_key_y1[i]) continue;
@@ -4340,9 +4333,6 @@ static void word_voice_draw(void)
     g_word_chg_x0 = X + W - 184; g_word_chg_y0 = Y + 2;
     g_word_chg_x1 = X + W - 72;  g_word_chg_y1 = Y + 66;
     overlay_btn(X + W - 180, Y + 6, 104, 56, "换词", accent, accent);
-    g_word_close_x0 = X + W - 72; g_word_close_y0 = Y + 2;
-    g_word_close_x1 = X + W - 4;  g_word_close_y1 = Y + 66;
-    dash_text_center(X + W - 38, Y + 16, "X", muted, 0);
 
     const uint8_t *big_ic = (g_ui_theme == 2) ? g_dash_icon_word_dark : g_dash_icon_word;
     dash_blit_rgba(big_ic, DASH_ICON_SZ, DASH_ICON_SZ, UI_W / 2 - DASH_ICON_SZ / 2, Y + 100);
@@ -4376,9 +4366,6 @@ static void word_card_draw(void)
     g_word_chg_x0 = X + W - 184; g_word_chg_y0 = Y + 2;
     g_word_chg_x1 = X + W - 72;  g_word_chg_y1 = Y + 66;
     overlay_btn(X + W - 180, Y + 6, 104, 56, "换词", accent, accent);
-    g_word_close_x0 = X + W - 72; g_word_close_y0 = Y + 2;
-    g_word_close_x1 = X + W - 4;  g_word_close_y1 = Y + 66;
-    dash_text_center(X + W - 38, Y + 16, "X", muted, 0);
 
     /* 单词大字（36x46 抗锯齿 ASCII 居中，长词自动缩 18px 小字） */
     if (dash_text_width(g_word_text) <= W - 80)
@@ -4566,10 +4553,6 @@ static void word_card_tap(int x, int y)
         snprintf(g_word_input_buf, sizeof(g_word_input_buf), "%s", g_word_text);
         logmsg("word input page opened (seed=%s)", g_word_input_buf);
         return;
-    }
-    if (x >= g_word_close_x0 && x <= g_word_close_x1 &&
-        y >= g_word_close_y0 && y <= g_word_close_y1) {
-        word_card_close("close"); return;
     }
     if (x >= g_word_us_x0 && x <= g_word_us_x1 &&
         y >= g_word_us_y0 && y <= g_word_us_y1) {
@@ -5268,10 +5251,7 @@ static void lit_card_draw(void)
     overlay_bg_init(OVERLAY_BG_LIT);
 
     /* 顶栏 76px：统一插画暗化顶栏 + 48px 识字图标 + 36px 抗锯齿标题 */
-    overlay_topbar("识字", 6);
-    g_lit_close_x0 = 730; g_lit_close_y0 = 4;
-    g_lit_close_x1 = 794; g_lit_close_y1 = 58;
-    dash_text_center(762, 26, "X", muted, 0);
+    overlay_topbar("识字", 6); /* 关闭统一用短按 HOME，不再绘制 X 按钮 */
 
     /* 中央大字卡：左侧田字格 200×200（灰色楷体底稿 + 红色笔顺），右侧拼音拆分 */
     const int CX = 60, CY = 84, CW = 680, CH = 270;
@@ -5310,8 +5290,8 @@ static void lit_card_draw(void)
             dash_text(360, 136, "整体认读", accent, 0);
         }
         char pinfo[48];
-        snprintf(pinfo, sizeof(pinfo), "笔画 %d / %d",
-                 g_lit_done < g_lit_total ? g_lit_done + 1 : g_lit_total, g_lit_total);
+        /* 初始 0/总笔画，写完第一笔才显示 1/总笔画 */
+        snprintf(pinfo, sizeof(pinfo), "笔画 %d / %d", g_lit_done, g_lit_total);
         dash_tiny_text(360, 186, pinfo, ink);
         const char *st = g_lit_auto ? "动态笔顺中" :
                          (g_lit_step_anim ? "单步书写中" :
@@ -5340,10 +5320,6 @@ static void lit_card_draw(void)
 static void lit_card_tap(int x, int y)
 {
     g_lit_until_ms = mono_ms() + LIT_MS;
-    if (x >= g_lit_close_x0 && x <= g_lit_close_x1 &&
-        y >= g_lit_close_y0 && y <= g_lit_close_y1) {
-        lit_close("close"); return;
-    }
     for (int i = 0; i < 6; i++) {
         if (x < g_lit_btn[i][0] || x > g_lit_btn[i][2] ||
             y < g_lit_btn[i][1] || y > g_lit_btn[i][3]) continue;
@@ -5367,7 +5343,7 @@ static void lit_card_tap(int x, int y)
             g_lit_stroke_start_ms = mono_ms();
             g_lit_dirty = 1;
             logmsg("lit stroke step idx=%d stroke=%d/%d",
-                   g_lit_idx, g_lit_done + 1, g_lit_total);
+                   g_lit_idx, g_lit_done, g_lit_total);
         } else if (i == 4 || i == 5) { /* 拼读 / 整字 */
             char ini[8], fin[8], plain[8], seq[64] = "";
             lit_pinyin_get(g_lit_idx, ini, fin, plain);
@@ -5455,15 +5431,15 @@ static int dash_glyph_idx(uint32_t cp)
     return -1;
 }
 
+/* 变宽排版：ASCII 按实际字形宽度推进，中文保持全宽；'.' 窄推进贴紧数字 */
 static int dash_text_width(const char *s)
 {
     if (!s) return 0;
     int w = 0;
     const unsigned char *p = (const unsigned char *)s;
     while (*p) {
-        uint32_t cp = utf8_next(&p);
-        (void)cp;
-        w += DASH_SMALL_W;
+        int k = dash_glyph_idx(utf8_next(&p));
+        w += k >= 0 ? g_dash_small_adv[k] : 10;
     }
     return w;
 }
@@ -5474,14 +5450,15 @@ static void dash_text(int x, int y, const char *s, uint16_t color, int shadow)
     int cx = x;
     const unsigned char *p = (const unsigned char *)s;
     while (*p) {
-        uint32_t cp = utf8_next(&p);
-        int k = dash_glyph_idx(cp);
+        int k = dash_glyph_idx(utf8_next(&p));
+        int adv = 10;
         if (k >= 0) {
+            adv = g_dash_small_adv[k];
             const uint8_t *g = g_dash_small_font + (size_t)k * DASH_SMALL_W * DASH_SMALL_H;
             if (shadow) dash_blit_tint(g, DASH_SMALL_W, DASH_SMALL_H, cx + 1, y + 1, 0x014A);
             dash_blit_tint(g, DASH_SMALL_W, DASH_SMALL_H, cx, y, color);
         }
-        cx += DASH_SMALL_W;
+        cx += adv;
     }
 }
 
@@ -5495,7 +5472,10 @@ static int dash_tiny_width(const char *s)
     if (!s) return 0;
     int w = 0;
     const unsigned char *p = (const unsigned char *)s;
-    while (*p) { utf8_next(&p); w += DASH_TINY_W; }
+    while (*p) {
+        int k = dash_glyph_idx(utf8_next(&p));
+        w += k >= 0 ? g_dash_tiny_adv[k] : 6;
+    }
     return w;
 }
 
@@ -5505,13 +5485,14 @@ static void dash_tiny_text(int x, int y, const char *s, uint16_t color)
     int cx = x;
     const unsigned char *p = (const unsigned char *)s;
     while (*p) {
-        uint32_t cp = utf8_next(&p);
-        int k = dash_glyph_idx(cp);
+        int k = dash_glyph_idx(utf8_next(&p));
+        int adv = 6;
         if (k >= 0) {
+            adv = g_dash_tiny_adv[k];
             const uint8_t *g = g_dash_tiny_font + (size_t)k * DASH_TINY_W * DASH_TINY_H;
             dash_blit_tint(g, DASH_TINY_W, DASH_TINY_H, cx, y, color);
         }
-        cx += DASH_TINY_W;
+        cx += adv;
     }
 }
 
@@ -5888,6 +5869,12 @@ static void *ui_thread(void *arg)
         wifi_dlg_tick(vol_evt || key_evt); /* 只认真实用户输入，避免自身活动标志秒关弹窗 */
         word_card_tick();           /* T5.12 查词卡超时关闭 */
         lit_card_tick();            /* T5.5 识字页超时关闭 */
+        /* 识字/查词页：短按 HOME 直接返回 dashboard（去掉 X 按钮，与 HOME 不重叠） */
+        if (key_evt && (g_lit_active || g_word_active)) {
+            g_home_last_ms = 0; /* 避免随后的 HOME 长按被误判为双击进 WiFi */
+            if (g_lit_active) lit_close("home");
+            if (g_word_active) word_card_close("home");
+        }
         settings_tick(key_evt); /* 设置中心超时/短按 HOME 返回（需在 key_evt 定义后） */
         if ((ticks % 5) == 0) {
             char curst[36];
