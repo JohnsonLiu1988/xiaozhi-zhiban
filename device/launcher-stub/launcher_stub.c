@@ -38,7 +38,7 @@ extern int applib_unregister_app(const char *appname);
 #define SUBTITLE_MAX 240
 #define SUB_PX_DEFAULT 24
 #define BG_DIR "/var/upgrade/background"
-#define STUB_VERSION "2.3.20"
+#define STUB_VERSION "2.3.21"
 #define DASH_SHOW_SUBTITLE 0 /* 卡片式 dashboard 暂隐藏语音助手播报字幕；改 1 恢复居中字幕胶囊 */ /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
@@ -1738,7 +1738,7 @@ static struct ui_palette g_pal = {0xFFFF, 0xB5F8, 0x1905, 0x5B2E, 0x03D0, 0xEFFA
 static int ov_dark(void) { return g_ui_theme == 2; }
 static uint16_t ov_title(void) { return ov_dark() ? 0xFFFF : g_pal.ink; }
 static uint16_t ov_sub(void) { return ov_dark() ? 0xBDF7 : 0x0360; } /* 深色青蓝，浅底可读 */
-static uint16_t ov_field(void) { return ov_dark() ? 0x0820 : 0xE8F4; }
+static uint16_t ov_field(void) { return ov_dark() ? 0x0820 : 0xEFBF; }
 static uint16_t ov_field_edge(void) { return ov_dark() ? 0x5AEB : 0x4A9B; }
 static uint16_t ov_white(void) { return ov_dark() ? 0xFFFF : g_pal.ink; }
 static uint16_t ov_err(void) { return ov_dark() ? 0xF81F : 0xE008; }
@@ -5347,7 +5347,7 @@ static void lit_lib_draw(void)
         if (idx < g_lit_match_n && lit_entry_get(g_lit_match[idx], &e)) {
             int sel = (g_lit_match[idx] == g_lit_idx);
             fb_rect(gx, gy, 58, 50, sel ? accent : edge);
-            fb_rect(gx + 1, gy + 1, 56, 48, sel ? 0xE8F4 : card);
+            fb_rect(gx + 1, gy + 1, 56, 48, sel ? (ov_dark() ? 0x11CA : 0xE7BF) : card);
             fb_subtitle(gx + 17, gy + 2, 28, 1, ink, 24, e.hanzi);
             char py[20];
             lit_pinyin_plain(g_lit_match[idx], py, sizeof(py));
