@@ -574,3 +574,45 @@ S1 绘制原语 ──▶ S2 设置中心 ──▶ S3 设置项接线 ──▶
 - HOME 退出后 dashboard 无残留按下高亮（`T5.21-dash-clean.png`）。
 - CI 51301708271 / 51302544981 / 51303987121，静态验证 17 PASS / 0 FAIL；crash 0、`.b_boot_crash_count=0`，空间 96%（357KB 可用）。
 - 注：ADB 注入 `EV_ABS` 坐标受 goodix-ts absbit 过滤偶发丢 Y 坐标，真机手指走硬件上报不受影响；最终以用户手指复测「识字→HOME→查单词」为准。
+
+---
+
+## §T5.22 触摸事件按 SYN_REPORT 帧聚合（2.3.30）
+
+**现象**：T5.21 修复后「识字→HOME→查单词」仍偶发弹不出，用户反馈问题依然存在。设备 2.3.29 日志实证：
+
+```
+[18:08:44] tp end (497,289) start=(245,318) d2=64345 valid=1 off=0
+[18:08:47] tp end (502,288) start=(497,289) d2=26    valid=1 off=0
+[18:08:47] word app opened by dashboard icon (499,288)
+```
+
+`start=` 停在**上一次点击的图标坐标**，本次抬起被判为滑动（d2 远超 `TP_TAP_MOVE_MAX²=576`），需点第二次才生效；按下高亮也画在旧图标上。
+
+**竞品对比**：同硬件 `zhiban-ui/src/touch_input.c` **没有此问题**——它用 `g_pending_down / g_pending_up` 挂起按下/抬起，只在 `EV_SYN + SYN_REPORT` 帧边界用当帧最新 `g_cur_raw_x/y` 一次性计算 DOWN/MOVE/UP 与手势，阈值 72，TAP 取起止中点；另有开机 25s goodix gt1x 幻影事件过滤与息屏唤醒吞手势。`xiaozhi-zhiban-1x/src/touch_key.c` 同硬件但不做坐标手势判定，亦无此问题。结论：这是**我方逐事件处理特有的缺陷**，非硬件通病。
+
+**根因**：`top_touch_poll()` 逐事件立即调用 `tp_press_begin/end()`，全文无 `EV_SYN/SYN_REPORT` 处理。当 `BTN_TOUCH=1` 或 `ABS_MT_TRACKING_ID>=0` 先到而 `g_tp_have_xy` 仍保留上次触摸坐标时，`tp_press_begin()` 立刻用旧坐标锁死 `g_tp_start_valid=1`；随后当帧新的 `ABS_X/Y` 到达，因 `start_valid` 已为 1 不再补记起点。T5.21 的补记只覆盖「完全没有坐标」，未覆盖「有上一帧旧坐标」。
+
+**修复**：
+1. `EV_ABS` / `BTN_TOUCH` 只更新 `g_tp_raw_x/y` 与 `g_tp_pending_down / g_tp_pending_up / g_tp_moved_since_sync`，不再直接定起点/判手势。
+2. 收到 `EV_SYN + SYN_REPORT` 时，用当帧最终坐标统一执行 `tp_press_begin()` / `tp_press_end()` / 按下高亮更新；抬起帧无新坐标时沿用上一帧末位置（Linux MT Type B 标准行为）。
+3. `TP_TAP_MOVE_MAX` 24→48（容忍手指微移）；新增 5s 上电幻影事件保护（覆盖 3.5s 开机动画）；HOME 清状态与 2s 超时释放同步清 pending 标志。
+
+**验收（设备 2.3.30）**：
+- 注入带 `SYN_REPORT` 的事件帧复现「DOWN 先到、坐标随后到、旧坐标仍是上一图标」：`tp end (239,319) start=(239,319) d2=0` → `lit app opened`；识字→HOME→查单词：`tp end (499,289) start=(499,289) d2=0` → `word app opened by dashboard icon (499,289)`，一次命中。
+- **用户真机手指实测确认「现在触摸比之前丝滑多了」**。
+- CI 51306686148，静态验证 17 PASS / 0 FAIL；crash 0、self_rss=708，空间 97%（343.5KB 可用）。
+
+---
+
+## §T5.23 设置页顶栏图标改为齿轮（2.3.31）
+
+**现象**：用户指出设置页顶栏的月亮图标易被误读成「睡眠/夜间」，设置入口应为齿轮。
+
+**根因**：`settings_draw()` 使用 `overlay_topbar("设置", 4)`，而 `g_dash_set_icons[4]` 是「外观主题」的月亮图标，被顶栏复用。
+
+**改动**：
+1. `scripts/gen_dash_assets.py` 新增 `make_set_icon("gear")`（8 齿齿轮 + 中心孔，4x 超采样 + LANCZOS，蓝色圆底 `g_dash_set_icon_gear`），不改动 `SET_ICON_KINDS` 既有 0..5 索引。
+2. `overlay_topbar()` 增加 `icon_id==8` 分支；`settings_draw()` 改为 `overlay_topbar("设置", 8)`；月亮(4)仅保留给「外观主题」卡。
+
+**验收（设备 2.3.31）**：抓帧 `docs/screenshots/T5.23-settings-gear-light.png` 确认设置页顶栏为蓝色圆形齿轮、下方「外观主题」卡仍为月亮；CI 51310135017，静态验证 17 PASS / 0 FAIL；crash 0，空间 97%（310KB 可用）。
