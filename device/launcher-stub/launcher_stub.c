@@ -38,7 +38,7 @@ extern int applib_unregister_app(const char *appname);
 #define SUBTITLE_MAX 240
 #define SUB_PX_DEFAULT 24
 #define BG_DIR "/var/upgrade/background"
-#define STUB_VERSION "2.3.8"
+#define STUB_VERSION "2.3.9"
 #define DASH_SHOW_SUBTITLE 0 /* 卡片式 dashboard 暂隐藏语音助手播报字幕；改 1 恢复居中字幕胶囊 */ /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
@@ -2452,7 +2452,7 @@ static void settings_section(int y, const char *label)
 static void overlay_bg_init(void)
 {
     bg_render();
-    settings_dim_region(0, UI_H, (g_ui_theme == 2) ? 145 : 130);
+    settings_dim_region(0, UI_H, (g_ui_theme == 2) ? 110 : 95);
     g_draw_shadow = 0;
 }
 
@@ -2482,7 +2482,7 @@ static void overlay_panel(int x, int y, int w, int h)
     if (!g_fb) return;
     int r = 16, r2 = r * r;
     fb_round_rect(x, y, w, h, r, g_pal.accent);
-    int a = (g_ui_theme == 2) ? 185 : 170;
+    int a = (g_ui_theme == 2) ? 110 : 90;
     uint16_t fc = g_pal.card;
     int fr = (fc >> 11) & 31, fg = (fc >> 5) & 63, fb_ = fc & 31;
     for (int yy = 1; yy < h - 1; yy++) {
