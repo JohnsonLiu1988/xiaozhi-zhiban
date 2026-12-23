@@ -38,7 +38,7 @@ extern int applib_unregister_app(const char *appname);
 #define SUBTITLE_MAX 240
 #define SUB_PX_DEFAULT 24
 #define BG_DIR "/var/upgrade/background"
-#define STUB_VERSION "2.3.36"
+#define STUB_VERSION "2.3.37"
 #define DASH_SHOW_SUBTITLE 0 /* 卡片式 dashboard 暂隐藏语音助手播报字幕；改 1 恢复居中字幕胶囊 */ /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
@@ -2216,7 +2216,6 @@ static void standby_reload_if_changed(void)
 
 /* T5.26: 休眠界面复用既有函数的前向声明 */
 static void settings_dim_region(int y0, int y1, int a);
-static void overlay_panel(int x, int y, int w, int h);
 static void dash_blend_px(int x, int y, uint16_t c, int a);
 static void dash_text_center(int center_x, int y, const char *s, uint16_t color, int shadow);
 
@@ -2265,26 +2264,7 @@ static int saver_text_width(const char *s, int px)
     return w;
 }
 
-/* 呼吸圆角描边（2px 顶底 + 1px 左右，透出插画背景） */
-static void saver_border(int x, int y, int w, int h, int r, uint16_t c)
-{
-    int r2 = r * r;
-    for (int yy = 0; yy < h; yy++) {
-        int inset = 0;
-        if (yy < r || yy >= h - r) {
-            int dy = (yy < r) ? (r - yy) : (yy - (h - r - 1));
-            int s = 0;
-            while (s < r && (s + 1) * (s + 1) <= r2 - dy * dy) s++;
-            inset = r - s;
-        }
-        for (int xx = 0; xx < w; xx++) {
-            int edge = (xx < inset || xx >= w - inset || yy < 2 || yy >= h - 2);
-            if (edge) fb_px(x + xx, y + yy, c);
-        }
-    }
-}
-
-/* 屏保：主题插画暗化背景 + 呼吸圆角卡片 + 左时钟右插画分栏 + 星点/萤火虫环境动效
+/* 屏保：插画暗化背景 + 左时钟右插画分栏 + 星点/萤火虫环境动效
  * 有 saver/*.bmp 照片时仍保持全屏照片轮播；空目录时走此增强版，零新增磁盘资源。 */
 static void draw_saver(void)
 {
@@ -2295,26 +2275,20 @@ static void draw_saver(void)
     }
     gb_ensure(16);
     g_bg = (g_ui_theme == 2) ? &g_slot_dark : &g_slot_light;
-    if (g_bg && g_bg->map && g_bg->px) {
-        bg_render();
-        settings_dim_region(0, UI_H, g_ui_theme == 2 ? 110 : 175);
-    } else {
-        memset(g_fb, 0, FB_BYTES);
-    }
     g_draw_shadow = 0;
     int phase = (int)((mono_ms() / 250) % 16);       /* 250ms 相位，4s 一个呼吸周期 */
     int breath = (phase < 8) ? phase : (15 - phase); /* 0..7 缓慢呼吸 */
-    uint16_t glow = (g_ui_theme == 2)
-        ? rgb565(30 + breath * 5, 95 + breath * 8, 135 + breath * 10)
-        : rgb565(55 + breath * 6, 125 + breath * 8, 170 + breath * 9);
+    if (g_bg && g_bg->map && g_bg->px) {
+        bg_render();
+        /* 整屏暗化强度随呼吸微动（±14/255），不额外画描边，只保留插画原生虚线卡片框 */
+        settings_dim_region(0, UI_H, (g_ui_theme == 2 ? 98 : 168) + breath * 2);
+    } else {
+        memset(g_fb, 0, FB_BYTES);
+    }
     uint16_t hint_col = g_ui_theme == 2 ? 0x8DAB : 0x4A69;
     uint16_t wave_col = (g_ui_theme == 2)
         ? rgb565(24 + breath * 3, 80 + breath * 5, 115 + breath * 6)
         : rgb565(55 + breath * 3, 115 + breath * 5, 150 + breath * 6);
-
-    /* 半透明圆角卡片 + 呼吸描边，与插画自带卡片边框 (40,40,720,400,r16) 完全重合，避免双框 */
-    overlay_panel(40, 40, 720, 400);
-    saver_border(40, 40, 720, 400, 16, glow);
 
     /* 左栏：时钟 + 日期 + 低亮度呼吸声波（不侵入右侧小熊插画） */
     const int LX = 250;
