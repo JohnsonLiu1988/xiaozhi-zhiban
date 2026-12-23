@@ -38,7 +38,7 @@ extern int applib_unregister_app(const char *appname);
 #define SUBTITLE_MAX 240
 #define SUB_PX_DEFAULT 24
 #define BG_DIR "/var/upgrade/background"
-#define STUB_VERSION "2.3.15"
+#define STUB_VERSION "2.3.16"
 #define DASH_SHOW_SUBTITLE 0 /* 卡片式 dashboard 暂隐藏语音助手播报字幕；改 1 恢复居中字幕胶囊 */ /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
@@ -5505,19 +5505,24 @@ static void dash_tiny_center(int cx, int y, const char *s, uint16_t color)
 static void dash_big_center(int cx, int y, const char *s, uint16_t color, int shadow)
 {
     if (!g_fb || !s) return;
-    int total = (int)strlen(s) * DASH_BIG_W;
+    int total = 0;
+    for (const char *q = s; *q; q++) {
+        const char *p = strchr(g_dash_big_cp, *q);
+        total += p ? g_dash_big_adv[p - g_dash_big_cp] : 12;
+    }
     int x = cx - total / 2;
     for (; *s; s++) {
         const char *p = strchr(g_dash_big_cp, *s);
         if (p) {
-            const uint8_t *g = g_dash_big_ascii + (size_t)(p - g_dash_big_cp) * DASH_BIG_W * DASH_BIG_H;
+            int k = (int)(p - g_dash_big_cp);
+            const uint8_t *g = g_dash_big_ascii + (size_t)k * DASH_BIG_W * DASH_BIG_H;
             if (shadow) dash_blit_tint(g, DASH_BIG_W, DASH_BIG_H, x + 1, y + 2, 0x014A);
             dash_blit_tint(g, DASH_BIG_W, DASH_BIG_H, x, y, color);
-            x += DASH_BIG_W;
+            x += g_dash_big_adv[k];
         } else {
             char tmp[2] = {*s, 0};
             dash_text(x, y + 12, tmp, color, shadow);
-            x += DASH_SMALL_W;
+            x += 10;
         }
     }
 }
