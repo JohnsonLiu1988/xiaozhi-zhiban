@@ -37,7 +37,7 @@ extern int applib_unregister_app(const char *appname);
 #define SUBTITLE_MAX 240
 #define SUB_PX_DEFAULT 24
 #define BG_DIR "/var/upgrade/background"
-#define STUB_VERSION "1.9.3" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
+#define STUB_VERSION "1.9.4" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
 
@@ -2223,7 +2223,6 @@ static int g_set_back_x0=0, g_set_back_y0=0, g_set_back_x1=0, g_set_back_y1=0;
 static int g_set_other_x0=0, g_set_other_y0=0, g_set_other_x1=0, g_set_other_y1=0;
 /* S5 主题卡热区（点击切换石墨/纸白） */
 static int g_set_theme_x0=0, g_set_theme_y0=0, g_set_theme_x1=0, g_set_theme_y1=0;
-static int g_set_word_x0=0, g_set_word_y0=0, g_set_word_x1=0, g_set_word_y1=0; /* 顶栏查词入口 */
 /* S3 音量/亮度 +- 热区 */
 static int g_set_vol_minus_x0=0,g_set_vol_minus_y0=0,g_set_vol_minus_x1=0,g_set_vol_minus_y1=0;
 static int g_set_vol_plus_x0=0, g_set_vol_plus_y0=0, g_set_vol_plus_x1=0, g_set_vol_plus_y1=0;
@@ -2447,11 +2446,6 @@ static void settings_draw(void)
     g_set_back_x0 = 0; g_set_back_y0 = 0; g_set_back_x1 = 140; g_set_back_y1 = 76;
     /* 标题中文「设置」：gb2312 点阵字库，28px */
     fb_subtitle(28, 22, 240, 1, INK, 28, "设置");
-    /* 顶栏右侧「查单词」入口（T5.12）：加大到 206x56 便于点击 */
-    g_set_word_x0 = 570; g_set_word_y0 = 10;
-    g_set_word_x1 = 776; g_set_word_y1 = 66;
-    ui_card(g_set_word_x0, g_set_word_y0, 206, 56, BG, ACCENT);
-    fb_text_box(g_set_word_x0, g_set_word_y0, 206, 56, ACCENT, 20, "查单词");
 
     /* 分区：网络 */
     fb_subtitle(28, 78, 400, 1, ACCENT, 16, "网络");
@@ -2534,12 +2528,6 @@ static void settings_tap(int x, int y)
     g_settings_until_ms = mono_ms() + SETTINGS_MS; /* 有操作就续期 */
     if (x >= g_set_back_x0 && x <= g_set_back_x1 && y >= g_set_back_y0 && y <= g_set_back_y1) {
         settings_close("back"); return;
-    }
-    /* T5.12 顶栏「查单词」入口：打开最近查过的词（默认 hello），主入口仍是语音问词 */
-    if (x >= g_set_word_x0 && x <= g_set_word_x1 && y >= g_set_word_y0 && y <= g_set_word_y1) {
-        settings_close("to-word");
-        word_lookup_start(NULL); /* 内部取最近查过的词，默认 hello */
-        return;
     }
     if (x >= g_set_wifi_x0 && x <= g_set_wifi_x1 && y >= g_set_wifi_y0 && y <= g_set_wifi_y1) {
         settings_close("to-wifi");
@@ -3923,7 +3911,7 @@ static void word_voice_start(void)
 
 static void word_lookup_start(const char *word)
 {
-    /* NULL = 从设置中心入口打开，复用最近查过的词，默认 hello */
+    /* NULL = 从 dashboard 查词图标打开，复用最近查过的词，默认 hello */
     if (!word || !word[0]) word = g_word_text[0] ? g_word_text : "hello";
     g_word_active = 1;
     g_word_voice_wait = 0;
