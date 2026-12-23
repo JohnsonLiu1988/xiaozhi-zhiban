@@ -638,3 +638,18 @@ S1 绘制原语 ──▶ S2 设置中心 ──▶ S3 设置项接线 ──▶
 - 休眠界面抓帧 `T5.26-saver-animation.png`：暗化插画 + 呼吸圆角卡片 + 抗锯齿大时钟 + 呼吸声波 + 中文提示全部到位；有 `saver/*.bmp` 时仍保持照片轮播。
 - CI 51327504798，静态验证 17 PASS / 0 FAIL；crash 0，空间 98%（211.5KB 可用）。
 - 插曲：验收期间设备出现一次异常重启且后台服务未完全拉起（`.b_boot_crash_count=0`、日志无崩溃行），`adb reboot` 后恢复正常（launcher pid 162、sair pid 205、self_rss=720），列为长稳观察项。
+
+---
+
+## §T5.27 休眠界面左右分栏与环境动效（2.3.35）
+
+**竞品分析结论**：同硬件 `zhiban-ui` 休眠直接写背光 0 全熄屏、无屏保画面（壁纸为纵向渐变 + 4×4 Bayer 抖动）；`xiaozhi-zhiban-1x` 的 `draw_saver()` 即我方旧版黑底点阵时钟；`xiaohua-os`（gs705b 不同硬件）用 1.7MB `anime_char.anm` + 69KB `anime_bg.jpg` 做动态宠物陪伴，空间上不可搬；原厂 `/usr/local/resource/swf/sleep.swf`（4KB）/ `idle.swf`（4.8KB）需 `libeasy_swf.so` + `libmmmfp.so`（1.4MB）与原厂 GUI 循环，延续「不对齐 SWF」决策。结论：同硬件无更优现成方案，借鉴「陪伴动效」理念用零新增磁盘资源自绘实现。
+
+**2.3.34 的问题**：2× 放大时钟居中正好压住右侧小熊/飞机插画；动画维度单一（仅描边与 7 柱声波），240ms 全屏重绘 CPU 偏高。
+
+**改动**：
+1. 时钟改 **1.5× 双线性放大**（72×102/字，复用 `dash_assets.h` 48×68 RGBA 数字）放左栏中心 `LX=250`，不再侵入右侧插画；日期改 `dash_text_center()` 抗锯齿中文「MM月DD日 星期X」；7 柱声波降为低亮度点缀，居中左栏。
+2. 右栏保留小熊插画，新增 8 颗星点/萤火虫按相位错开明暗（2–3px）与微漂（±2px），呼吸周期拉长到 4s（16 × 250ms），整体更安静。
+3. 空 saver 目录重绘间隔 240ms → ~450ms（`ticks % 15`），熄屏态不重绘不变；有 `saver/*.bmp` 时仍走照片轮播。
+
+**验收（设备 2.3.35）**：见 `docs/screenshots/T5.27-saver-split-*.png`（待补抓帧）；CI 51331889869，静态 17 PASS / 0 FAIL，crash 0。
