@@ -221,6 +221,7 @@ def make_set_icon(kind):
         "bright": ((255, 210, 105), (245, 145, 50)),
         "theme":  ((135, 165, 255), (75, 90, 205)),
         "about":  ((170, 195, 215), (95, 125, 155)),
+        "gear":   ((150, 195, 235), (70, 115, 185)),
     }[kind]
     d.ellipse((cx - r + SS, cy - r + SS, cx + r + SS, cy + r + SS), fill=(0, 20, 45, 85))
     d.ellipse((cx - r, cy - r, cx + r, cy + r), fill=(255, 255, 255, 255))
@@ -261,6 +262,21 @@ def make_set_icon(kind):
         d.ellipse((cx - 4 * SS, cy - 13 * SS, cx + 11 * SS, cy + 2 * SS), fill=pal[0] + (255,))
         d.ellipse((cx + 8 * SS, cy - 10 * SS, cx + 10 * SS, cy - 8 * SS), fill=W)
         d.ellipse((cx + 3 * SS, cy - 4 * SS, cx + 5 * SS, cy - 2 * SS), fill=W)
+    elif kind == "gear":
+        import math
+        teeth = 8
+        step = 2 * math.pi / teeth
+        r_out, r_in = 13.5 * SS, 9.5 * SS
+        pts = []
+        for k in range(teeth):
+            a0 = k * step
+            for frac, rad in ((0.00, r_in), (0.14, r_out), (0.46, r_out), (0.60, r_in)):
+                a = a0 + step * frac
+                pts.append((cx + int(rad * math.cos(a)), cy + int(rad * math.sin(a))))
+        d.polygon(pts, fill=W)
+        hole = 4.5 * SS
+        mid = tuple((pal[0][i] + pal[1][i]) // 2 for i in range(3)) + (255,)
+        d.ellipse((cx - hole, cy - hole, cx + hole, cy + hole), fill=mid)
     else:
         f = ImageFont.truetype(FONT_ROUND, 26 * SS)
         bbox = d.textbbox((0, 0), "i", font=f, stroke_width=SS)
@@ -317,6 +333,7 @@ def main():
     word48_dark = make_icon("word", dark=True, size=SET_ICON_SZ)
     small, small_adv = make_small_font()
     set_icons = [make_set_icon(k) for k in SET_ICON_KINDS]
+    gear = make_set_icon("gear")  # T5.23: 设置页顶栏齿轮，区别于外观主题的月亮
     title = make_title()
     tiny, tiny_adv = make_tiny_font()
     big, big_adv = make_big_ascii()
@@ -346,6 +363,7 @@ def main():
         emit_array(f, "g_dash_set_icon_word", word48)
         emit_array(f, "g_dash_set_icon_lit_dark", lit48_dark)
         emit_array(f, "g_dash_set_icon_word_dark", word48_dark)
+        emit_array(f, "g_dash_set_icon_gear", gear)
         f.write("static const uint8_t *const g_dash_set_icons[] = {\n  " +
                 ",".join("g_dash_set_icon_%s" % k for k in SET_ICON_KINDS) + "\n};\n\n")
         f.write("static const uint32_t g_dash_title_cp[] = {\n  " +
@@ -365,7 +383,7 @@ def main():
         f.write("#endif\n")
     icons = (len(lit) + len(word) + len(lit_dark) + len(word_dark) +
              sum(len(x) for x in set_icons) +
-             len(lit48) + len(word48) + len(lit48_dark) + len(word48_dark))
+             len(lit48) + len(word48) + len(lit48_dark) + len(word48_dark) + len(gear))
     print("dash_assets.h: digits=%d icons=%d title=%d small=%d(%d glyphs) tiny=%d big=%d total=%d bytes" %
           (len(digits), icons, len(title), len(small), len(SMALL_CP), len(tiny), len(big),
            len(digits) + icons + len(title) + len(small) + len(tiny) + len(big)))

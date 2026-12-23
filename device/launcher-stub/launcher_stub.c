@@ -38,7 +38,7 @@ extern int applib_unregister_app(const char *appname);
 #define SUBTITLE_MAX 240
 #define SUB_PX_DEFAULT 24
 #define BG_DIR "/var/upgrade/background"
-#define STUB_VERSION "2.3.30"
+#define STUB_VERSION "2.3.31"
 #define DASH_SHOW_SUBTITLE 0 /* 卡片式 dashboard 暂隐藏语音助手播报字幕；改 1 恢复居中字幕胶囊 */ /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
@@ -2578,7 +2578,7 @@ static void overlay_bg_init(int kind)
 }
 
 /* 覆盖层统一顶栏：半透明底色 + 48px 彩色圆形图标 + 36px 抗锯齿标题
- * icon_id: -1 无图标；0..5 设置图标；6=识字 7=查单词（按主题自动选明暗版） */
+ * icon_id: -1 无图标；0..5 设置图标；6=识字 7=查单词（按主题自动选明暗版）；8=设置齿轮 */
 static void overlay_topbar(const char *title, int icon_id)
 {
     settings_dim_region(0, 76, ov_dark() ? 205 : 24);
@@ -2588,6 +2588,7 @@ static void overlay_topbar(const char *title, int icon_id)
         const uint8_t *ic = NULL;
         if (icon_id == 6) ic = ov_dark() ? g_dash_set_icon_lit_dark : g_dash_set_icon_lit;
         else if (icon_id == 7) ic = ov_dark() ? g_dash_set_icon_word_dark : g_dash_set_icon_word;
+        else if (icon_id == 8) ic = g_dash_set_icon_gear;
         else if (icon_id < 6) ic = g_dash_set_icons[icon_id];
         if (ic) {
             dash_blit_rgba(ic, DASH_SET_ICON_SZ, DASH_SET_ICON_SZ, 20, 14);
@@ -2758,7 +2759,7 @@ static void settings_draw(void)
     const uint16_t CARD = g_pal.card, EDGE = g_pal.edge;
     const uint16_t INK = g_pal.ink, MUTED = g_pal.muted, ACCENT = g_pal.accent;
     overlay_bg_init(OVERLAY_BG_SETTINGS);
-    overlay_topbar("设置", 4);
+    overlay_topbar("设置", 8); /* T5.23: 齿轮图标；月亮(4)仅用于「外观主题」卡 */
 
     /* 顶栏左上角保留隐形返回热区 */
     g_set_back_x0 = 0; g_set_back_y0 = 0; g_set_back_x1 = 140; g_set_back_y1 = 76;
