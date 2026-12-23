@@ -38,7 +38,7 @@ extern int applib_unregister_app(const char *appname);
 #define SUBTITLE_MAX 240
 #define SUB_PX_DEFAULT 24
 #define BG_DIR "/var/upgrade/background"
-#define STUB_VERSION "2.3.25"
+#define STUB_VERSION "2.3.26"
 #define DASH_SHOW_SUBTITLE 0 /* 卡片式 dashboard 暂隐藏语音助手播报字幕；改 1 恢复居中字幕胶囊 */ /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
@@ -1260,6 +1260,8 @@ static volatile int g_sub_dirty = 0;
 static volatile int g_tap_dirty = 0;
 static volatile int g_tp_pressed = 0;
 static int g_tp_press_x = 0, g_tp_press_y = 0;
+static int g_tp_down = 0, g_tp_start_x = 0, g_tp_start_y = 0;
+static uint64_t g_tp_down_ms = 0; /* T5.21: 抬起丢失防御，按下超时强制释放 */
 static pthread_mutex_t g_sub_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static int handle_msg(unsigned char *buf, int n)
@@ -1405,6 +1407,8 @@ static void key_activity_poll(void)
             if (ts <= now && now - (uint64_t)ts <= 3000) {
                 g_key_evt = 1;
                 g_tap_dirty = 1; /* HOME 返回/双击/长按即时重绘 */
+                /* HOME 退出时清掉可能粘滞的触摸按下态，避免图标高亮残留与下次点击起点错乱 */
+                g_tp_down = 0; g_tp_pressed = 0;
                 logmsg("key activity (%s)", src);
                 if (strcmp(src, "home") == 0) {
                     if (g_home_last_ms && now - g_home_last_ms <= 1000) {
@@ -3828,7 +3832,6 @@ static int g_wifi_key_fired = 0;       /* 本次按下是否已触发弹窗 */
 #define TP_TAP_MOVE_MAX 24
 static int g_tp_raw_x = 0, g_tp_raw_y = 0, g_tp_have_xy = 0;
 static int g_tp_min_x = 0, g_tp_max_x = 799, g_tp_min_y = 0, g_tp_max_y = 479;
-static int g_tp_down = 0, g_tp_start_x = 0, g_tp_start_y = 0;
 static int g_tp_absinfo_done = 0;
 /* S5.2：dashboard 卡片热区已移除，卡片纯状态展示；设置入口仅长按 HOME。 */
 
@@ -3895,7 +3898,10 @@ static void wifi_hot_tap(int x, int y)
 /* 按下/抬起的公共反馈处理：按下态高亮并置同轮重绘标记 */
 static void tp_press_begin(int lx, int ly)
 {
+    /* 无条件开始新一次按下：即使上一次抬起事件丢失导致状态粘滞，
+     * 新按下也会重置起点与按下坐标，保证随后的抬起能正确触发 TAP */
     g_tp_down = 1; g_tp_start_x = lx; g_tp_start_y = ly;
+    g_tp_down_ms = mono_ms();
     g_tp_press_x = lx; g_tp_press_y = ly;
     g_tp_pressed = 1; g_tap_dirty = 1;
 }
@@ -3925,6 +3931,11 @@ static void top_touch_poll(void)
         if (g_top_fd < 0) return;
         tp_read_absinfo(g_top_fd);
     }
+    /* 抬起事件丢失兜底：2s 仍处按下态则强制释放，避免按钮高亮与起点永久粘滞 */
+    if (g_tp_down && mono_ms() - g_tp_down_ms > 2000) {
+        g_tp_down = 0; g_tp_pressed = 0; g_tap_dirty = 1;
+        logmsg("touch press stuck, force release");
+    }
     unsigned char ev[16 * 16];
     ssize_t n;
     while ((n = read(g_top_fd, ev, sizeof(ev))) >= 16) {
@@ -3940,14 +3951,14 @@ static void top_touch_poll(void)
                 else if (code == ABS_MT_POSITION_Y || code == ABS_Y) { g_tp_raw_y = val; g_tp_have_xy = 1; }
                 else if (code == ABS_MT_TRACKING_ID) {
                     int lx, ly; tp_map_logical(&lx, &ly);
-                    if (val >= 0 && !g_tp_down) tp_press_begin(lx, ly);
+                    if (val >= 0) tp_press_begin(lx, ly);
                     else if (val < 0 && g_tp_down) tp_press_end(lx, ly);
                 }
                 continue;
             }
             if (type == EV_KEY && code == BTN_TOUCH) {
                 int lx, ly; tp_map_logical(&lx, &ly);
-                if (val == 1 && !g_tp_down) tp_press_begin(lx, ly);
+                if (val == 1) tp_press_begin(lx, ly);
                 else if (val == 0 && g_tp_down) tp_press_end(lx, ly);
                 continue;
             }
