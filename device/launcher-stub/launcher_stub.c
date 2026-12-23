@@ -38,7 +38,7 @@ extern int applib_unregister_app(const char *appname);
 #define SUBTITLE_MAX 240
 #define SUB_PX_DEFAULT 24
 #define BG_DIR "/var/upgrade/background"
-#define STUB_VERSION "2.3.17"
+#define STUB_VERSION "2.3.18"
 #define DASH_SHOW_SUBTITLE 0 /* 卡片式 dashboard 暂隐藏语音助手播报字幕；改 1 恢复居中字幕胶囊 */ /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
@@ -2321,7 +2321,7 @@ static uint64_t g_poweroff_at_ms = 0; /* 非0=已排定断电，期间常驻关�
  * 触发源：/tmp/fx_event 的 "wifi_setup <ts>"（面板「设备端弹窗」按钮）。 */
 /* ---- 设置中心（1.3.0 S2）：长按 HOME 弹出，WiFi 作为「网络」区入口 ----
  * 借鉴 zhiban-ui redesign：顶栏 + 分区标签 + 双列圆角卡片 + 发丝边 + 单强调色。
- * 与 WiFi 弹窗共用 g_native_dialog_active（表示"有覆盖层"），但独立标志与超时。 */
+ * 与 WiFi 弹窗共用 g_native_dialog_active（表示"有覆盖层"），但独立标志；不自动超时退出。 */
 #define SETTINGS_MS 30000
 static volatile int g_settings_active = 0;
 static uint64_t g_settings_until_ms = 0;
@@ -2648,8 +2648,8 @@ static void settings_open(void)
 static void settings_tick(int key_activity)
 {
     if (!g_settings_active) return;
-    if (mono_ms() >= g_settings_until_ms) { settings_close("timeout"); return; }
-    /* 音量权威源回读：sair 执行 set_config 后回写 sair_config.json 有延迟，
+    /* 不设自动超时退出：仅短按 HOME / 返回触发关闭，避免停留阅读时被踢回 dashboard。
+     * 音量权威源回读：sair 执行 set_config 后回写 sair_config.json 有延迟，
      * 每 300ms 从文件读一次，保证设置中心与 dashboard 的 status_volume() 同源。
      * 命令刚发出的 1.5s 内跳过回读（sair 尚未落地，回读会把乐观值打回旧值）。 */
     uint64_t now = mono_ms();
@@ -3179,8 +3179,8 @@ static void wifi_dlg_tick(int user_activity)
         }
         return;
     }
-    if (mono_ms() >= g_wifi_dlg_until_ms) { wifi_dlg_close("timeout"); return; }
-    /* 只有信息页(0)允许任意触摸关闭；键盘/列表/连接/结果页必须走按钮或超时，
+    /* 不设自动超时退出：仅按任意触摸键(信息页)/返回按钮/HOME 关闭。
+     * 只有信息页(0)允许任意触摸关闭；键盘/列表/连接/结果页必须走按钮或 HOME，
      * 否则打字/选择时同轮 key_activity 会把子页秒关（1.2.11 同类坑） */
     if (g_wifi_page == 0 && user_activity) wifi_dlg_close("touch");
 }
@@ -3222,7 +3222,7 @@ static void wifi_page_info(void)
     dash_text(abx2 + 78, aby + 18, "已保存网络", ov_sub(), 0);
     g_wifi_saved_btn_x0 = abx2; g_wifi_saved_btn_y0 = aby;
     g_wifi_saved_btn_x1 = abx2 + abw; g_wifi_saved_btn_y1 = aby + abh;
-    dash_tiny_text(bx + 30, by + 388, "按任意触摸键 / 30 秒后关闭", g_pal.muted);
+    dash_tiny_text(bx + 30, by + 388, "按任意触摸键或 HOME 键关闭", g_pal.muted);
 }
 
 /* 页面1：AP 列表（可选中，5G 灰显不可选，进入密码页） */
@@ -3563,7 +3563,7 @@ static void wifi_goto_password(void)
 /* WiFi 子页点击分发：返回 1 表示本次点击已消费 */
 static int wifi_page_tap(int x, int y)
 {
-    /* 每次有效点击都续期：用户慢慢输密码/选网时不能被打开时的 30s 超时打断 */
+    /* 每次有效点击续期（保留计时用于状态诊断；本应用不自动超时退出） */
     g_wifi_dlg_until_ms = mono_ms() + WIFI_DLG_MS;
     /* 页面0：信息页两个入口（扫描选网 / 已保存网络） */
     if (g_wifi_page == 0) {
@@ -4240,8 +4240,8 @@ static void word_card_close(const char *why)
 
 static void word_card_tick(void)
 {
-    if (!g_word_active) return;
-    if (mono_ms() >= g_word_until_ms) word_card_close("timeout");
+    /* 不设自动超时退出：仅短按 HOME 返回 dashboard */
+    (void)0;
 }
 
 /* ---- 查词输入页：复用 QWERTY 键位热区数组，输入任意英文单词 ---- */
@@ -4344,8 +4344,7 @@ static void word_input_tap(int x, int y)
 /* 语音查词等待态：提示用户只说要查的内容（如「你好」），由 sair 拦截 ASR 后转发 */
 static void word_voice_draw(void)
 {
-    uint16_t edge = g_pal.edge, ink = g_pal.ink;
-    uint16_t muted = g_pal.muted, accent = g_pal.accent;
+    uint16_t edge = g_pal.edge, accent = g_pal.accent;
     overlay_bg_init(OVERLAY_BG_WORD);
     const int X = 40, Y = 40, W = 720, H = 400;
     overlay_panel(X, Y, W, H);
@@ -4360,11 +4359,7 @@ static void word_voice_draw(void)
     overlay_btn(X + W - 180, Y + 6, 104, 56, "换词", accent, accent);
 
     const uint8_t *big_ic = (g_ui_theme == 2) ? g_dash_icon_word_dark : g_dash_icon_word;
-    dash_blit_rgba(big_ic, DASH_ICON_SZ, DASH_ICON_SZ, UI_W / 2 - DASH_ICON_SZ / 2, Y + 100);
-    dash_text_center(UI_W / 2, Y + 186, "请说出要查的内容", ink, 0);
-    dash_text_center(UI_W / 2, Y + 232, "例如：你好", accent, 0);
-    dash_tiny_center(UI_W / 2, Y + 300, "唤醒后直接说单词或中文，说完自动查询", muted);
-    dash_tiny_center(UI_W / 2, Y + 336, "也可说：你好，用英语怎么说", muted);
+    dash_blit_rgba(big_ic, DASH_ICON_SZ, DASH_ICON_SZ, UI_W / 2 - DASH_ICON_SZ / 2, Y + 160);
 }
 
 static void word_card_draw(void)
@@ -4397,12 +4392,6 @@ static void word_card_draw(void)
         dash_big_center(UI_W / 2, Y + 88, g_word_text, ink, 1);
     else
         dash_text_center(UI_W / 2, Y + 100, g_word_text, ink, 1);
-
-    if (g_word_query_src[0]) {
-        char src[96];
-        snprintf(src, sizeof(src), "语音输入: %s -> %s", g_word_query_src, g_word_text);
-        dash_tiny_text(X + 40, Y + 74, src, accent);
-    }
 
     /* 中文释义（1-2 行，gb2312 字库直接渲染） */
     if (g_word_def[0])
@@ -5244,7 +5233,7 @@ static void lit_close(const char *why)
 static void lit_card_tick(void)
 {
     if (!g_lit_active) return;
-    if (mono_ms() >= g_lit_until_ms) { lit_close("timeout"); return; }
+    /* 不设自动超时退出：仅短按 HOME 返回 dashboard */
     if (!g_lit_auto && !g_lit_step_anim) return;
     uint64_t el = mono_ms() - g_lit_stroke_start_ms;
     if (g_lit_auto) {
@@ -5649,7 +5638,7 @@ static void draw_ui(void)
         settings_draw();
         goto present;
     }
-    if (g_native_dialog_active && mono_ms() < g_wifi_dlg_until_ms) {
+    if (g_native_dialog_active) {
         gb_ensure(16);
         wifi_dlg_draw();
         goto present;
@@ -5897,15 +5886,15 @@ static void *ui_thread(void *arg)
          * 否则 60s 后 stub 会自作主张熄屏把弹窗盖掉 */
         int active = vol_evt || key_evt || g_native_dialog_active;
         wifi_dlg_tick(vol_evt || key_evt); /* 只认真实用户输入，避免自身活动标志秒关弹窗 */
-        word_card_tick();           /* T5.12 查词卡超时关闭 */
-        lit_card_tick();            /* T5.5 识字页超时关闭 */
+        word_card_tick();           /* T5.12 查词卡：无自动超时，仅笔顺/状态维护 */
+        lit_card_tick();            /* T5.5 识字页笔顺动画（无自动超时） */
         /* 识字/查词页：短按 HOME 直接返回 dashboard（去掉 X 按钮，与 HOME 不重叠） */
         if (key_evt && (g_lit_active || g_word_active)) {
             g_home_last_ms = 0; /* 避免随后的 HOME 长按被误判为双击进 WiFi */
             if (g_lit_active) lit_close("home");
             if (g_word_active) word_card_close("home");
         }
-        settings_tick(key_evt); /* 设置中心超时/短按 HOME 返回（需在 key_evt 定义后） */
+        settings_tick(key_evt); /* 设置中心音量回读与短按 HOME 返回（无自动超时） */
         if ((ticks % 5) == 0) {
             char curst[36];
             status_sair(curst, sizeof(curst));
