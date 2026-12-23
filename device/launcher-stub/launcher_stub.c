@@ -17,6 +17,7 @@
 #include <sys/ioctl.h>
 #include <linux/input.h>
 #include <pthread.h>
+#include <dlfcn.h>
 #include "applib_api.h"
 #include "sound_fx.h"
 
@@ -34,7 +35,7 @@ extern int applib_unregister_app(const char *appname);
 #define FB_PAN_DISPLAY_IOCTL 0x4606
 #define FB_LCD_ENABLE_IOCTL 0x4611 /* 厂商 swc_enable_lcd(1) 用的开屏 ioctl，参数 0=enable */
 #define SUBTITLE_MAX 240
-#define STUB_VERSION "1.6.0" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
+#define STUB_VERSION "1.6.1" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
 
@@ -739,10 +740,10 @@ static void fb_text_center(int y0, int y1, uint16_t color, int px, const char *s
  * 5x7 点阵，复用 fb_ascii_glyph 的缩放/阴影机制，零额外字库文件。 */
 struct ipa_glyph { uint32_t cp; uint8_t rows[7]; };
 static const struct ipa_glyph g_ipa[] = {
-    {0x0259, {0x00,0x0E,0x11,0x1F,0x11,0x0E,0x00}}, /* ə schwa */
-    {0x02C8, {0x04,0x04,0x04,0x04,0x04,0x00,0x00}}, /* ˈ 主重音 */
-    {0x02CC, {0x00,0x00,0x04,0x04,0x04,0x04,0x04}}, /* ˌ 次重音 */
-    {0x028A, {0x0A,0x0A,0x0E,0x11,0x11,0x0E,0x00}}, /* ʊ */
+    {0x0259, {0x00,0x0E,0x10,0x1E,0x11,0x0E,0x00}}, /* ə schwa：开口 e，中间横 */
+    {0x02C8, {0x10,0x08,0x04,0x00,0x00,0x00,0x00}}, /* ˈ 主重音：右上短撇 */
+    {0x02CC, {0x00,0x00,0x00,0x00,0x02,0x04,0x08}}, /* ˌ 次重音：右下短撇 */
+    {0x028A, {0x00,0x11,0x11,0x11,0x11,0x0A,0x04}}, /* ʊ：清晰 U 形带收口 */
     {0x026A, {0x04,0x04,0x0C,0x04,0x04,0x04,0x0E}}, /* ɪ */
     {0x025B, {0x00,0x0E,0x11,0x1F,0x11,0x11,0x00}}, /* ɛ */
     {0x0254, {0x00,0x0E,0x11,0x11,0x11,0x0E,0x04}}, /* ɔ */
@@ -3671,14 +3672,12 @@ static void word_card_draw(void)
     if (tw > W - 60) tw = W - 60;
     fb_ascii(X + (W - tw) / 2, Y + 72, sc, ink, g_word_text);
 
-    /* 音标两行：美 / 英（IPA 矢量字形，scale=3） */
+    /* 音标两行：美 / 英（IPA 矢量字形，scale=4） */
     if (g_word_us[0] && g_word_us[0] != '-') {
-        fb_subtitle(X + 40, Y + 180, 60, 1, accent, 18, "美");
-        int w = fb_ipa_text(0, 0, 3, ink, g_word_us);
-        fb_ipa_text(X + 110, Y + 178, 3, ink, g_word_us);
-        (void)w;
-        fb_subtitle(X + 40, Y + 224, 60, 1, accent, 18, "英");
-        fb_ipa_text(X + 110, Y + 222, 3, ink, g_word_uk);
+        fb_subtitle(X + 40, Y + 176, 60, 1, accent, 18, "美");
+        fb_ipa_text(X + 110, Y + 174, 4, ink, g_word_us);
+        fb_subtitle(X + 40, Y + 228, 60, 1, accent, 18, "英");
+        fb_ipa_text(X + 110, Y + 226, 4, ink, g_word_uk);
     } else {
         fb_text_box(X + 40, Y + 180, W - 80, 70, muted, 18,
                     g_word_busy ? "查询中..." : "未查到音标");
@@ -3697,6 +3696,123 @@ static void word_card_draw(void)
     (void)ink;
 }
 
+/* ---- 发音播放：设备原生 libmusic_player_api（§2.4 已验证可播有道 MP3） ----
+ * 缓存到 /var/upgrade/tts_cache/（限 20 个文件，超出删最旧），
+ * 播完用 mp_get_cur_time 停滞判定（沿用 sair platform_power.c 的实测结论）。 */
+#define WORD_CACHE_DIR "/var/upgrade/tts_cache"
+#define WORD_CACHE_MAX 20
+typedef void *(*mp_open_fn)(void);
+typedef int (*mp_handle_fn)(void *);
+typedef int (*mp_set_file_fn)(void *, const char *);
+typedef int (*mp_time_fn)(void *);
+
+static void word_cache_prune(void)
+{
+    DIR *d = opendir(WORD_CACHE_DIR);
+    if (!d) return;
+    struct dirent *de;
+    int n = 0;
+    char oldest[128] = "";
+    time_t oldest_t = 0;
+    while ((de = readdir(d))) {
+        if (de->d_name[0] == '.') continue;
+        char p[160];
+        snprintf(p, sizeof(p), "%s/%s", WORD_CACHE_DIR, de->d_name);
+        struct stat st;
+        if (stat(p, &st) != 0) continue;
+        n++;
+        if (!oldest[0] || st.st_mtime < oldest_t) {
+            oldest_t = st.st_mtime;
+            snprintf(oldest, sizeof(oldest), "%s", p);
+        }
+    }
+    closedir(d);
+    while (n > WORD_CACHE_MAX && oldest[0]) {
+        unlink(oldest);
+        n--;
+        /* 简化：只删最旧一个，下次调用再继续 */
+        break;
+    }
+}
+
+static void *word_play_thread(void *arg)
+{
+    char *path = (char *)arg;
+    void *lib = dlopen("libmusic_player_api.so", RTLD_NOW);
+    if (!lib) {
+        logmsg("word play dlopen failed: %s", dlerror());
+        free(path); return NULL;
+    }
+    mp_open_fn f_open = (mp_open_fn)dlsym(lib, "mp_open");
+    mp_set_file_fn f_set = (mp_set_file_fn)dlsym(lib, "mp_set_file");
+    mp_handle_fn f_play = (mp_handle_fn)dlsym(lib, "mp_play");
+    mp_handle_fn f_stop = (mp_handle_fn)dlsym(lib, "mp_stop");
+    mp_handle_fn f_close = (mp_handle_fn)dlsym(lib, "mp_close");
+    mp_time_fn f_cur = (mp_time_fn)dlsym(lib, "mp_get_cur_time");
+    if (!f_open || !f_set || !f_play || !f_stop || !f_close) {
+        logmsg("word play symbols missing");
+        dlclose(lib); free(path); return NULL;
+    }
+    void *mp = f_open();
+    if (!mp) {
+        logmsg("word play mp_open failed (music_player service?)");
+        dlclose(lib); free(path); return NULL;
+    }
+    char url[256];
+    snprintf(url, sizeof(url), "file://%s", path);
+    if (f_set(mp, url) <= 0 || f_play(mp) < 0) {
+        logmsg("word play set/play failed: %s", path);
+        f_close(mp); dlclose(lib); free(path); return NULL;
+    }
+    logmsg("word play start: %s", path);
+    /* 停滞判定播完（30s 兜底），与 sair platform_power.c 同款 */
+    int prev = -1, stagnant = 0;
+    for (int i = 0; i < 60; i++) {
+        usleep(500 * 1000);
+        int cur = f_cur ? f_cur(mp) : -1;
+        stagnant = (cur == prev) ? stagnant + 1 : 0;
+        prev = cur;
+        if (stagnant >= 3 && (cur > 0 || i >= 6)) break;
+    }
+    f_stop(mp);
+    f_close(mp);
+    dlclose(lib);
+    logmsg("word play done: %s", path);
+    free(path);
+    return NULL;
+}
+
+static void word_play_url(const char *url, const char *tag)
+{
+    if (!url || !url[0]) return;
+    mkdir(WORD_CACHE_DIR, 0755);
+    char path[160];
+    snprintf(path, sizeof(path), "%s/%s.mp3", WORD_CACHE_DIR, tag);
+    /* 已缓存则直接播，否则下载（wget 失败则删残文件） */
+    struct stat st;
+    if (stat(path, &st) != 0 || st.st_size < 256) {
+        char cmd[640];
+        snprintf(cmd, sizeof(cmd), "wget -q -O '%s' -T 6 '%s' 2>/dev/null", path, url);
+        if (system(cmd) != 0 || stat(path, &st) != 0 || st.st_size < 256) {
+            unlink(path);
+            logmsg("word play download failed: %s", url);
+            return;
+        }
+    }
+    word_cache_prune();
+    char *copy = strdup(path);
+    if (!copy) return;
+    pthread_t tid;
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    if (pthread_create(&tid, &attr, word_play_thread, copy) != 0) {
+        free(copy);
+        logmsg("word play thread create failed");
+    }
+    pthread_attr_destroy(&attr);
+}
+
 static void word_card_tap(int x, int y)
 {
     g_word_until_ms = mono_ms() + WORD_CARD_MS; /* 有操作续期 */
@@ -3706,12 +3822,16 @@ static void word_card_tap(int x, int y)
     }
     if (x >= g_word_us_x0 && x <= g_word_us_x1 &&
         y >= g_word_us_y0 && y <= g_word_us_y1) {
-        logmsg("word play US: %s", g_word_us_url[0] ? g_word_us_url : "(none)");
+        char tag[96];
+        snprintf(tag, sizeof(tag), "%s_us", g_word_text);
+        word_play_url(g_word_us_url[0] ? g_word_us_url : NULL, tag);
         return;
     }
     if (x >= g_word_uk_x0 && x <= g_word_uk_x1 &&
         y >= g_word_uk_y0 && y <= g_word_uk_y1) {
-        logmsg("word play UK: %s", g_word_uk_url[0] ? g_word_uk_url : "(none)");
+        char tag[96];
+        snprintf(tag, sizeof(tag), "%s_uk", g_word_text);
+        word_play_url(g_word_uk_url[0] ? g_word_uk_url : NULL, tag);
         return;
     }
 }
