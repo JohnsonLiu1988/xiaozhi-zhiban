@@ -664,7 +664,8 @@ S1 绘制原语 ──▶ S2 设置中心 ──▶ S3 设置项接线 ──▶
 **根因**：`wifi_hot_tap()` 仅用 `screen_is_off()` 拦截熄屏态，屏保态（`g_stby_state == 1`）背光仍亮，点击直接落到 dashboard 的识字/查单词图标热区，绕过屏保打开应用。
 
 **改动**：
-1. 时钟保持 24 小时 `HH:MM`，`saver_clock_draw()` 由 1.5× 双线性（数字 72px、冒号 33px、总宽 321）改为 **1.25× 双线性**（数字 60px、冒号 18px、总宽 258），收紧冒号两侧间距与字号，纵向 y=156 与日期 266 / 声波 330 配合更居中。
+1. 时钟保持 24 小时 `HH:MM`，`saver_clock_draw()` 由 1.5× 双线性（数字 72px、冒号 33px、总宽 321）改为 **1.25× 双线性**（数字 60px、冒号 30px 推进槽、总宽 270），收紧冒号两侧间距与字号，纵向 y=156 与日期 266 / 声波 330 配合更居中。
+   - 2.3.38 曾把冒号推进设成 18px 却未偏移字形，导致 60px 格子里的冒号墨迹紧贴右侧分钟数字；2.3.39 增加 `ox = x - (DW - adv)/2`，将冒号墨迹精确居中于 30px 推进槽（实测 `21:26` 冒号墨迹中心 251 ≈ 槽中心 250，两侧间距对称）。
 2. `wifi_hot_tap()` 开头增加 `if (g_stby_state != 0) { g_key_evt = 1; g_tap_dirty = 1; return; }`：屏保/熄屏态触摸只唤醒回主屏，不分发任何应用入口；唤醒后下次点击恢复正常工作。
 
-**验收（设备 2.3.38）**：抓帧 `docs/screenshots/T5.28-saver-compact-clock.png` 确认 `21:18` 紧凑连贯、不压小熊、单边框；屏保态注入识字图标坐标 (238,318) 日志仅 `standby wake (activity)`、无 `lit app opened`，唤醒后再点同坐标正常 `lit app opened by dashboard icon (238,318)`。CI 51340921623，静态 17 PASS / 0 FAIL，crash 0。
+**验收（设备 2.3.38）**：抓帧 `docs/screenshots/T5.28-saver-compact-clock.png` 确认 `21:18` 紧凑连贯、不压小熊、单边框；屏保态注入识字图标坐标 (238,318) 日志仅 `standby wake (activity)`、无 `lit app opened`，唤醒后再点同坐标正常 `lit app opened by dashboard icon (238,318)`。CI 51340921623 / 51342842041，静态 17 PASS / 0 FAIL，crash 0；最终抓帧 `docs/screenshots/T5.28-saver-clock-centered.png`。
