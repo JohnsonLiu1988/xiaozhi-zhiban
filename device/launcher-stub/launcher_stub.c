@@ -38,7 +38,7 @@ extern int applib_unregister_app(const char *appname);
 #define SUBTITLE_MAX 240
 #define SUB_PX_DEFAULT 24
 #define BG_DIR "/var/upgrade/background"
-#define STUB_VERSION "2.3.12"
+#define STUB_VERSION "2.3.13"
 #define DASH_SHOW_SUBTITLE 0 /* 卡片式 dashboard 暂隐藏语音助手播报字幕；改 1 恢复居中字幕胶囊 */ /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
@@ -1444,6 +1444,11 @@ static void status_volume(char *out, int n)
  * reboot 即丢失；/var/upgrade 是持久分区，主题/背景/待机配置放这里才可靠。 */
 #define BG_PATH BG_DIR "/bg.bmp"
 #define BG_DARK_PATH BG_DIR "/bg_dark.bmp"
+/* 设置页 / WiFi 页 / 识字页 / 查单词页专属背景（400x240 / 320x192 16bit，双线性插值放大） */
+#define BG_SETTINGS_PATH BG_DIR "/bg_settings.bmp"
+#define BG_WIFI_PATH BG_DIR "/bg_wifi.bmp"
+#define BG_LIT_PATH BG_DIR "/bg_lit.bmp"
+#define BG_WORD_PATH BG_DIR "/bg_word.bmp"
 /* 屏保照片轮播目录：面板上传 800x480 BMP，launcher 进入屏保时按文件名序轮播 */
 #define SAVER_DIR BG_DIR "/saver"
 #define SAVER_MAX 64
@@ -1458,6 +1463,7 @@ struct bg_slot {
     char path[160];
 };
 static struct bg_slot g_slot_light, g_slot_dark, g_slot_saver;
+static struct bg_slot g_slot_settings, g_slot_wifi, g_slot_lit, g_slot_word;
 static struct bg_slot *g_bg = &g_slot_light;
 static char g_saver_names[SAVER_MAX][64];
 static int g_saver_count = 0;
@@ -1614,6 +1620,10 @@ static void bg_reload_if_changed(const char *saver_path)
 {
     bg_slot_reload(&g_slot_light, BG_PATH);
     bg_slot_reload(&g_slot_dark, BG_DARK_PATH);
+    bg_slot_reload(&g_slot_settings, BG_SETTINGS_PATH);
+    bg_slot_reload(&g_slot_wifi, BG_WIFI_PATH);
+    bg_slot_reload(&g_slot_lit, BG_LIT_PATH);
+    bg_slot_reload(&g_slot_word, BG_WORD_PATH);
     if (saver_path && saver_path[0]) {
         bg_slot_reload(&g_slot_saver, saver_path);
         g_bg = &g_slot_saver;
@@ -1636,18 +1646,40 @@ static void bg_render(void)
     }
     if (!g_bg || !g_bg->map || !g_bg->px) { fb_fill(0x0841); return; }
     int bytes = g_bg->bpp / 8;
+    int fast = (g_bg->w == UI_W && g_bg->h == UI_H);
+#define BG_READ(qq) ((g_bg->bpp == 16) ? (uint16_t)((qq)[0] | ((qq)[1] << 8)) : \
+                     (uint16_t)((((qq)[2] & 0xF8) << 8) | (((qq)[1] & 0xFC) << 3) | ((qq)[0] >> 3)))
     for (int y = 0; y < UI_H; y++) {
-        int sy = (g_bg->h == UI_H) ? y : (int)((long long)y * g_bg->h / UI_H);
-        const uint8_t *row = g_bg->px + (off_t)(g_bg->topdown ? sy : (g_bg->h - 1 - sy)) * g_bg->stride;
+        int sy = fast ? y : (int)((long long)y * g_bg->h / UI_H);
+        int sy1 = sy + 1 < g_bg->h ? sy + 1 : sy;
+        int fy = fast ? 0 : (int)(((long long)y * g_bg->h % UI_H) * 256 / UI_H);
+        const uint8_t *row0 = g_bg->px + (off_t)(g_bg->topdown ? sy : (g_bg->h - 1 - sy)) * g_bg->stride;
+        const uint8_t *row1 = g_bg->px + (off_t)(g_bg->topdown ? sy1 : (g_bg->h - 1 - sy1)) * g_bg->stride;
         int px = FB_PHYS_W - 1 - y;
         for (int x = 0; x < UI_W; x++) {
-            int sx = (g_bg->w == UI_W) ? x : (int)((long long)x * g_bg->w / UI_W);
-            const uint8_t *q = row + sx * bytes;
-            uint16_t c = (g_bg->bpp == 16) ? (uint16_t)(q[0] | (q[1] << 8)) :
-                         (uint16_t)(((q[2] & 0xF8) << 8) | ((q[1] & 0xFC) << 3) | (q[0] >> 3));
+            int sx = fast ? x : (int)((long long)x * g_bg->w / UI_W);
+            int sx1 = sx + 1 < g_bg->w ? sx + 1 : sx;
+            uint16_t c = BG_READ(row0 + sx * bytes);
+            if (!fast) {
+                /* 400x240 专属背景双线性插值放大到 800x480，平滑无阶梯 */
+                int fx = (int)(((long long)x * g_bg->w % UI_W) * 256 / UI_W);
+                uint16_t c1 = BG_READ(row0 + sx1 * bytes);
+                uint16_t c2 = BG_READ(row1 + sx * bytes);
+                uint16_t c3 = BG_READ(row1 + sx1 * bytes);
+                int w00 = (256 - fx) * (256 - fy), w10 = fx * (256 - fy);
+                int w01 = (256 - fx) * fy,          w11 = fx * fy;
+                int r = (((c >> 11) & 31) * w00 + ((c1 >> 11) & 31) * w10 +
+                         ((c2 >> 11) & 31) * w01 + ((c3 >> 11) & 31) * w11) >> 16;
+                int g = (((c >> 5) & 63) * w00 + ((c1 >> 5) & 63) * w10 +
+                         ((c2 >> 5) & 63) * w01 + ((c3 >> 5) & 63) * w11) >> 16;
+                int b = ((c & 31) * w00 + (c1 & 31) * w10 +
+                         (c2 & 31) * w01 + (c3 & 31) * w11) >> 16;
+                c = (uint16_t)((r << 11) | (g << 5) | b);
+            }
             g_fb[x * FB_PHYS_W + px] = c;
         }
     }
+#undef BG_READ
 }
 
 /* ---- 主题配置 /var/upgrade/background/theme.txt ----
@@ -2453,11 +2485,27 @@ static void settings_section(int y, const char *label)
     dash_text(34, y, label, 0xFFFF, 0);
 }
 
-/* 覆盖层统一背景：当前主题插画 + 暗化层（与设置页同款，零额外资产） */
-static void overlay_bg_init(void)
+/* 覆盖层背景类型：各页面独立专属背景，缺失时回退 dashboard 插画+暗化 */
+#define OVERLAY_BG_ART      0
+#define OVERLAY_BG_SETTINGS 1
+#define OVERLAY_BG_WIFI     2
+#define OVERLAY_BG_LIT      3
+#define OVERLAY_BG_WORD     4
+
+static void overlay_bg_init(int kind)
 {
+    struct bg_slot *saved = g_bg;
+    struct bg_slot *target = NULL;
+    if (kind == OVERLAY_BG_SETTINGS) target = &g_slot_settings;
+    else if (kind == OVERLAY_BG_WIFI) target = &g_slot_wifi;
+    else if (kind == OVERLAY_BG_LIT) target = &g_slot_lit;
+    else if (kind == OVERLAY_BG_WORD) target = &g_slot_word;
+    if (target && target->map) g_bg = target;
+    else kind = OVERLAY_BG_ART;
     bg_render();
-    settings_dim_region(0, UI_H, (g_ui_theme == 2) ? 110 : 95);
+    g_bg = saved; /* 恢复主题槽，避免影响 dashboard 帧 */
+    if (kind == OVERLAY_BG_ART)
+        settings_dim_region(0, UI_H, (g_ui_theme == 2) ? 110 : 95);
     g_draw_shadow = 0;
 }
 
@@ -2631,7 +2679,7 @@ static void settings_draw(void)
 {
     const uint16_t CARD = g_pal.card, EDGE = g_pal.edge;
     const uint16_t INK = g_pal.ink, MUTED = g_pal.muted, ACCENT = g_pal.accent;
-    overlay_bg_init();
+    overlay_bg_init(OVERLAY_BG_SETTINGS);
     overlay_topbar("设置", 4);
 
     /* 顶栏左上角保留隐形返回热区 */
@@ -3115,7 +3163,7 @@ static void wifi_dlg_tick(int user_activity)
 static void wifi_page_frame(const char *title)
 {
     const int bx = 40, by = 30, bw = 720, bh = 420;
-    overlay_bg_init();
+    overlay_bg_init(OVERLAY_BG_WIFI);
     overlay_panel(bx, by, bw, bh);
     dash_text(bx + 24, by + 14, title, g_pal.accent, 0);
     fb_rect(bx + 20, by + 44, bw - 40, 1, g_pal.edge);
@@ -4175,7 +4223,7 @@ static void word_input_draw(void)
 {
     uint16_t card = g_pal.card, edge = g_pal.edge, ink = g_pal.ink;
     uint16_t muted = g_pal.muted, accent = g_pal.accent;
-    overlay_bg_init();
+    overlay_bg_init(OVERLAY_BG_WORD);
     settings_dim_region(0, 64, 205);
     fb_rect(0, 63, UI_W, 1, edge);
     const uint8_t *wic = (g_ui_theme == 2) ? g_dash_set_icon_word_dark : g_dash_set_icon_word;
@@ -4279,7 +4327,7 @@ static void word_voice_draw(void)
 {
     uint16_t edge = g_pal.edge, ink = g_pal.ink;
     uint16_t muted = g_pal.muted, accent = g_pal.accent;
-    overlay_bg_init();
+    overlay_bg_init(OVERLAY_BG_WORD);
     const int X = 40, Y = 40, W = 720, H = 400;
     overlay_panel(X, Y, W, H);
     fb_round_rect(X + 1, Y + 1, W - 2, 3, 1, accent);
@@ -4309,7 +4357,7 @@ static void word_card_draw(void)
     if (g_word_voice_wait) { word_voice_draw(); return; }
     uint16_t edge = g_pal.edge, ink = g_pal.ink;
     uint16_t muted = g_pal.muted, accent = g_pal.accent;
-    overlay_bg_init(); /* 音标字形与背景直接混合，g_draw_shadow 已置 0 */
+    overlay_bg_init(OVERLAY_BG_WORD); /* 音标字形与背景直接混合，g_draw_shadow 已置 0 */
 
     /* 主卡片 720x400 居中（Y=40..440），层次：顶栏 / 单词 / 释义 / 音标 / 按钮 */
     const int X = 40, Y = 40, W = 720, H = 400;
@@ -5216,7 +5264,7 @@ static void lit_card_draw(void)
 {
     uint16_t card = g_pal.card, edge = g_pal.edge, ink = g_pal.ink;
     uint16_t muted = g_pal.muted, accent = g_pal.accent;
-    overlay_bg_init();
+    overlay_bg_init(OVERLAY_BG_LIT);
 
     /* 顶栏 76px：统一插画暗化顶栏 + 48px 识字图标 + 36px 抗锯齿标题 */
     overlay_topbar("识字", 6);

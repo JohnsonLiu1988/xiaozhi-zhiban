@@ -110,8 +110,12 @@ jobs:
           cp device/launcher-stub/ipa_24.bin device/launcher-stub/build/
           cp device/launcher-stub/strokes.bin device/launcher-stub/build/
           cp device/launcher-stub/lit_audio.bin device/launcher-stub/build/
+          cp device/launcher-stub/bg_settings.bmp device/launcher-stub/build/
+          cp device/launcher-stub/bg_wifi.bmp device/launcher-stub/build/
+          cp device/launcher-stub/bg_lit.bmp device/launcher-stub/build/
+          cp device/launcher-stub/bg_word.bmp device/launcher-stub/build/
           # manifest 记录源码 md5，便于本地核对
-          (cd device/launcher-stub && md5sum launcher_stub.c sound_fx.c sound_fx.h dash_assets.h manager.wrapper.sh resp build.sh gb2312_16.bin gb2312_24.bin ipa_24.bin strokes.bin lit_audio.bin) \
+          (cd device/launcher-stub && md5sum launcher_stub.c sound_fx.c sound_fx.h dash_assets.h manager.wrapper.sh resp build.sh gb2312_16.bin gb2312_24.bin ipa_24.bin strokes.bin lit_audio.bin bg_settings.bmp bg_wifi.bmp bg_lit.bmp bg_word.bmp) \
             > device/launcher-stub/build/SOURCE_MD5
 
       - name: 上传 launcher stub 产物
@@ -128,6 +132,10 @@ jobs:
             device/launcher-stub/build/ipa_24.bin
             device/launcher-stub/build/strokes.bin
             device/launcher-stub/build/lit_audio.bin
+            device/launcher-stub/build/bg_settings.bmp
+            device/launcher-stub/build/bg_wifi.bmp
+            device/launcher-stub/build/bg_lit.bmp
+            device/launcher-stub/build/bg_word.bmp
             device/launcher-stub/build/SOURCE_MD5
           if-no-files-found: error
 
