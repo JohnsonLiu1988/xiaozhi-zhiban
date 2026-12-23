@@ -4,10 +4,13 @@
 源图 4x 超采样 -> LANCZOS 缩放 -> 4x4 Bayer 抖动转 16bit RGB565，
 设备 bg_render() 以双线性插值平滑放大到 800x480，零全屏大图压力。
 输出（部署到 /var/upgrade/background/）：
-  bg_settings.bmp  400x240  深青灰科技网格 + 柔和光晕（188KB）
-  bg_wifi.bmp      400x240  深青蓝信号波纹 + 点阵（188KB）
+  bg_settings.bmp  400x240  浅青灰科技网格 + 柔和光晕（188KB）
+  bg_wifi.bmp      400x240  浅天蓝信号波纹 + 点阵（188KB）
   bg_lit.bmp       320x192  暖杏色田字格暗纹 + 暖光晕（123KB）
   bg_word.bmp      320x192  浅青蓝音波暗纹 + 光晕（123KB）
+
+四张均为浅色系，与 light 主题的浅卡片/深墨字协调；dark 主题由 stub 的
+overlay_bg_init() 程序化冷色暗化，零额外资产与空间。
 """
 import math
 import os
@@ -27,11 +30,11 @@ def lerp(a, b, t):
 
 
 def make_settings():
-    """设置页：深青灰科技渐变 + 细点阵网格 + 右上柔和青光晕 + 左下抽象弧线"""
+    """设置页：浅青灰科技渐变 + 细点阵网格 + 右上柔和白光晕 + 左下抽象弧线"""
     w, h = W * SS, H * SS
     im = Image.new("RGB", (w, h))
     p = im.load()
-    top, bot = (9, 22, 26), (17, 42, 44)
+    top, bot = (236, 246, 248), (216, 234, 238)
     for y in range(h):
         t = y / (h - 1)
         base = lerp(top, bot, t)
@@ -39,8 +42,8 @@ def make_settings():
             c = base
             d = math.hypot((x - w * 0.85) / (w * 0.525), (y - h * 0.167) / (h * 0.625))
             if d < 1.0:
-                g = (1.0 - d) ** 2 * 26
-                c = (min(255, int(c[0] + g * 0.3)),
+                g = (1.0 - d) ** 2 * 16
+                c = (min(255, int(c[0] + g)),
                      min(255, int(c[1] + g)),
                      min(255, int(c[2] + g)))
             p[x, y] = c
@@ -48,20 +51,20 @@ def make_settings():
     d = ImageDraw.Draw(im, "RGBA")
     for y in range(8, H, 12):
         for x in range(8, W, 12):
-            d.ellipse((x - 1, y - 1, x + 1, y + 1), fill=(110, 200, 210, 34))
+            d.ellipse((x - 1, y - 1, x + 1, y + 1), fill=(70, 155, 170, 42))
     for cx, cy, r0 in ((30, 230, 60), (380, 15, 45)):
         for k in range(4):
             r = r0 + k * 13
-            d.arc((cx - r, cy - r, cx + r, cy + r), 180, 270, fill=(80, 220, 230, 26), width=1)
+            d.arc((cx - r, cy - r, cx + r, cy + r), 180, 270, fill=(55, 165, 185, 42), width=1)
     return im.convert("RGB")
 
 
 def make_wifi():
-    """WiFi 页：深青蓝径向渐变 + 右上同心信号弧 + 细点阵"""
+    """WiFi 页：浅天蓝径向渐变 + 右上同心信号弧 + 细点阵"""
     w, h = W * SS, H * SS
     im = Image.new("RGB", (w, h))
     p = im.load()
-    top, bot = (7, 26, 34), (14, 52, 60)
+    top, bot = (232, 246, 252), (206, 233, 245)
     for y in range(h):
         t = y / (h - 1)
         base = lerp(top, bot, t)
@@ -69,9 +72,9 @@ def make_wifi():
             c = base
             d = math.hypot((x - w * 0.5) / (w * 0.6), (y - h * 0.5) / (h * 0.708))
             if d < 1.0:
-                g = (1.0 - d) ** 2 * 30
+                g = (1.0 - d) ** 2 * 16
                 c = (min(255, int(c[0] + g * 0.4)),
-                     min(255, int(c[1] + g)),
+                     min(255, int(c[1] + g * 0.8)),
                      min(255, int(c[2] + g)))
             p[x, y] = c
     im = im.resize((W, H), Image.Resampling.LANCZOS)
@@ -79,10 +82,10 @@ def make_wifi():
     cx, cy = 360, 45
     for k in range(7):
         r = 45 + k * 31
-        d.arc((cx - r, cy - r, cx + r, cy + r), 100, 260, fill=(90, 225, 235, 34), width=1)
+        d.arc((cx - r, cy - r, cx + r, cy + r), 100, 260, fill=(55, 155, 205, 48), width=1)
     for y in range(10, H, 14):
         for x in range(10, W, 14):
-            d.ellipse((x - 1, y - 1, x + 1, y + 1), fill=(120, 220, 230, 24))
+            d.ellipse((x - 1, y - 1, x + 1, y + 1), fill=(70, 155, 195, 36))
     return im.convert("RGB")
 
 
