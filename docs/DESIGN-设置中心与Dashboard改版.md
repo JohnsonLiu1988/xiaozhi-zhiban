@@ -471,4 +471,21 @@ S1 绘制原语 ──▶ S2 设置中心 ──▶ S3 设置项接线 ──▶
 - 6 个背景槽启动全部加载（`background loaded ...`）；自动主题 `theme auto` 19:00→dark、恢复北京时间→light 正常；三态主题卡、WiFi 入口、识字笔顺与发音、查词 `hello` 查询回归通过。
 - CI 51264514278–51271299027，静态验证 17 PASS / 0 FAIL；crash 0、`.b_boot_crash_count=0`，空间 95%（546KB 可用）。
 
+---
+
+## §T5.15 排版与交互细节修复（设备 2.3.15–2.3.16）
+
+> 用户 5 项反馈：①全局字间距过大（尤其中英混排）；②IP/版本号 `.` 显示不友好；③识字单步笔画初始值应为 0；④识字/查词应用 HOME 无法回 dashboard、且与 X 重叠；⑤`WIFI SETUP` 应中文化。
+
+1. **变宽排版（全局）**：`gen_dash_assets.py` 为 18×20 / 12×14 / 36×46 三套字形生成 `g_dash_small_adv` / `g_dash_tiny_adv` / `g_dash_big_adv` 步进表；ASCII 按实际字形宽度左对齐 + 2px 间距（如 `I`=10、`1`=13、`P`=16），中文保持全宽（18/12）；`dash_text` / `dash_tiny_text` / `dash_big_center` 及对应 `*_width` 全部改用变宽步进，所有页面（dashboard 胶囊、设置、WiFi、查词、识字）统一生效。
+2. **点号优化**：`.` 特殊画成基线小圆点（不再是居中大点），advance 收窄至 4/3px，贴紧前后数字，`192.168.88.116` 与 `launcher 2.3.16 / sair 4.1.6-dev.286` 显示自然。
+3. **笔画计数**：`lit_card_draw()` 直接显示 `g_lit_done / g_lit_total`，初始 `0 / 4`，单步写完第一笔后变 `1 / 4`；单步日志同步。
+4. **HOME 返回 + 去 X**：主循环检测到 `key_evt` 且识字/查词页活跃时 `lit_close("home")` / `word_card_close("home")` 并清零 `g_home_last_ms`（避免误判随后的长按为双击）；删除识字页与查词结果/输入/语音等待三态的 X 绘制与点击热区，关闭统一由短按 HOME 完成，长按 0.5s 进设置、双击进 WiFi 的既有约定不变。
+5. **WiFi 中文标题**：7 个子页标题全部中文化——无线设置 / 选择网络 / 输入密码 / 正在连接 / 连接结果 / 已保存网络 / 手动添加网络（`SMALL_CP` 补「择添」）。
+
+### 验收（设备 2.3.16）
+- 截图：`T5.15-spacing.png`（设置页 IP/版本号点号与中英混排）、`T5.15-wifi-cn.png`（无线设置中文标题与 AP 列表）、`T5.15-word.png`（hello 变宽大字、无 X）、`T5.15-lit.png`（笔画 0/4、无 X）。
+- 日志确认：`lit stroke step idx=0 stroke=0/4` → 写完第一笔计数 1；`lit app close (home)`、`word card close (home)` 均正常。
+- CI 51276324589 / 51277791511，静态验证 17 PASS / 0 FAIL；crash 0、`.b_boot_crash_count=0`，空间 95%（518KB 可用）。
+
 **已知限制**：重启瞬间 `wlan0/operstate` 未 up 时 SSID 胶囊短时显示 `DOWN`，连上后自动恢复；字幕当前隐藏（`DASH_SHOW_SUBTITLE 0`），恢复时需重新评估与卡片文案的字库一致性。
