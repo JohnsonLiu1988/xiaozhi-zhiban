@@ -1,7 +1,7 @@
 # 识字应用（T5.5）：资产解析与落地设计
 
 > 日期：2026-12-23　｜　触发：用户「请更新相关的 todo 文档，然后开始着手识字应用吧」
-> 状态：**✅ 已完成（2.1.0）**——stub 自绘识字应用，复用 `glyphs.bin` 303 汉字 + 带声调拼音；新增 `strokes.bin` 红色笔顺动态/单步显示与 `lit_audio.bin` 拼音自然拼读/整字双模式发音；dashboard 与查单词并排入口，真机验收通过
+> 状态：**✅ 已完成（2.1.1）**——stub 自绘识字应用，复用 `glyphs.bin` 303 汉字 + 带声调拼音；`strokes.bin` 同源轮廓灰底稿 + 红色笔顺完全覆盖、动态/单步（含单步循环）；`lit_audio.bin` 拼音自然拼读/整字双模式发音；dashboard 与查单词并排入口，真机验收通过
 
 ---
 
@@ -87,6 +87,7 @@
 - [x] **T5.5-P5（2.1.0）**：`strokes.bin` 红色笔顺动态/单步显示（田字格 + 灰色楷体底稿 + 红色逐笔中心线）
 - [x] **T5.5-P6（2.1.0）**：`lit_audio.bin` 拼音自然拼读（声母呼读音 → 带调韵母 → 整字）与整字标准读音双模式
 - [x] **T5.5-P7（2.1.0）**：CI 资产上传、真机抓帧/发音日志与交叉回归
+- [x] **T5.5-P8（2.1.1）**：单步笔顺写完整字后自动从头循环；灰底稿改同源笔画轮廓、红色完成笔轮廓填充，实现 100% 覆盖原字
 
 ---
 
@@ -104,17 +105,17 @@
 
 | 文件 | 大小 | 来源 / 生成脚本 | 格式 |
 |---|---|---|---|
-| `strokes.bin` | 40,296 B | `scripts/gen_lit_strokes.py`（hanzi-writer-data@2.0 `medians`，303/303 全覆盖） | `CTIS` 24B 头 + 303×12B 索引 + 2004 笔点列 + 303×32B 拼音映射 |
+| `strokes.bin` | 267,126 B | `scripts/gen_lit_strokes.py`（hanzi-writer-data@2.0 `strokes` 轮廓 + `medians` 中心线，303/303 全覆盖） | `CTIS` 24B 头 + 303×12B 索引 + 2004 笔「轮廓+中心线」点列 + 303×32B 拼音映射 |
 | `lit_audio.bin` | 3,010,264 B | `scripts/gen_lit_audio.py`（pypinyin + edge-tts `zh-CN-XiaoxiaoNeural`，423 条 MP3） | `CTIA` 16B 头 + 423×24B 索引（`<off><len><key[16]>`）+ 连续 MP3 |
 
-- **CTIS 笔顺**：每笔 `uint8 npts` + `uint8 xs[npts]` + `uint8 ys[npts]`。源坐标 0..1024 原点左下、y 向上 → 翻转 y 后量化到 0..255；绘制时 `x = ox + q*200/255`，与 `glyphs.bin` 200×200 楷体同坐标系（已渲染对齐验证）。拼音映射 32B/字：`hanzi[8] + initial[8] + final_tone[8] + final_plain[8]`（带调用于音频 key，无调用于 5×7 ASCII 显示）。
+- **CTIS 笔顺**：每笔先存轮廓闭合多边形 `uint8 no + uint8 ox[no] + uint8 oy[no]`，再存中心线 `uint8 nm + uint8 mx[nm] + uint8 my[nm]`。源坐标 0..1024 原点左下、y 向上 → 翻转 y 后量化到 0..255；绘制时 `x = ox + q*200/255`。**灰底稿与各笔红色完成态均用同一轮廓扫描线填充**，因此红色笔顺写完后 100% 覆盖灰底稿，且笔画形状标准、不糊不溢出（早期试过 5/9/11px 中心粗刷，因 `glyphs.bin` 楷体与手写中心线存在横画斜度差，始终盖不住灰底稿）。拼音映射 32B/字：`hanzi[8] + initial[8] + final_tone[8] + final_plain[8]`（带调用于音频 key，无调用于 5×7 ASCII 显示）。
 - **CTIA 音频 key**：23 个声母呼读音（b→「玻」、t→「特」…）、303 字实际用到的带调韵母、299 个去重整字；Edge TTS 对裸带调 i/u/ü 单韵母补隔音 y/w（如 `ì`→`yì`），保证读音准确。
 - 生成脚本共用 `scripts/lit_pinyin.py` 的拆分逻辑：整体认读音节（zhi/chi/shi/ri/zi/ci/si/yi/wu/yu/...）不拆，直接播整字。
 
 ### 5.3 设备端实现
-- **笔顺绘制**：`lit_stroke_load()` mmap CTIS；田字格虚线十字 + `glyphs.bin` 灰色楷体底稿 + `lit_stroke_draw()` 红色（`0xF800`）5×5 方刷沿 `medians` 逐笔渐进绘制；
+- **笔顺绘制**：`lit_stroke_load()` mmap CTIS；田字格虚线十字 + `lit_outline_base_draw()` 同源轮廓灰色底稿 + `lit_stroke_draw()` 红色（`0xF800`）；已完成笔用 `lit_poly_fill()` 轮廓填充（完全覆盖灰底稿），当前笔用 9×9 方刷沿中心线渐进书写，完成后切换轮廓填充；
   - 「动态笔顺」：280ms/笔，点击即从头播放，播完保持全红；
-  - 「单步」：220ms 渐进绘制下一笔，再点推进再下一笔；
+  - 「单步」：220ms 渐进绘制下一笔，**写完整字后再点自动重置到第 1 笔循环**；
   - 识字页主循环节拍 200ms→80ms（12.5fps），`g_lit_dirty` 驱动重绘，退出后恢复 200ms。
 - **发音**：`lit_play_thread()` 一次 `dlopen("libmusic_player_api.so")`，按 `|` 分隔的 key 列表把 MP3 片段写到 `/tmp/lit_seg.mp3` 顺序播放（停滞判定播完 + 120ms 间隔）：
   - 「拼读」：`t|iān|天` = 声母呼读音「特」→ 带调韵母「iān」→ 整字「天」；
@@ -122,19 +123,19 @@
 - **UI（800×480）**：顶栏 76px；中央卡 680×270 左侧田字格 200×200 + 下方带调拼音位图，右侧序号、`t + ian` 拆分、笔画进度、状态提示；底部两行 6 按钮（上一个/下一个/动态笔顺 · 单步/拼读/整字），热区整框外扩 4px。
 - **健壮性**：`g_lit_abort_play` 关闭页面即中断播放；`fx_event_poll()` 异常时间戳不再毒化 `g_fx_last_ts`。
 
-### 5.4 验收结果（设备 2.1.0）
+### 5.4 验收结果（设备 2.1.0 / 2.1.1）
 
 | 项目 | 结果 |
 |---|---|
-| 打开识字页 | ✅ `lit font loaded chars=303` / `lit strokes loaded chars=303 size=40296` / `lit audio loaded entries=423 size=3010264` |
-| 动态笔顺 | ✅ `lit stroke auto start idx=0 total=4` → 中间帧红色第 1 笔渐进 → `lit stroke auto done idx=0`；抓帧灰底稿 + 红色 4 笔完整 |
-| 单步笔顺 | ✅ 连续点击 `stroke=2/4 → 3/4 → 4/4`，每次只推进一笔 |
+| 打开识字页 | ✅ `lit font loaded chars=303` / 2.1.1 `lit strokes loaded chars=303 size=267126` / `lit audio loaded entries=423 size=3010264` |
+| 动态笔顺 | ✅ `lit stroke auto start idx=0 total=4` → 中间帧红色第 1 笔渐进 → `lit stroke auto done idx=0`；2.1.1 抓帧红色「天」100% 覆盖灰底稿，无灰色残留 |
+| 单步笔顺 + 循环 | ✅ 2.1.1 连续 6 次点击 `stroke=1/4 → 2/4 → 3/4 → 4/4 → 1/4 → 2/4`，写完整字后自动从头循环；中间帧前 2 笔红色轮廓填充、后 2 笔灰色底稿对齐精准 |
 | 拼音拼读 | ✅ `lit speak mode=phonics seq=t\|iān\|天` → 三段依次 `lit play seg=t / iān / 天` → `lit play done` |
 | 整字发音 | ✅ `lit speak mode=word seq=天` → `lit play seg=天` |
 | 关闭与残留 | ✅ `lit app close (close)` 后当前段播完自动退出，无残留进程/临时文件 |
 | 交叉回归 | ✅ wake fx / word / settings / wifi_setup 事件与识字页覆盖层互斥正常；crash 0、`.b_boot_crash_count=0`；`/var/upgrade` 85%（1.5M 可用） |
 
-截图：`docs/screenshots/T5.5-lit-stroke-part.png`、`T5.5-lit-stroke-full.png`、`T5.5-lit-stroke-v2.png`（见验收抓帧）。
+截图：`docs/screenshots/T5.5-lit-stroke-part.png`、`T5.5-lit-stroke-full.png`、`T5.5-lit-stroke-v2.png`、`T5.5-lit-stroke-cover.png`（2.1.1 完全覆盖）、`T5.5-lit-stroke-step-loop.png`（单步循环中间帧）。
 
 **已知限制**：多音字采用 pypinyin 默认读音（与 ASCII 拼音位图可能存在个别差异，可在 `scripts/lit_pinyin.py` 单字修正）；暂未播报「横/竖/撇/捺」笔画名称。
 
