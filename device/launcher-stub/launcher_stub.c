@@ -38,7 +38,7 @@ extern int applib_unregister_app(const char *appname);
 #define SUBTITLE_MAX 240
 #define SUB_PX_DEFAULT 24
 #define BG_DIR "/var/upgrade/background"
-#define STUB_VERSION "2.3.42"
+#define STUB_VERSION "2.3.43"
 #define DASH_SHOW_SUBTITLE 0 /* 卡片式 dashboard 暂隐藏语音助手播报字幕；改 1 恢复居中字幕胶囊 */ /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
@@ -6093,6 +6093,29 @@ static int dash_status_pill(int x, int y, int icon_kind, const char *text,
     return w;
 }
 
+/* T5.31: 与状态胶囊同材质的圆角卡片（半透明底 + 1px 描边，透出插画） */
+static void dash_card_panel(int x, int y, int w, int h, int r,
+                            uint16_t tint, int a, uint16_t edge)
+{
+    if (!g_fb) return;
+    int r2 = r * r;
+    for (int yy = 0; yy < h; yy++) {
+        int inset = 0;
+        if (yy < r || yy >= h - r) {
+            int dy = (yy < r) ? (r - yy) : (yy - (h - r - 1));
+            int s = 0;
+            while (s < r && (s + 1) * (s + 1) <= r2 - dy * dy) s++;
+            inset = r - s;
+        }
+        for (int xx = inset; xx < w - inset; xx++) {
+            if (yy == 0 || yy == h - 1 || xx == inset || xx == w - 1 - inset)
+                fb_px(x + xx, y + yy, edge);
+            else
+                dash_blend_px(x + xx, y + yy, tint, a);
+        }
+    }
+}
+
 static void draw_ui(void)
 {
     static int lcd_on = 0;
@@ -6258,30 +6281,33 @@ static void draw_ui(void)
         }
     }
 
-    /* 圆形彩色应用入口：识字 + 查单词（仅两个真实入口，设置仍长按 HOME） */
+    /* T5.31: 卡片化应用入口（识字 + 查单词），与状态胶囊同材质、整卡可点，对齐左栏网格并避开小熊插画 */
     {
-        const int IY = 290;
-        const int cx[2] = { 250, 520 };
+        const int CY = 258, CW = 140, CH = 128;
+        const int cx[2] = { 104, 254 };
         const uint8_t *icon_light[2] = { g_dash_icon_lit, g_dash_icon_word };
         const uint8_t *icon_dark[2]  = { g_dash_icon_lit_dark, g_dash_icon_word_dark };
         const char *lab[2] = { "识字", "查单词" };
+        const char *meta[2] = { "303字 笔顺", "美音/英音" };
         for (int k = 0; k < 2; k++) {
+            int x = cx[k], pressed = btn_pressed(x, CY, CW, CH);
+            uint16_t tint = (g_ui_theme == 2)
+                ? (pressed ? 0x1D55 : 0x0841)
+                : (pressed ? 0xCF5E : 0xF7FF);
+            uint16_t edge = pressed ? 0xFFFF : (g_ui_theme == 2 ? 0x5AEB : 0xFFFF);
+            uint16_t ink = (g_ui_theme == 2) ? 0xFFFF : 0x1227;
+            uint16_t mcol = (g_ui_theme == 2) ? 0xBDF7 : 0x4A69;
+            dash_card_panel(x, CY, CW, CH, 16, tint, g_ui_theme == 2 ? 125 : 175, edge);
             const uint8_t *ic = (g_ui_theme == 2) ? icon_dark[k] : icon_light[k];
-            if (btn_pressed(cx[k] - 70, IY - 44, 140, 120)) {
-                fb_round_rect(cx[k] - 52, IY - 52, 104, 104, 24, 0xFFFF);
-                fb_round_rect(cx[k] - 50, IY - 50, 100, 100, 22, 0xCF5E);
-            }
             dash_blit_rgba(ic, DASH_ICON_SZ, DASH_ICON_SZ,
-                           cx[k] - DASH_ICON_SZ / 2, IY - DASH_ICON_SZ / 2);
-            int lw = dash_text_width(lab[k]) + 22;
-            fb_round_rect(cx[k] - lw / 2, IY + 42, lw, 24, 12, 0xFFFF);
-            fb_round_rect(cx[k] - lw / 2 + 1, IY + 43, lw - 2, 22, 11, pill_bg);
-            dash_text_center(cx[k], IY + 44, lab[k], pill_ink, 0);
+                           x + (CW - DASH_ICON_SZ) / 2, CY + 8);
+            dash_text_center(x + CW / 2, CY + 84, lab[k], ink, 0);
+            dash_tiny_center(x + CW / 2, CY + 108, meta[k], mcol);
         }
-        g_dash_lit_x0 = cx[0] - 70;  g_dash_lit_y0 = IY - 44;
-        g_dash_lit_x1 = cx[0] + 70;  g_dash_lit_y1 = IY + 76;
-        g_dash_word_x0 = cx[1] - 70; g_dash_word_y0 = IY - 44;
-        g_dash_word_x1 = cx[1] + 70; g_dash_word_y1 = IY + 76;
+        g_dash_lit_x0 = cx[0];      g_dash_lit_y0 = CY;
+        g_dash_lit_x1 = cx[0] + CW; g_dash_lit_y1 = CY + CH;
+        g_dash_word_x0 = cx[1];      g_dash_word_y0 = CY;
+        g_dash_word_x1 = cx[1] + CW; g_dash_word_y1 = CY + CH;
     }
 
 #if DASH_SHOW_SUBTITLE
