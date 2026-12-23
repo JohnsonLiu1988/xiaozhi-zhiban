@@ -37,7 +37,7 @@ extern int applib_unregister_app(const char *appname);
 #define SUBTITLE_MAX 240
 #define SUB_PX_DEFAULT 24
 #define BG_DIR "/var/upgrade/background"
-#define STUB_VERSION "1.9.8" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
+#define STUB_VERSION "1.9.9" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
 
@@ -4710,10 +4710,10 @@ static void draw_ui(void)
         ui_card(DX0, DY, DW, DH, card_fill, accent);
         /* 单行：标签 + 数值，节省垂直空间 */
         fb_subtitle(DX0 + 18, DY + 10, 100, 1, g_pal.muted, 14, spring.label);
-        fb_subtitle(DX0 + 118, DY + 7, DW - 136, 1, accent, 20, spring.value);
+        fb_subtitle(DX0 + 150, DY + 7, DW - 168, 1, accent, 20, spring.value);
         ui_card(DX1, DY, DW, DH, card_fill, accent);
         fb_subtitle(DX1 + 18, DY + 10, 150, 1, g_pal.muted, 14, school.label);
-        fb_subtitle(DX1 + 170, DY + 7, DW - 188, 1, accent, 20, school.value);
+        fb_subtitle(DX1 + 150, DY + 7, DW - 168, 1, accent, 20, school.value);
     }
 
     /* ---- S4 Dashboard：2×2 四卡（WiFi / 电池 / 语音 / 音量）----
