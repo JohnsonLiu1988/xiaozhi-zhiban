@@ -38,7 +38,8 @@ extern int applib_unregister_app(const char *appname);
 #define SUBTITLE_MAX 240
 #define SUB_PX_DEFAULT 24
 #define BG_DIR "/var/upgrade/background"
-#define STUB_VERSION "2.2.3" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
+#define STUB_VERSION "2.2.4"
+#define DASH_SHOW_SUBTITLE 0 /* 卡片式 dashboard 暂隐藏语音助手播报字幕；改 1 恢复居中字幕胶囊 */ /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
 
@@ -727,7 +728,7 @@ static void ui_card(int x, int y, int w, int h, uint16_t fill, uint16_t edge)
 
 static int bg_active(void);
 /* S5 主题：0=graphite 石墨（默认深色），1=paper 纸白（浅色渐变）。
- * 由 theme.txt 的 `theme graphite|paper` 键驱动，bg_render 据此选背景。 */
+ * 由 theme.txt 的 `theme graphite|dark|paper` 键驱动，bg_render 据此选背景。 */
 static int g_ui_theme = 0;
 static uint16_t g_shadow_col = 0x0000; /* 当前绘制区域阴影色 */
 static uint16_t g_theme_shadow = 0x0000; /* 全局默认阴影色，可由 SD 卡 theme.txt 配置 */
@@ -1440,6 +1441,7 @@ static void status_volume(char *out, int n)
  * 本设备 mmc0 是 SDIO WiFi 模块（无存储卡），/mnt/card 只是 nand0p5 的 bind mount、
  * reboot 即丢失；/var/upgrade 是持久分区，主题/背景/待机配置放这里才可靠。 */
 #define BG_PATH BG_DIR "/bg.bmp"
+#define BG_DARK_PATH BG_DIR "/bg_dark.bmp"
 /* 屏保照片轮播目录：面板上传 800x480 BMP，launcher 进入屏保时按文件名序轮播 */
 #define SAVER_DIR BG_DIR "/saver"
 #define SAVER_MAX 64
@@ -1585,7 +1587,7 @@ static void bg_reload_if_changed(const char *path)
     if (h < 0) h = -h;
     int bytes = bpp / 8;
     int stride = ((w * bytes + 3) & ~3);
-    if (dib < 40 || w <= 0 || h <= 0 || (bpp != 24 && bpp != 32) || comp != 0 ||
+    if (dib < 40 || w <= 0 || h <= 0 || (bpp != 16 && bpp != 24 && bpp != 32) || comp != 0 ||
         data_off < 54 || (uint64_t)data_off + (uint64_t)stride * (uint64_t)h > (uint64_t)st.st_size) {
         logmsg("background bad bmp w=%d h=%d bpp=%d comp=%u size=%lld", w, h, bpp, comp, (long long)st.st_size);
         munmap(m, (size_t)st.st_size);
@@ -1637,7 +1639,8 @@ static void bg_render(void)
         for (int x = 0; x < UI_W; x++) {
             int sx = (g_bg_w == UI_W) ? x : (int)((long long)x * g_bg_w / UI_W);
             const uint8_t *q = row + sx * bytes;
-            uint16_t c = (uint16_t)(((q[2] & 0xF8) << 8) | ((q[1] & 0xFC) << 3) | (q[0] >> 3));
+            uint16_t c = (g_bg_bpp == 16) ? (uint16_t)(q[0] | (q[1] << 8)) :
+                         (uint16_t)(((q[2] & 0xF8) << 8) | ((q[1] & 0xFC) << 3) | (q[0] >> 3));
             g_fb[x * FB_PHYS_W + px] = c;
         }
     }
@@ -1691,6 +1694,10 @@ static const struct ui_palette PAL_GRAPHITE = {
 /* 纸白（RGB565 实测换算）：卡片白 / 描边浅灰 / 深墨字 / 中灰次字 / 深青强调 / 浅顶栏 / 浅滑块底 */
 static const struct ui_palette PAL_PAPER = {
     0xFFFF, 0xB5F8, 0x1905, 0x5B2E, 0x03D0, 0xCEDC, 0xD6BB, 0x8C71
+};
+/* 暗夜（深蓝卡片 / 青描边 / 白字 / 青强调） */
+static const struct ui_palette PAL_DARK = {
+    0x0A2E, 0x2A6B, 0xFFFF, 0x8C71, 0x45FE, 0x0520, 0x1030, 0x0000
 };
 static struct ui_palette g_pal = {0x10A2, 0x2945, 0xFFFF, 0x8C71, 0x07FF, 0x0841, 0x2945, 0x0000};
 
@@ -1779,7 +1786,7 @@ static void theme_reload_if_changed(void)
         if (nl) *nl = 0;
         if (line[0] && line[0] != '#') {
             int r, g, b, v;
-            /* S5 主题键：graphite=石墨(默认) / paper=纸白；纸白同步覆盖 zone 文字色 */
+            /* 主题键：graphite=明亮插画(默认) / dark=暗夜 / paper=纸白 */
             if (strncmp(line, "theme ", 6) == 0) {
                 if (strstr(line + 6, "paper")) {
                     g_ui_theme = 1; g_pal = PAL_PAPER;
@@ -1793,6 +1800,9 @@ static void theme_reload_if_changed(void)
                     g_zone[Z_FOOT].has_color  = 1; g_zone[Z_FOOT].color  = 0x5B2E;
                     g_zone[Z_OSD].has_color   = 1; g_zone[Z_OSD].color   = 0x1905;
                     g_line_color = 0xB5F8;
+                } else if (strstr(line + 6, "dark")) {
+                    g_ui_theme = 2; g_pal = PAL_DARK;
+                    g_line_color = 0x2A6B;
                 }
             }
             else if (parse_rgb(line, "fg ", &r, &g, &b)) g_theme_fg = rgb565(r, g, b);
@@ -2447,7 +2457,7 @@ static void settings_toggle_theme(void)
     /* 逐行复制，跳过旧的 theme 行 */
     int pos = 0;
     char *line = buf;
-    int want = g_ui_theme ? 0 : 1; /* 当前石墨->切纸白，当前纸白->切石墨 */
+    int want = (g_ui_theme == 0) ? 2 : (g_ui_theme == 2 ? 1 : 0); /* 明亮插画->暗夜->纸白->明亮插画 */
     while (line && *line) {
         char *nl = strchr(line, '\n');
         if (nl) *nl = 0;
@@ -2457,7 +2467,8 @@ static void settings_toggle_theme(void)
         }
         line = nl ? nl + 1 : NULL;
     }
-    pos += snprintf(out + pos, sizeof(out) - (size_t)pos, "theme %s\n", want ? "paper" : "graphite");
+    pos += snprintf(out + pos, sizeof(out) - (size_t)pos, "theme %s\n",
+                    want == 2 ? "dark" : (want == 1 ? "paper" : "graphite"));
     fd = open(THEME_PATH, O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (fd >= 0) { write(fd, out, (size_t)pos); close(fd); }
     g_theme_raw[0] = 0; /* 强制 theme_reload_if_changed 下次重读 */
@@ -2543,7 +2554,8 @@ static void settings_draw(void)
     ui_card(gx, 376, cw, 80, CARD, EDGE);
     fb_subtitle(gx + 18, 386, cw - 36, 1, INK, 20, "外观主题");
     fb_subtitle(gx + 18, 418, cw - 36, 1, MUTED, 16,
-                g_ui_theme ? "纸白 - 点击切石墨" : "石墨 - 点击切纸白");
+                g_ui_theme == 0 ? "明亮插画 - 点击切暗夜" :
+                (g_ui_theme == 2 ? "暗夜 - 点击切纸白" : "纸白 - 点击切明亮插画"));
     ui_card(ox, 376, cw, 80, CARD, EDGE);
     {
         char vlab[32] = {0}, vv[32] = {0};
@@ -5364,21 +5376,25 @@ static void draw_ui(void)
         goto present;
     }
 
+#if DASH_SHOW_SUBTITLE
     char sub_lines[SUB_HIST][SUBTITLE_MAX + 1];
     int sub_n;
+#endif
     pthread_mutex_lock(&g_sub_lock);
+#if DASH_SHOW_SUBTITLE
     memcpy(sub_lines, g_sub_lines, sizeof(sub_lines));
     sub_n = g_sub_n;
+#endif
     g_sub_dirty = 0;
     pthread_mutex_unlock(&g_sub_lock);
 
-    const char *bg_target = BG_PATH;
+    theme_reload_if_changed();
+    const char *bg_target = (g_ui_theme == 2) ? BG_DARK_PATH : BG_PATH;
     if (g_stby_state == 1 && g_saver_count > 0) {
         snprintf(g_saver_path, sizeof(g_saver_path), "%s/%s", SAVER_DIR, g_saver_names[g_saver_idx]);
         bg_target = g_saver_path;
     }
     bg_reload_if_changed(bg_target);
-    theme_reload_if_changed();
     if (g_stby_state == 1) {
         draw_saver();
         goto present;
@@ -5410,44 +5426,50 @@ static void draw_ui(void)
     status_sair(st, sizeof(st));
     struct cd_item spring, school;
     countdown_compute(&tmv, &spring, &school);
-    char cap[3][64];
+    char cap[4][64];
     const char *wlabel = wifi + 5; /* 去 "WIFI:" */
     snprintf(cap[0], sizeof(cap[0]), "%s", wlabel[0] ? wlabel : "未连接");
     snprintf(cap[1], sizeof(cap[1]), "电量%s", bat + 4);
-    snprintf(cap[2], sizeof(cap[2]), "%s%s", school.label, school.value);
-    int cw[3];
-    for (int k = 0; k < 3; k++) cw[k] = dash_text_width(cap[k]) + 22;
-    int px = 104;
-    for (int k = 0; k < 3; k++) {
-        if (px + cw[k] > 700) break;
-        fb_round_rect(px, 166, cw[k], 28, 14, 0xFFFF);
-        fb_round_rect(px + 1, 167, cw[k] - 2, 26, 13, pill_bg);
-        dash_text_center(px + cw[k] / 2, 170, cap[k], pill_ink, 0);
-        px += cw[k] + 8;
+    snprintf(cap[2], sizeof(cap[2]), "%s%s", spring.label, spring.value);
+    snprintf(cap[3], sizeof(cap[3]), "%s%s", school.label, school.value);
+    /* 两行胶囊：SSID / 电量 · 距春节 / 距寒暑假，避开右侧小熊插画 */
+    const int row_y[2] = { 166, 202 };
+    for (int r = 0; r < 2; r++) {
+        int x = 104;
+        for (int c = 0; c < 2; c++) {
+            int k = r * 2 + c;
+            int w = dash_text_width(cap[k]) + 22;
+            if (x + w > 470) break;
+            fb_round_rect(x, row_y[r], w, 28, 14, 0xFFFF);
+            fb_round_rect(x + 1, row_y[r] + 1, w - 2, 26, 13, pill_bg);
+            dash_text_center(x + w / 2, row_y[r] + 4, cap[k], pill_ink, 0);
+            x += w + 8;
+        }
     }
 
     /* 圆形彩色应用入口：识字 + 查单词（仅两个真实入口，设置仍长按 HOME） */
     {
         const int IY = 290;
         const int cx[2] = { 250, 520 };
-        const uint8_t *icon[2] = { g_dash_icon_lit, g_dash_icon_word };
+        const uint8_t *icon_light[2] = { g_dash_icon_lit, g_dash_icon_word };
+        const uint8_t *icon_dark[2]  = { g_dash_icon_lit_dark, g_dash_icon_word_dark };
         const char *lab[2] = { "识字", "查单词" };
-        const char *sub[2] = { "点按认汉字", "点按查词 听发音" };
         for (int k = 0; k < 2; k++) {
-            dash_blit_rgba(icon[k], DASH_ICON_SZ, DASH_ICON_SZ,
+            const uint8_t *ic = (g_ui_theme == 2) ? icon_dark[k] : icon_light[k];
+            dash_blit_rgba(ic, DASH_ICON_SZ, DASH_ICON_SZ,
                            cx[k] - DASH_ICON_SZ / 2, IY - DASH_ICON_SZ / 2);
             int lw = dash_text_width(lab[k]) + 22;
-            fb_round_rect(cx[k] - lw / 2, IY + 40, lw, 24, 12, 0xFFFF);
-            fb_round_rect(cx[k] - lw / 2 + 1, IY + 41, lw - 2, 22, 11, pill_bg);
-            dash_text_center(cx[k], IY + 42, lab[k], pill_ink, 0);
-            dash_text_center(cx[k], IY + 68, sub[k], txt, 1);
+            fb_round_rect(cx[k] - lw / 2, IY + 42, lw, 24, 12, 0xFFFF);
+            fb_round_rect(cx[k] - lw / 2 + 1, IY + 43, lw - 2, 22, 11, pill_bg);
+            dash_text_center(cx[k], IY + 44, lab[k], pill_ink, 0);
         }
         g_dash_lit_x0 = cx[0] - 70;  g_dash_lit_y0 = IY - 44;
-        g_dash_lit_x1 = cx[0] + 70;  g_dash_lit_y1 = IY + 88;
+        g_dash_lit_x1 = cx[0] + 70;  g_dash_lit_y1 = IY + 76;
         g_dash_word_x0 = cx[1] - 70; g_dash_word_y0 = IY - 44;
-        g_dash_word_x1 = cx[1] + 70; g_dash_word_y1 = IY + 88;
+        g_dash_word_x1 = cx[1] + 70; g_dash_word_y1 = IY + 76;
     }
 
+#if DASH_SHOW_SUBTITLE
     /* 字幕区：卡片下方黑底 y=424..470 居中圆角胶囊；固定 24px 避免旧 theme.txt sub=42 溢出 */
     if (sub_n > 0) {
         int px = 24;
@@ -5469,6 +5491,7 @@ static void draw_ui(void)
         for (int i = 0; i < sub_n; i++)
             base += sub_flow_ex(160, top, UI_W - 320, bottom, lh, c, px, s_ascii, sub_lines[i], base, skip, 1);
     }
+#endif /* DASH_SHOW_SUBTITLE */
 
     /* 音量 OSD（物理音量键/面板/语音调音量后显示约 2 秒） */
     if (g_osd_active && g_osd_vol >= 0) {
