@@ -35,7 +35,7 @@ extern int applib_unregister_app(const char *appname);
 #define FB_PAN_DISPLAY_IOCTL 0x4606
 #define FB_LCD_ENABLE_IOCTL 0x4611 /* 厂商 swc_enable_lcd(1) 用的开屏 ioctl，参数 0=enable */
 #define SUBTITLE_MAX 240
-#define STUB_VERSION "1.6.1" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
+#define STUB_VERSION "1.6.2" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
 
@@ -769,6 +769,8 @@ static const struct glyph *ipa_find(uint32_t cp)
 {
     /* 复用 g_font 中已覆盖的 ASCII 字符 */
     if (cp < 128) {
+        /* g_font 仅含大写 A-Z，与 fb_ascii_glyph 一致把小写转大写 */
+        if (cp >= 'a' && cp <= 'z') cp -= 32;
         for (size_t i = 0; i < sizeof(g_font)/sizeof(g_font[0]); i++)
             if ((unsigned char)g_font[i].c == cp) return &g_font[i];
         return NULL;
