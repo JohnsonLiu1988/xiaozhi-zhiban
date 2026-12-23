@@ -37,7 +37,7 @@ extern int applib_unregister_app(const char *appname);
 #define SUBTITLE_MAX 240
 #define SUB_PX_DEFAULT 24
 #define BG_DIR "/var/upgrade/background"
-#define STUB_VERSION "1.8.0" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
+#define STUB_VERSION "1.8.1" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
 
@@ -1209,7 +1209,11 @@ static uint64_t mono_ms(void);
 static void screen_off_wake_check(void);
 /* T5.12 查词卡前向声明（定义在下，供 wifi_dlg_tick / wifi_hot_tap 引用） */
 static volatile int g_word_active = 0;
+static int g_word_input_active = 0;
+static int g_word_input_upper = 0;
+static char g_word_input_buf[40] = "";
 static int g_dash_word_x0 = 0, g_dash_word_y0 = 0, g_dash_word_x1 = 0, g_dash_word_y1 = 0;
+static int g_word_chg_x0 = 0, g_word_chg_y0 = 0, g_word_chg_x1 = 0, g_word_chg_y1 = 0;
 static void word_card_tap(int x, int y);
 static void word_lookup_start(const char *word);
 static volatile int g_sub_dirty = 0;
@@ -3837,6 +3841,7 @@ static void word_lookup_start(const char *word)
     /* NULL = 从设置中心入口打开，复用最近查过的词，默认 hello */
     if (!word || !word[0]) word = g_word_text[0] ? g_word_text : "hello";
     g_word_active = 1;
+    g_word_input_active = 0;
     g_word_until_ms = mono_ms() + WORD_CARD_MS;
     g_native_dialog_active = 1; /* 视为活动，查词卡期间不熄屏 */
     snprintf(g_word_text, sizeof(g_word_text), "%s", word);
@@ -3865,6 +3870,7 @@ static void word_card_close(const char *why)
 {
     if (!g_word_active) return;
     g_word_active = 0;
+    g_word_input_active = 0;
     g_word_until_ms = 0;
     g_native_dialog_active = 0;
     word_state_write("CLOSED");
@@ -3877,8 +3883,115 @@ static void word_card_tick(void)
     if (mono_ms() >= g_word_until_ms) word_card_close("timeout");
 }
 
+/* ---- 查词输入页：复用 QWERTY 键位热区数组，输入任意英文单词 ---- */
+static void word_input_draw(void)
+{
+    uint16_t bg = g_ui_theme ? 0xEF7D : 0x0000;
+    uint16_t card = g_pal.card, edge = g_pal.edge, ink = g_pal.ink;
+    uint16_t muted = g_pal.muted, accent = g_pal.accent;
+    fb_fill(bg);
+    g_draw_shadow = 0;
+    fb_rect(0, 0, UI_W, 64, g_pal.topbar);
+    fb_rect(0, 63, UI_W, 1, edge);
+    fb_subtitle(28, 18, 240, 1, ink, 28, "查单词");
+    /* 右上角关闭 */
+    g_word_close_x0 = 736; g_word_close_y0 = 10;
+    g_word_close_x1 = 788; g_word_close_y1 = 52;
+    fb_text_box(g_word_close_x0, g_word_close_y0, 52, 42, muted, 18, "X");
+
+    /* 输入框：ASCII scale=3 显示真实大小写 */
+    ui_card(40, 84, 720, 60, card, accent);
+    if (g_word_input_buf[0])
+        fb_ascii(60, 98, 3, ink, g_word_input_buf);
+    else
+        fb_subtitle(60, 98, 680, 1, muted, 20, "输入英文单词");
+    fb_subtitle(44, 152, 712, 1, muted, 14, "输入后点「查询」查看音标与发音");
+
+    /* 三行字母：小写/大写切换 */
+    static const char *rows[3] = {"QWERTYUIOP", "ASDFGHJKL", "ZXCVBNM"};
+    const int kh = 44, gap = 6, kw = 62, ky0 = 184;
+    g_kb_key_n = 0;
+    for (int r = 0; r < 3; r++) {
+        const char *rs = rows[r];
+        int len = (int)strlen(rs);
+        int total = len * kw + (len - 1) * gap;
+        int ox = (UI_W - total) / 2;
+        int ky = ky0 + r * (kh + gap);
+        for (int c = 0; c < len; c++) {
+            int kx = ox + c * (kw + gap);
+            ui_card(kx, ky, kw, kh, card, edge);
+            char lab[2] = {rs[c], 0};
+            fb_ascii(kx + (kw - 6) / 2, ky + (kh - 7) / 2, 1, ink, lab);
+            int k = g_kb_key_n++;
+            g_kb_key_x0[k]=kx; g_kb_key_y0[k]=ky;
+            g_kb_key_x1[k]=kx+kw; g_kb_key_y1[k]=ky+kh;
+            g_kb_key_ch[k] = g_word_input_upper ? rs[c] : (char)(rs[c] - 'A' + 'a');
+        }
+    }
+    const int fy = ky0 + 3 * (kh + gap) + 4;
+    struct { const char *lab; unsigned char fn; int w; } fkeys[] = {
+        {"Del", KB_FN_DEL, 80}, {"Clr", KB_FN_CLR, 80}, {"Space", KB_FN_SPACE, 100},
+        {"A/a", KB_FN_SHIFT, 80}, {"查询", KB_FN_OK, 130}, {"返回", KB_FN_BACK, 100},
+    };
+    int fx = (UI_W - 600) / 2;
+    for (unsigned i = 0; i < sizeof(fkeys)/sizeof(fkeys[0]); i++) {
+        ui_card(fx, fy, fkeys[i].w, kh, card,
+                fkeys[i].fn == KB_FN_OK ? accent : edge);
+        fb_text_box(fx, fy, fkeys[i].w, kh,
+                    fkeys[i].fn == KB_FN_OK ? accent : ink, 14, fkeys[i].lab);
+        int k = g_kb_key_n++;
+        g_kb_key_x0[k]=fx; g_kb_key_y0[k]=fy;
+        g_kb_key_x1[k]=fx+fkeys[i].w; g_kb_key_y1[k]=fy+kh;
+        g_kb_key_ch[k] = (char)fkeys[i].fn;
+        fx += fkeys[i].w + 8;
+    }
+}
+
+static void word_input_tap(int x, int y)
+{
+    g_word_until_ms = mono_ms() + WORD_CARD_MS;
+    if (x >= g_word_close_x0 && x <= g_word_close_x1 &&
+        y >= g_word_close_y0 && y <= g_word_close_y1) {
+        word_card_close("input-close"); return;
+    }
+    for (int i = 0; i < g_kb_key_n; i++) {
+        if (x < g_kb_key_x0[i] || x > g_kb_key_x1[i] ||
+            y < g_kb_key_y0[i] || y > g_kb_key_y1[i]) continue;
+        unsigned char ch = (unsigned char)g_kb_key_ch[i];
+        int len = (int)strlen(g_word_input_buf);
+        if (ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z') {
+            if (len < (int)sizeof(g_word_input_buf) - 1) {
+                g_word_input_buf[len] = (char)ch;
+                g_word_input_buf[len + 1] = 0;
+            }
+        } else if (ch == KB_FN_DEL && len > 0) {
+            g_word_input_buf[len - 1] = 0;
+        } else if (ch == KB_FN_CLR) {
+            g_word_input_buf[0] = 0;
+        } else if (ch == KB_FN_SPACE && len < (int)sizeof(g_word_input_buf) - 1) {
+            g_word_input_buf[len] = ' ';
+            g_word_input_buf[len + 1] = 0;
+        } else if (ch == KB_FN_SHIFT) {
+            g_word_input_upper = !g_word_input_upper;
+        } else if (ch == KB_FN_OK) {
+            if (g_word_input_buf[0]) {
+                char q[40];
+                snprintf(q, sizeof(q), "%s", g_word_input_buf);
+                g_word_input_active = 0;
+                word_lookup_start(q);
+                logmsg("word input query: %s", q);
+            }
+        } else if (ch == KB_FN_BACK) {
+            g_word_input_active = 0;
+            word_card_close("input-back");
+        }
+        return;
+    }
+}
+
 static void word_card_draw(void)
 {
+    if (g_word_input_active) { word_input_draw(); return; }
     uint16_t bg = g_ui_theme ? 0xEF7D : 0x0000;
     uint16_t card = g_pal.card, edge = g_pal.edge, ink = g_pal.ink;
     uint16_t muted = g_pal.muted, accent = g_pal.accent;
@@ -3892,6 +4005,10 @@ static void word_card_draw(void)
     /* 顶栏：标题 + 分隔线 + 关闭 */
     fb_subtitle(X + 30, Y + 18, 240, 1, accent, 18, "查单词");
     fb_rect(X + 30, Y + 54, W - 60, 1, edge);
+    g_word_chg_x0 = X + W - 170; g_word_chg_y0 = Y + 10;
+    g_word_chg_x1 = X + W - 76;  g_word_chg_y1 = Y + 52;
+    ui_card(g_word_chg_x0, g_word_chg_y0, 94, 42, g_pal.topbar, accent);
+    fb_text_box(g_word_chg_x0, g_word_chg_y0, 94, 42, accent, 16, "换词");
     g_word_close_x0 = X + W - 62; g_word_close_y0 = Y + 10;
     g_word_close_x1 = X + W - 10; g_word_close_y1 = Y + 52;
     fb_text_box(g_word_close_x0, g_word_close_y0, 52, 42, muted, 18, "X");
@@ -3939,8 +4056,8 @@ static void word_card_draw(void)
     ui_card(g_word_uk_x0, BY, BW, BH, g_pal.topbar, accent);
     fb_icon_v(g_word_uk_x0 + 34, BY + 18, 32, accent, IC_SPEAKER);
     fb_subtitle(g_word_uk_x0 + 78, BY + 22, BW - 90, 1, accent, 20, "英音");
-    /* 底部语音提示：说明主入口用法 */
-    fb_subtitle(X + 40, Y + H - 30, W - 80, 1, muted, 14, "语音问词: 唤醒后说单词加怎么发音");
+    /* 底部提示：独立应用入口用法 */
+    fb_subtitle(X + 40, Y + H - 30, W - 80, 1, muted, 14, "点换词 输入任意英文单词 查看音标与发音");
 }
 
 /* ---- 发音播放：设备原生 libmusic_player_api（§2.4 已验证可播有道 MP3） ----
@@ -4063,6 +4180,14 @@ static void word_play_url(const char *url, const char *tag)
 static void word_card_tap(int x, int y)
 {
     g_word_until_ms = mono_ms() + WORD_CARD_MS; /* 有操作续期 */
+    if (g_word_input_active) { word_input_tap(x, y); return; }
+    if (x >= g_word_chg_x0 && x <= g_word_chg_x1 &&
+        y >= g_word_chg_y0 && y <= g_word_chg_y1) {
+        g_word_input_active = 1;
+        snprintf(g_word_input_buf, sizeof(g_word_input_buf), "%s", g_word_text);
+        logmsg("word input page opened (seed=%s)", g_word_input_buf);
+        return;
+    }
     if (x >= g_word_close_x0 && x <= g_word_close_x1 &&
         y >= g_word_close_y0 && y <= g_word_close_y1) {
         word_card_close("close"); return;
