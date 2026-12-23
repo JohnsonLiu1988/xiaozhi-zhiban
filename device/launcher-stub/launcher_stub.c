@@ -20,6 +20,7 @@
 #include <dlfcn.h>
 #include "applib_api.h"
 #include "sound_fx.h"
+#include "dash_assets.h"
 
 extern int applib_register_app(const char *appname);
 extern int applib_unregister_app(const char *appname);
@@ -37,7 +38,7 @@ extern int applib_unregister_app(const char *appname);
 #define SUBTITLE_MAX 240
 #define SUB_PX_DEFAULT 24
 #define BG_DIR "/var/upgrade/background"
-#define STUB_VERSION "2.2.0" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
+#define STUB_VERSION "2.2.1" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
 
@@ -5158,14 +5159,46 @@ static void lit_card_tap(int x, int y)
     }
 }
 
-/* 整数实心圆（无 libm），用于卡片式 dashboard 彩色圆形入口 */
-static void dash_disc(int cx, int cy, int r, uint16_t color)
+/* 抗锯齿 RGBA 位图混合：每像素 3B = [RGB565 LE][alpha]，贴合任意插画背景 */
+static void dash_blit_rgba(const uint8_t *rgba, int w, int h, int ox, int oy)
 {
-    int r2 = r * r;
-    for (int dy = -r; dy <= r; dy++) {
-        int dx = r;
-        while (dx > 0 && dx * dx + dy * dy > r2) dx--;
-        fb_rect(cx - dx, cy + dy, 2 * dx + 1, 1, color);
+    if (!g_fb) return;
+    for (int yy = 0; yy < h; yy++) {
+        int y = oy + yy;
+        if (y < 0 || y >= UI_H) continue;
+        int pbase = FB_PHYS_W - 1 - y;
+        for (int xx = 0; xx < w; xx++) {
+            int x = ox + xx;
+            if (x < 0 || x >= UI_W) continue;
+            const uint8_t *q = rgba + ((size_t)yy * w + xx) * 3;
+            int a = q[2];
+            if (a == 0) continue;
+            uint16_t c = (uint16_t)(q[0] | (q[1] << 8));
+            int idx = x * FB_PHYS_W + pbase;
+            if (a == 255) { g_fb[idx] = c; continue; }
+            uint16_t dst = g_fb[idx];
+            int dr = (dst >> 11) & 31, dg = (dst >> 5) & 63, db = dst & 31;
+            int sr = (c >> 11) & 31, sg = (c >> 5) & 63, sb = c & 31;
+            int nr = (sr * a + dr * (255 - a)) / 255;
+            int ng = (sg * a + dg * (255 - a)) / 255;
+            int nb = (sb * a + db * (255 - a)) / 255;
+            g_fb[idx] = (uint16_t)((nr << 11) | (ng << 5) | nb);
+        }
+    }
+}
+
+/* 预渲染抗锯齿大时钟：HH:MM */
+static void dash_clock_draw(int x, int y, const char *s)
+{
+    static const char keys[] = "0123456789:";
+    int cx = x;
+    for (; *s; s++) {
+        const char *p = strchr(keys, *s);
+        int k = p ? (int)(p - keys) : 0;
+        int adv = (*s == ':') ? 22 : DASH_DIGIT_CW;
+        dash_blit_rgba(g_dash_digit_atlas + (size_t)k * DASH_DIGIT_CW * DASH_DIGIT_CH * 3,
+                       DASH_DIGIT_CW, DASH_DIGIT_CH, cx - (DASH_DIGIT_CW - adv) / 2, y);
+        cx += adv;
     }
 }
 
@@ -5291,12 +5324,8 @@ static void draw_ui(void)
     uint16_t shd = (g_ui_theme == 1) ? 0xEF7D : 0x014A;
     const uint16_t pill_bg = 0xF7FF, pill_ink = 0x1227;
 
-    int sc = zone_scale(Z_CLOCK);
-    if (sc > 10) sc = 10;
-    if (sc < 6) sc = 6;
     snprintf(line, sizeof(line), "%02d:%02d", tmv.tm_hour, tmv.tm_min);
-    fb_ascii(106, 62, sc, shd, line);
-    fb_ascii(104, 60, sc, txt, line);
+    dash_clock_draw(104, 52, line);
 
     static const char *wk[7] = {"星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"};
     char date[48];
@@ -5321,25 +5350,24 @@ static void draw_ui(void)
     for (int k = 0; k < 3; k++) {
         if (cw[k] < 84) cw[k] = 84;
         if (px + cw[k] > 700) break;
-        ui_card(px, 166, cw[k], 28, pill_bg, 0xFFFF);
+        fb_round_rect(px, 166, cw[k], 28, 14, 0xFFFF);
+        fb_round_rect(px + 1, 167, cw[k] - 2, 26, 13, pill_bg);
         fb_text_box(px + 2, 166, cw[k] - 4, 28, pill_ink, 14, cap[k]);
         px += cw[k] + 8;
     }
 
     /* 圆形彩色应用入口：识字 + 查单词（仅两个真实入口，设置仍长按 HOME） */
     {
-        const int IY = 290, R = 34;
+        const int IY = 290;
         const int cx[2] = { 250, 520 };
-        const uint16_t base[2] = { 0xFCA7, 0x45FE }; /* 橙 / 青 RGB565 */
-        const int ict[2] = { IC_HANZI, IC_WORD };
+        const uint8_t *icon[2] = { g_dash_icon_lit, g_dash_icon_word };
         const char *lab[2] = { "识字", "查单词" };
         const char *sub[2] = { "点按认汉字", "点按查词 听发音" };
         for (int k = 0; k < 2; k++) {
-            dash_disc(cx[k] + 2, IY + 3, R, shd);
-            dash_disc(cx[k], IY, R, 0xFFFF);
-            dash_disc(cx[k], IY, R - 3, base[k]);
-            fb_icon_v(cx[k] - 16, IY - 16, 32, 0xFFFF, ict[k]);
-            ui_card(cx[k] - 52, IY + 40, 104, 24, pill_bg, 0xFFFF);
+            dash_blit_rgba(icon[k], DASH_ICON_SZ, DASH_ICON_SZ,
+                           cx[k] - DASH_ICON_SZ / 2, IY - DASH_ICON_SZ / 2);
+            fb_round_rect(cx[k] - 52, IY + 40, 104, 24, 12, 0xFFFF);
+            fb_round_rect(cx[k] - 51, IY + 41, 102, 22, 11, pill_bg);
             fb_text_box(cx[k] - 52, IY + 40, 104, 24, pill_ink, 14, lab[k]);
             fb_subtitle(cx[k] - 62 + 1, IY + 68 + 1, 124, 1, shd, 12, sub[k]);
             fb_subtitle(cx[k] - 62, IY + 68, 124, 1, txt, 12, sub[k]);
