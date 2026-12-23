@@ -38,7 +38,7 @@ extern int applib_unregister_app(const char *appname);
 #define SUBTITLE_MAX 240
 #define SUB_PX_DEFAULT 24
 #define BG_DIR "/var/upgrade/background"
-#define STUB_VERSION "2.3.37"
+#define STUB_VERSION "2.3.38"
 #define DASH_SHOW_SUBTITLE 0 /* 卡片式 dashboard 暂隐藏语音助手播报字幕；改 1 恢复居中字幕胶囊 */ /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
@@ -2219,36 +2219,36 @@ static void settings_dim_region(int y0, int y1, int a);
 static void dash_blend_px(int x, int y, uint16_t c, int a);
 static void dash_text_center(int center_x, int y, const char *s, uint16_t color, int shadow);
 
-/* 抗锯齿时钟（复用 dash_assets.h 48x68 预渲染数字，1.5x 双线性放大，零新增资源）
- * 1.5x 让时钟放进左半栏，不再压住右侧小熊插画。 */
+/* 抗锯齿时钟（复用 dash_assets.h 48x68 预渲染数字，1.25x 双线性放大，零新增资源）
+ * T5.28: 收紧字号与冒号间距（数字 60px 推进、冒号 18px），让 24 小时格式更连贯紧凑。 */
 static void saver_clock_draw(int cx, int y, const char *s)
 {
     static const char keys[] = "0123456789:";
-    const int DW15 = DASH_DIGIT_CW * 3 / 2; /* 72 */
-    const int DH15 = DASH_DIGIT_CH * 3 / 2; /* 102 */
+    const int DW = DASH_DIGIT_CW * 5 / 4; /* 60 */
+    const int DH = DASH_DIGIT_CH * 5 / 4; /* 85 */
     int adv[16], total = 0, n = 0;
-    for (; s[n] && n < 16; n++) { adv[n] = (s[n] == ':') ? 33 : DW15; total += adv[n]; }
+    for (; s[n] && n < 16; n++) { adv[n] = (s[n] == ':') ? 18 : DW; total += adv[n]; }
     int x = cx - total / 2;
     for (int i = 0; i < n; i++) {
         const char *p = strchr(keys, s[i]);
         int k = p ? (int)(p - keys) : 0;
         const uint8_t *g = g_dash_digit_atlas + (size_t)k * DASH_DIGIT_CW * DASH_DIGIT_CH * 3;
-        for (int dy = 0; dy < DH15; dy++) {
-            int sy = dy * 2 / 3, fy = (dy * 2) % 3;
+        for (int dy = 0; dy < DH; dy++) {
+            int sy = dy * 4 / 5, fy = (dy * 4) % 5;
             int sy1 = sy + 1 < DASH_DIGIT_CH ? sy + 1 : sy;
-            for (int dx = 0; dx < DW15; dx++) {
-                int sx = dx * 2 / 3, fx = (dx * 2) % 3;
+            for (int dx = 0; dx < DW; dx++) {
+                int sx = dx * 4 / 5, fx = (dx * 4) % 5;
                 int sx1 = sx + 1 < DASH_DIGIT_CW ? sx + 1 : sx;
                 const uint8_t *q00 = g + ((size_t)sy  * DASH_DIGIT_CW + sx ) * 3;
                 const uint8_t *q10 = g + ((size_t)sy  * DASH_DIGIT_CW + sx1) * 3;
                 const uint8_t *q01 = g + ((size_t)sy1 * DASH_DIGIT_CW + sx ) * 3;
                 const uint8_t *q11 = g + ((size_t)sy1 * DASH_DIGIT_CW + sx1) * 3;
-                int w00 = (3 - fx) * (3 - fy), w10 = fx * (3 - fy);
-                int w01 = (3 - fx) * fy,       w11 = fx * fy;
-                int a = (q00[2] * w00 + q10[2] * w10 + q01[2] * w01 + q11[2] * w11) / 9;
+                int w00 = (5 - fx) * (5 - fy), w10 = fx * (5 - fy);
+                int w01 = (5 - fx) * fy,       w11 = fx * fy;
+                int a = (q00[2] * w00 + q10[2] * w10 + q01[2] * w01 + q11[2] * w11) / 25;
                 if (!a) continue;
-                int r = (q00[0] * w00 + q10[0] * w10 + q01[0] * w01 + q11[0] * w11) / 9;
-                int gg = (q00[1] * w00 + q10[1] * w10 + q01[1] * w01 + q11[1] * w11) / 9;
+                int r = (q00[0] * w00 + q10[0] * w10 + q01[0] * w01 + q11[0] * w11) / 25;
+                int gg = (q00[1] * w00 + q10[1] * w10 + q01[1] * w01 + q11[1] * w11) / 25;
                 dash_blend_px(x + dx, y + dy, (uint16_t)(r | (gg << 8)), a);
             }
         }
@@ -2297,7 +2297,7 @@ static void draw_saver(void)
     localtime_r(&now, &tmv);
     char hm[16], dt[32];
     snprintf(hm, sizeof(hm), "%02d:%02d", tmv.tm_hour, tmv.tm_min);
-    saver_clock_draw(LX, 148, hm);
+    saver_clock_draw(LX, 156, hm);
     snprintf(dt, sizeof(dt), "%02d月%02d日  %s", tmv.tm_mon + 1, tmv.tm_mday,
              (const char *[]){"星期日","星期一","星期二","星期三","星期四","星期五","星期六"}[tmv.tm_wday & 7]);
     dash_text_center(LX, 266, dt, hint_col, 0);
@@ -3958,6 +3958,12 @@ static void tp_read_absinfo(int fd)
 
 static void wifi_hot_tap(int x, int y)
 {
+    /* T5.28: 屏保/熄屏态触摸只唤醒回主屏，不触发 dashboard 应用入口（识字/查单词） */
+    if (g_stby_state != 0) {
+        g_key_evt = 1;
+        g_tap_dirty = 1;
+        return;
+    }
     /* 识字页已开：点击交给识字页分发 */
     if (g_lit_active) { g_key_evt = 0; lit_card_tap(x, y); return; }
     /* 查词结果卡已开：点击交给查词卡分发（美音/英音/关闭） */
