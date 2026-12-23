@@ -13,6 +13,7 @@ void volume_osd_notify(int vol);              /* 写 /tmp/volume_osd 供 stub �
 void key_activity_notify(const char *source); /* 写 /tmp/key_activity 供 stub 熄屏态点亮（T5.6）*/
 void fx_event_notify(const char *event);      /* 写 /tmp/fx_event 供 stub 播音效/动画（T5.8）*/
 void fx_event_notify_word(const char *word);  /* 写 word <ts> <word> 供 stub 查词（T5.12）*/
+void fx_event_notify_word_text(const char *text); /* 写 word_text <ts> <UTF-8 文本> 供 stub 翻译查词（P8）*/
 int fx_guard_active(void);                    /* 提示音播放期/冷却期，静默拦截唤醒防自激（T5.8）*/
 
 #endif

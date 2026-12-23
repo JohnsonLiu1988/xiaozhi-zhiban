@@ -1190,6 +1190,94 @@ static int extract_pronounce_word(const char *text, char *out, size_t out_n)
     return 0;
 }
 
+/* T5.12-P8 语音查词：stub 通过 /tmp/fx_word_mode 通知进入「只说要查的词」模式 */
+static int word_mode_active(void)
+{
+    FILE *fp = fopen("/tmp/fx_word_mode", "r");
+    if (!fp) return 0;
+    char b[16] = {0};
+    if (!fgets(b, sizeof(b), fp)) { fclose(fp); return 0; }
+    fclose(fp);
+    return (atoi(b) == 1);
+}
+
+static void word_mode_set(int on)
+{
+    FILE *fp = fopen("/tmp/fx_word_mode", "w");
+    if (!fp) return;
+    fprintf(fp, "%d\n", on ? 1 : 0);
+    fclose(fp);
+}
+
+/* 从 ASR 文本提取查词内容：mode=1 取整句；mode=0 仅识别「用英语怎么说」等问句 */
+static int extract_word_query(const char *text, char *out, size_t out_n, int mode)
+{
+    if (!text || !out || out_n < 2) return 0;
+    /* 跳过前导空白 */
+    while (*text == ' ' || *text == '\t') text++;
+    if (!*text) return 0;
+
+    const char *end = NULL;
+    if (!mode) {
+        static const char *kw[] = {
+            "怎么用英语说", "怎么用英文说", "用英语怎么说", "用英文怎么说",
+            "用英语说出来", "用英文说出来", "英语怎么说", "英文怎么说",
+            "用英语说", "用英文说", "怎么说英语", "怎么讲英语", "translate to english"
+        };
+        for (size_t k = 0; k < sizeof(kw)/sizeof(kw[0]); k++) {
+            const char *p = strstr(text, kw[k]);
+            if (p) { end = p; break; }
+        }
+        if (!end) return 0;
+    } else {
+        end = text + strlen(text);
+    }
+
+    /* 复制并按 UTF-8 码点过滤中英文标点（，。！？「」等），保留中英文/数字/空格 */
+    size_t n = 0;
+    while (text < end && n < out_n - 1) {
+        unsigned char c = (unsigned char)*text;
+        if (c < 0x80) {
+            if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                (c >= '0' && c <= '9') || c == ' ' || c == '-' || c == '\'')
+                out[n++] = (char)c;
+            else if (n > 0) out[n++] = ' ';
+            text++;
+        } else {
+            uint32_t cp = 0; int len = 1;
+            if ((c & 0xE0) == 0xC0 && text + 1 < end) {
+                cp = ((uint32_t)(c & 0x1F) << 6) | (text[1] & 0x3F); len = 2;
+            } else if ((c & 0xF0) == 0xE0 && text + 2 < end) {
+                cp = ((uint32_t)(c & 0x0F) << 12) | ((uint32_t)(text[1] & 0x3F) << 6) | (text[2] & 0x3F); len = 3;
+            } else { text++; continue; }
+            int punct = (cp >= 0x2000 && cp <= 0x206F) || /* 通用标点 */
+                        (cp >= 0x3000 && cp <= 0x303F) || /* CJK 标点 */
+                        (cp >= 0xFF00 && cp <= 0xFFEF);   /* 全角标点 */
+            if (!punct && n + (size_t)len < out_n - 1) {
+                for (int j = 0; j < len; j++) out[n++] = text[j];
+            } else if (n > 0 && n < out_n - 1) out[n++] = ' ';
+            text += len;
+        }
+    }
+    out[n] = 0;
+    /* 去掉常见前缀语气词与首尾空格 */
+    static const char *pre[] = {"请问", "帮我查一下", "帮我查", "查一下", "查询", "帮我翻译", "翻译一下"};
+    for (int pass = 0; pass < 4; pass++) {
+        char *p = out;
+        while (*p == ' ') p++;
+        int changed = 0;
+        for (size_t k = 0; k < sizeof(pre)/sizeof(pre[0]); k++) {
+            size_t pl = strlen(pre[k]);
+            if (strncmp(p, pre[k], pl) == 0) { p += pl; changed = 1; break; }
+        }
+        if (changed) memmove(out, p, strlen(p) + 1);
+        else { if (p != out) memmove(out, p, strlen(p) + 1); break; }
+    }
+    n = (size_t)strlen(out);
+    while (n > 0 && out[n-1] == ' ') out[--n] = 0;
+    return n > 0;
+}
+
 /**
  * @brief 协议JSON消息回调
  *        处理服务端发来的各类JSON消息：hello/tts/stt/llm/goodbye/mcp/iot
@@ -1205,6 +1293,39 @@ static void on_proto_json(const char *json, size_t len, void *user_data)
 
     char type_str[64] = {0};
     proto_find_json_str(json, len, "type", type_str, sizeof(type_str));
+
+    /* T5.12-P8 语音查词：查词模式或直接问句命中时，转发查询文本给 stub，
+     * 并抑制本轮云端 LLM/TTS 回复，避免语音助手与查词卡并发打架。 */
+    int wm = word_mode_active();
+    if (wm || strcmp(type_str, "stt") == 0) {
+        int hit = 0;
+        if (strcmp(type_str, "stt") == 0) {
+            char stt_text[SUBTITLE_MAX_LEN] = {0};
+            proto_find_json_str(json, len, "text", stt_text, sizeof(stt_text));
+            if (stt_text[0]) {
+                char q[160] = {0};
+                hit = extract_word_query(stt_text, q, sizeof(q), wm);
+                if (hit) {
+                    static char s_last_q[160] = "";
+                    static uint64_t s_last_q_ms = 0;
+                    uint64_t now = get_time_ms();
+                    if (strcmp(s_last_q, q) != 0 || now - s_last_q_ms > 3000) {
+                        snprintf(s_last_q, sizeof(s_last_q), "%s", q);
+                        s_last_q_ms = now;
+                        PLOG_I("WORD", "语音查词命中: mode=%d query='%.64s'", wm, q);
+                        fx_event_notify_word_text(q);
+                    }
+                    if (wm) word_mode_set(0); /* 一次性查词，自动退出模式 */
+                }
+            }
+        }
+        if (wm || hit) {
+            app->ignore_tts_audio = 1;
+            if (strcmp(type_str, "llm") == 0 || strcmp(type_str, "tts") == 0 ||
+                strcmp(type_str, "stt") == 0)
+                return;
+        }
+    }
 
     if (strcmp(type_str, "hello") == 0)
     {

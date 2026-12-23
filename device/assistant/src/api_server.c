@@ -228,6 +228,17 @@ void fx_event_notify_word(const char *word)
     write_file_atomic("/tmp/fx_event", buf, len);
 }
 
+/* T5.12-P8：语音查词文本事件，支持 UTF-8 中文（如「你好」），stub 侧翻译+查词 */
+void fx_event_notify_word_text(const char *text)
+{
+    if (!text || !text[0]) return;
+    char buf[256];
+    int len = snprintf(buf, sizeof(buf), "word_text %llu %.160s\n",
+                       (unsigned long long)vol_now_ms(), text);
+    if (len > 0 && len < (int)sizeof(buf))
+        write_file_atomic("/tmp/fx_event", buf, len);
+}
+
 /* 提示音人声防 ASR 自激：stub 起播时写 /tmp/fx_guard "<1|0> <单调时钟ms>"。
  * 播放中(4.6s 窗口)或播完 1.2s 冷却期内忽略唤醒，借鉴 xiaozhi-1x/use_limit.c
  * 2026-08-31 提示音自触发死循环教训。 */

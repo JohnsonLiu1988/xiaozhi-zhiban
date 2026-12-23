@@ -37,7 +37,7 @@ extern int applib_unregister_app(const char *appname);
 #define SUBTITLE_MAX 240
 #define SUB_PX_DEFAULT 24
 #define BG_DIR "/var/upgrade/background"
-#define STUB_VERSION "1.8.3" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
+#define STUB_VERSION "1.9.0" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
 
@@ -1210,10 +1210,13 @@ static void screen_off_wake_check(void);
 /* T5.12 查词卡前向声明（定义在下，供 wifi_dlg_tick / wifi_hot_tap 引用） */
 static volatile int g_word_active = 0;
 static int g_word_input_active = 0;
+static int g_word_voice_wait = 0;
 static int g_word_input_upper = 0;
 static char g_word_input_buf[40] = "";
+static char g_word_query_src[64] = ""; /* 语音查词原始中文，如「你好」 */
 static int g_dash_word_x0 = 0, g_dash_word_y0 = 0, g_dash_word_x1 = 0, g_dash_word_y1 = 0;
 static int g_word_chg_x0 = 0, g_word_chg_y0 = 0, g_word_chg_x1 = 0, g_word_chg_y1 = 0;
+static int g_word_voice_x0 = 0, g_word_voice_y0 = 0, g_word_voice_x1 = 0, g_word_voice_y1 = 0;
 static void word_card_tap(int x, int y);
 static void word_lookup_start(const char *word);
 static volatile int g_sub_dirty = 0;
@@ -3789,10 +3792,71 @@ static void url_encode(const char *s, char *out, int n)
     out[k] = 0;
 }
 
+/* 中文语音查词：有道 suggest 返回首个英文释义（如「你好」→ "hello; hi"） */
+static int suggest_to_english(const char *zh, char *out, size_t out_n)
+{
+    char enc[256], url[512], resp[4096] = "";
+    url_encode(zh, enc, sizeof(enc));
+    snprintf(url, sizeof(url),
+             "http://dict.youdao.com/suggest?num=2&doctype=json&q=%s", enc);
+    char cmd[640];
+    snprintf(cmd, sizeof(cmd), "wget -q -O - -T 6 '%s' 2>/dev/null", url);
+    FILE *fp = popen(cmd, "r");
+    if (fp) {
+        size_t n = fread(resp, 1, sizeof(resp) - 1, fp);
+        resp[n] = 0;
+        pclose(fp);
+    }
+    char explain[160] = "";
+    if (!json_str(resp, "explain", explain, sizeof(explain))) return 0;
+    /* 取 explain 里首个纯字母英文单词（跳过 "int." 等词性前缀） */
+    const char *p = explain;
+    while (*p) {
+        if ((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z')) {
+            size_t k = 0;
+            while (p[k] && ((p[k] >= 'a' && p[k] <= 'z') || (p[k] >= 'A' && p[k] <= 'Z')) &&
+                   k < out_n - 1) {
+                out[k] = (char)((p[k] >= 'A' && p[k] <= 'Z') ? p[k] - 'A' + 'a' : p[k]);
+                k++;
+            }
+            out[k] = 0;
+            if (k >= 2) return 1;
+            p += k;
+        } else p++;
+    }
+    return 0;
+}
+
 static void *word_query_thread(void *arg)
 {
     char *word = (char *)arg;
-    char enc[96], url[512], resp[4096] = "";
+    char enc[256], url[512], resp[4096] = "";
+    /* 含中文（UTF-8 >= 0x80）先经有道 suggest 翻成英文单词 */
+    int has_zh = 0;
+    for (const unsigned char *p = (const unsigned char *)word; *p; p++)
+        if (*p >= 0x80) { has_zh = 1; break; }
+    if (has_zh) {
+        char en[64] = "";
+        if (suggest_to_english(word, en, sizeof(en))) {
+            logmsg("word translated zh='%s' -> en='%s'", word, en);
+            snprintf(g_word_query_src, sizeof(g_word_query_src), "%s", word);
+            free(word);
+            word = strdup(en);
+            if (!word) { g_word_busy = 0; word_state_write("FAIL"); return NULL; }
+        } else {
+            logmsg("word translate fail zh='%s'", word);
+            snprintf(g_word_text, sizeof(g_word_text), "%s", word);
+            snprintf(g_word_us, sizeof(g_word_us), "--");
+            snprintf(g_word_uk, sizeof(g_word_uk), "--");
+            g_word_def[0] = 0;
+            word_state_write("FAIL");
+            g_word_busy = 0;
+            free(word);
+            return NULL;
+        }
+    } else {
+        g_word_query_src[0] = 0;
+    }
     url_encode(word, enc, sizeof(enc));
     /* dicts 参数固定，URL-encode 后作为查询串 */
     snprintf(url, sizeof(url),
@@ -3836,12 +3900,33 @@ static void *word_query_thread(void *arg)
     return NULL;
 }
 
+/* 与 sair 共享的语音查词模式开关：1=只说要查的词，不进语音助手对话 */
+static void word_mode_file(int on)
+{
+    FILE *fp = fopen("/tmp/fx_word_mode", "w");
+    if (fp) { fprintf(fp, "%d\n", on ? 1 : 0); fclose(fp); }
+}
+
+static void word_voice_start(void)
+{
+    g_word_active = 1;
+    g_word_voice_wait = 1;
+    g_word_input_active = 0;
+    g_word_until_ms = mono_ms() + 60000; /* 等用户唤醒说话，给足 60s */
+    g_native_dialog_active = 1;
+    word_mode_file(1);
+    word_state_write("VOICE_WAIT");
+    logmsg("word voice mode on (wait ASR)");
+}
+
 static void word_lookup_start(const char *word)
 {
     /* NULL = 从设置中心入口打开，复用最近查过的词，默认 hello */
     if (!word || !word[0]) word = g_word_text[0] ? g_word_text : "hello";
     g_word_active = 1;
+    g_word_voice_wait = 0;
     g_word_input_active = 0;
+    word_mode_file(0);
     g_word_until_ms = mono_ms() + WORD_CARD_MS;
     g_native_dialog_active = 1; /* 视为活动，查词卡期间不熄屏 */
     snprintf(g_word_text, sizeof(g_word_text), "%s", word);
@@ -3871,8 +3956,10 @@ static void word_card_close(const char *why)
     if (!g_word_active) return;
     g_word_active = 0;
     g_word_input_active = 0;
+    g_word_voice_wait = 0;
     g_word_until_ms = 0;
     g_native_dialog_active = 0;
+    word_mode_file(0);
     word_state_write("CLOSED");
     logmsg("word card close (%s)", why);
 }
@@ -3989,9 +4076,38 @@ static void word_input_tap(int x, int y)
     }
 }
 
+/* 语音查词等待态：提示用户只说要查的内容（如「你好」），由 sair 拦截 ASR 后转发 */
+static void word_voice_draw(void)
+{
+    uint16_t bg = g_ui_theme ? 0xEF7D : 0x0000;
+    uint16_t card = g_pal.card, edge = g_pal.edge, ink = g_pal.ink;
+    uint16_t muted = g_pal.muted, accent = g_pal.accent;
+    fb_fill(bg);
+    g_draw_shadow = 0;
+    const int X = 40, Y = 40, W = 720, H = 400;
+    ui_card(X, Y, W, H, card, edge);
+    fb_rect(X + 1, Y + 1, W - 2, 3, accent);
+    fb_subtitle(X + 30, Y + 18, 240, 1, accent, 18, "查单词");
+    fb_rect(X + 30, Y + 54, W - 60, 1, edge);
+    g_word_chg_x0 = X + W - 170; g_word_chg_y0 = Y + 10;
+    g_word_chg_x1 = X + W - 76;  g_word_chg_y1 = Y + 52;
+    ui_card(g_word_chg_x0, g_word_chg_y0, 94, 42, g_pal.topbar, accent);
+    fb_text_box(g_word_chg_x0, g_word_chg_y0, 94, 42, accent, 16, "换词");
+    g_word_close_x0 = X + W - 62; g_word_close_y0 = Y + 10;
+    g_word_close_x1 = X + W - 10; g_word_close_y1 = Y + 52;
+    fb_text_box(g_word_close_x0, g_word_close_y0, 52, 42, muted, 18, "X");
+
+    fb_icon_v(UI_W / 2 - 32, Y + 92, 64, accent, IC_MIC);
+    fb_text_box(X + 40, Y + 186, W - 80, 40, ink, 24, "请说出要查的内容");
+    fb_text_box(X + 40, Y + 236, W - 80, 32, accent, 20, "例如：你好");
+    fb_subtitle(X + 40, Y + 300, W - 80, 1, muted, 15, "唤醒后直接说单词或中文，说完自动查询");
+    fb_subtitle(X + 40, Y + 338, W - 80, 1, muted, 15, "也可说：你好，用英语怎么说");
+}
+
 static void word_card_draw(void)
 {
     if (g_word_input_active) { word_input_draw(); return; }
+    if (g_word_voice_wait) { word_voice_draw(); return; }
     uint16_t bg = g_ui_theme ? 0xEF7D : 0x0000;
     uint16_t card = g_pal.card, edge = g_pal.edge, ink = g_pal.ink;
     uint16_t muted = g_pal.muted, accent = g_pal.accent;
@@ -4002,9 +4118,13 @@ static void word_card_draw(void)
     const int X = 40, Y = 40, W = 720, H = 400;
     ui_card(X, Y, W, H, card, edge);
     fb_rect(X + 1, Y + 1, W - 2, 3, accent); /* 顶部强调条 */
-    /* 顶栏：标题 + 分隔线 + 关闭 */
+    /* 顶栏：标题 + 分隔线 + 语音/换词/关闭 */
     fb_subtitle(X + 30, Y + 18, 240, 1, accent, 18, "查单词");
     fb_rect(X + 30, Y + 54, W - 60, 1, edge);
+    g_word_voice_x0 = X + W - 282; g_word_voice_y0 = Y + 10;
+    g_word_voice_x1 = X + W - 186; g_word_voice_y1 = Y + 52;
+    ui_card(g_word_voice_x0, g_word_voice_y0, 96, 42, g_pal.topbar, accent);
+    fb_text_box(g_word_voice_x0, g_word_voice_y0, 96, 42, accent, 16, "语音");
     g_word_chg_x0 = X + W - 170; g_word_chg_y0 = Y + 10;
     g_word_chg_x1 = X + W - 76;  g_word_chg_y1 = Y + 52;
     ui_card(g_word_chg_x0, g_word_chg_y0, 94, 42, g_pal.topbar, accent);
@@ -4019,6 +4139,12 @@ static void word_card_draw(void)
     if (tw > W - 80) { sc = 3; tw = (int)strlen(g_word_text) * 6 * sc - sc; }
     if (tw > W - 80) tw = W - 80;
     fb_ascii(X + (W - tw) / 2, Y + 70, sc, ink, g_word_text);
+
+    if (g_word_query_src[0]) {
+        char src[96];
+        snprintf(src, sizeof(src), "语音输入: %s -> %s", g_word_query_src, g_word_text);
+        fb_subtitle(X + 40, Y + 102, W - 80, 1, accent, 14, src);
+    }
 
     /* 中文释义（1-2 行，gb2312 字库直接渲染） */
     if (g_word_def[0])
@@ -4181,8 +4307,15 @@ static void word_card_tap(int x, int y)
 {
     g_word_until_ms = mono_ms() + WORD_CARD_MS; /* 有操作续期 */
     if (g_word_input_active) { word_input_tap(x, y); return; }
+    if (x >= g_word_voice_x0 && x <= g_word_voice_x1 &&
+        y >= g_word_voice_y0 && y <= g_word_voice_y1) {
+        word_voice_start();
+        return;
+    }
     if (x >= g_word_chg_x0 && x <= g_word_chg_x1 &&
         y >= g_word_chg_y0 && y <= g_word_chg_y1) {
+        g_word_voice_wait = 0;
+        word_mode_file(0);
         g_word_input_active = 1;
         snprintf(g_word_input_buf, sizeof(g_word_input_buf), "%s", g_word_text);
         logmsg("word input page opened (seed=%s)", g_word_input_buf);
@@ -4242,6 +4375,17 @@ static void fx_event_poll(void)
             int fd = open("/var/upgrade/.word_req", O_WRONLY | O_CREAT | O_TRUNC, 0644);
             if (fd >= 0) { write(fd, w, strlen(w)); close(fd); }
             word_lookup_start(w); /* 启动异步查词 + 显示结果卡 */
+        }
+    } else if (strcmp(ev, "word_text") == 0) {
+        /* T5.12-P8：sair 语音查词转发的 UTF-8 文本（「你好」或「你好用英语怎么说」提取后） */
+        char *txt = strchr(line, ' ');
+        if (txt) txt = strchr(txt + 1, ' ');
+        if (txt && txt[1]) {
+            txt++;
+            /* 去掉尾部换行 */
+            char *nl = strchr(txt, '\n'); if (nl) *nl = 0;
+            logmsg("voice word text: %s", txt);
+            word_lookup_start(txt);
         }
     } else if (strcmp(ev, "sub_test") == 0) {
         /* 调试/回归入口：sub_test <ts> <UTF-8 文本> 注入字幕，验证 24px 中英混排 */
