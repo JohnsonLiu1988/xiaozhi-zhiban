@@ -421,10 +421,16 @@ S1 绘制原语 ──▶ S2 设置中心 ──▶ S3 设置项接线 ──▶
 
 - **2.2.4 内容收敛 + 暗夜主题**（用户 4 项反馈）：①删除「点按认汉字」「点按查词 听发音」冗余副标题；②恢复「距春节」与「距放寒假/暑假」双倒计时（胶囊改两行：SSID/电量 · 距春节/距寒暑假，避开小熊插画）；③`DASH_SHOW_SUBTITLE 0` 暂隐藏语音助手播报字幕（保留居中胶囊代码，改 1 即恢复）；④新增第三档 `theme dark` 暗夜主题（夜空插画 `bg_dark.bmp` + 青色发光暗色圆形图标 + `PAL_DARK` 调色板），设置中心主题切换改为「明亮插画 → 暗夜 → 纸白」三档循环，默认仍为明亮插画。
 - **2.2.5 空间优化**：明亮版 `bg.bmp` 也改 16bit RGB565（视觉无损，省 384KB），并修正三档主题日志；设备可用空间回升至 598KB（94%）。
+- **2.2.6/2.2.7 三档切换实测修复**：修正 `theme switched to` 日志在暗夜时误写 paper；纸白主题时钟曾尝试 8 方向深墨描边，因逐像素 alpha 混合过重导致绘制中途抓帧撕裂，改为纸白主题直接单色深墨着色（与日期同色，单次混合零额外开销）。
 
-### 3. 验收（设备 2.2.5）
-- 真机抓帧：`T5.13-dash-card-v1/v2/v3.png`（迭代过程）、`T5.13-dash-card-light-225.png`（明亮最终版）、`T5.13-dash-card-dark.png`（暗夜版）。时钟/日期/胶囊/图标风格统一无毛刺，双倒计时完整，字幕隐藏生效（注入 `sub_test` 不显示）。
-- 新热区点击：`(250,290)` → `lit app opened`；`(520,290)` → `word app opened` + `word query ok hello`；`theme dark` 热切换 → `background loaded bg_dark.bmp bpp=16`；crash 0、`.b_boot_crash_count=0`，空间 94%（598KB 可用）。
-- CI 51245644405 / 51246391975 / 51248092715 / 51248585451 / 51250366815 / 51251065990，静态验证 17 PASS / 0 FAIL；`dash_assets.h` 纳入 SOURCE_MD5。
+### 3. 验收（设备 2.2.7）
+- **三档主题切换实测**（通过设置中心「外观主题」卡 `(200,416)` 完整循环，见 `T5.13-theme-graphite.png` / `T5.13-theme-dark.png` / `T5.13-theme-paper.png`）：
+  - `graphite 明亮插画` → `bg.bmp` 16bit 青蓝天空 + 橙/青图标 + 白色时钟/日期；
+  - `dark 暗夜` → `bg_dark.bmp` 16bit 夜空月亮 + 青色发光暗色图标 + 白色时钟/日期；
+  - `paper 纸白` → 程序化浅灰渐变 + 橙/青图标 + 深墨时钟/日期（2.2.7 修复，对比清晰）；
+  - 日志 `theme switched to dark/paper/graphite` 均正确，回到默认 `graphite`。
+- 真机抓帧：`T5.13-dash-card-v1/v2/v3.png`（迭代过程）、`T5.13-dash-card-light-225.png` / `T5.13-dash-card-dark.png`。时钟/日期/胶囊/图标风格统一无毛刺，双倒计时完整，字幕隐藏生效（注入 `sub_test` 不显示）。
+- 新热区点击：`(250,290)` → `lit app opened`；`(520,290)` → `word app opened` + `word query ok hello`；crash 0、`.b_boot_crash_count=0`，空间 94%（564KB 可用）。
+- CI 51245644405 / 51246391975 / 51248092715 / 51248585451 / 51250366815 / 51251065990 / 51252116900 / 51252608096，静态验证 17 PASS / 0 FAIL；`dash_assets.h` 纳入 SOURCE_MD5。
 
-**已知限制**：纸白主题 `bg_render()` 仍走程序化浅灰渐变、不读 `bg.bmp`，白色时钟/文字在浅底上对比不足（需切石墨/暗夜主题或后续适配）；重启瞬间 `wlan0/operstate` 未 up 时 SSID 胶囊短时显示 `DOWN`，连上后自动恢复；字幕当前隐藏（`DASH_SHOW_SUBTITLE 0`），恢复时需重新评估与卡片文案的字库一致性。
+**已知限制**：纸白主题仍走程序化浅灰渐变、不读插画 `bg.bmp`（如需纸白版专属插画可后续补）；重启瞬间 `wlan0/operstate` 未 up 时 SSID 胶囊短时显示 `DOWN`，连上后自动恢复；字幕当前隐藏（`DASH_SHOW_SUBTITLE 0`），恢复时需重新评估与卡片文案的字库一致性。
