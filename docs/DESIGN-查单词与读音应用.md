@@ -246,3 +246,13 @@ T5.12 全部完成（P1–P9），设备 1.9.5 / sair 4.1.6-dev.244。截图归�
 **改动**：`ipa_24.bin`（GBF2 24px，160 字形）已覆盖 ASCII 0x20–0x7E，包含 `[` `]`，无需扩字库。`word_card_draw()` 新增 `word_wrap_ipa()`：对 `g_word_us` / `g_word_uk` 剥离首尾已有方括号与空格后统一输出 `[%s]`，空音标不绘制（避免出现裸 `[]`），再交给 `fb_ipa_text()` 用 24px 印刷体渲染。
 
 **验收（设备 2.3.32）**：`/tmp/fx_event "word <ts> hello"` 触发查词，日志 `word query ok word=hello us=həˈloʊ uk=həˈləʊ`；抓帧 `docs/screenshots/T5.24-word-ipa-brackets-light.png` 确认显示 `[həˈloʊ]` 与 `[həˈləʊ]`，方括号与 IPA 字形同族、无乱码与重叠。CI 51312205071，静态 17 PASS / 0 FAIL；crash 0，空间 97%（258.5KB 可用）。
+
+---
+
+## §T5.25 IPA 方括号底边裁切修正（2.3.33）
+
+**现象**：T5.24 上线后用户指出 `[]` 视角上下坠、下面一点像被遮挡。放大真机抓帧并实测 `ipa_24.bin` 位图边界确认：`[` `]` 墨迹 `y=5..23`，而字母 `h/l` 为 `y=5..21`、`ə/o/ʊ` 为 `y=10..21`；Arial Unicode 方括号在 `anchor="mm"` 下墨心比锚点低 3.5px，真实 22px 字形底部被 24px 画布裁掉 2px（底边贴死 y=23）。
+
+**改动**：`device/launcher-stub/gen_ipafont.py` 对 `[` `]` 单独 `dy=-3`，重新生成 `ipa_24.bin`（12824 B / 160 字形，md5 `50399ceb`），同步部署至 `/var/upgrade/background/ipa_24.bin`。修正后方括号完整 22px 落在 `y=2..23`，相对字母顶(5)/底(21)上下各伸出 3px/2px，对称且无裁切。
+
+**验收（设备 2.3.33）**：抓帧 `docs/screenshots/T5.25-word-ipa-brackets-fixed.png` 确认 `[həˈloʊ]` / `[həˈləʊ]` 上下横勾完整、与 IPA 字母基线一致；CI 51314000220，静态 17 PASS / 0 FAIL；crash 0。
