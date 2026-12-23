@@ -38,7 +38,7 @@ extern int applib_unregister_app(const char *appname);
 #define SUBTITLE_MAX 240
 #define SUB_PX_DEFAULT 24
 #define BG_DIR "/var/upgrade/background"
-#define STUB_VERSION "2.2.7"
+#define STUB_VERSION "2.2.8"
 #define DASH_SHOW_SUBTITLE 0 /* 卡片式 dashboard 暂隐藏语音助手播报字幕；改 1 恢复居中字幕胶囊 */ /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
@@ -1434,9 +1434,9 @@ static void status_volume(char *out, int n)
     else snprintf(out, n, "VOL:%d", v);
 }
 
-/* ---- Background image: /var/upgrade/background/bg.bmp (800x480 24/32bpp BMP) ----
- * mmap 读取避免占堆内存；每秒检查文件 mtime，面板上传/删除后自动切换，
- * 文件不存在或格式不支持时回退默认深色背景。
+/* ---- Background images: bg.bmp / bg_dark.bmp / saver/*.bmp (16/24/32bpp BMP) ----
+ * 三槽各自 mmap 常驻、按 mtime 原子热重载；主题切换只换指针，无背景空窗，
+ * 文件暂时不可读时保留上一份有效图。
  * 2026-12-22：从 /mnt/card/background 迁到 /var/upgrade/background——
  * 本设备 mmc0 是 SDIO WiFi 模块（无存储卡），/mnt/card 只是 nand0p5 的 bind mount、
  * reboot 即丢失；/var/upgrade 是持久分区，主题/背景/待机配置放这里才可靠。 */
@@ -1445,8 +1445,18 @@ static void status_volume(char *out, int n)
 /* 屏保照片轮播目录：面板上传 800x480 BMP，launcher 进入屏保时按文件名序轮播 */
 #define SAVER_DIR BG_DIR "/saver"
 #define SAVER_MAX 64
-static void *g_bg_map = NULL;
-static char g_bg_cur[160] = "";
+/* 明亮/暗夜/屏保三槽各自 mmap 常驻：主题切换只换指针，零 I/O、零背景空窗。
+ * 每个槽原子重载：先加载并校验新图成功，才释放旧图；失败则保留上一份有效图。 */
+struct bg_slot {
+    uint8_t *map;
+    size_t map_size;
+    const uint8_t *px;
+    int w, h, bpp, topdown, stride;
+    off_t mtime, size;
+    char path[160];
+};
+static struct bg_slot g_slot_light, g_slot_dark, g_slot_saver;
+static struct bg_slot *g_bg = &g_slot_light;
 static char g_saver_names[SAVER_MAX][64];
 static int g_saver_count = 0;
 static int g_saver_idx = 0;
@@ -1454,13 +1464,8 @@ static int g_saver_sec = 30;
 static int g_saver_rand = 0; /* 0=顺序(按文件名) 1=随机 */
 static time_t g_saver_last = 0;
 static char g_saver_path[160];
-static size_t g_bg_map_size = 0;
-static const uint8_t *g_bg_px = NULL;
-static int g_bg_w = 0, g_bg_h = 0, g_bg_bpp = 0, g_bg_topdown = 0, g_bg_stride = 0;
-static off_t g_bg_mtime = 0;
-static off_t g_bg_size = -1;
 
-static int bg_active(void) { return g_bg_map != NULL; }
+static int bg_active(void) { return g_bg && g_bg->map != NULL; }
 
 static uint32_t rd32le(const uint8_t *p)
 {
@@ -1474,16 +1479,18 @@ static int rd16le(const uint8_t *p)
     return (int)p[0] | ((int)p[1] << 8);
 }
 
-static void bg_unload(void)
+static void bg_slot_unload(struct bg_slot *s)
 {
-    if (g_bg_map) {
-        munmap(g_bg_map, g_bg_map_size);
-        g_bg_map = NULL;
+    if (s->map) {
+        munmap(s->map, s->map_size);
+        s->map = NULL;
     }
-    g_bg_map_size = 0;
-    g_bg_px = NULL;
-    g_bg_cur[0] = 0;
-    g_bg_w = g_bg_h = g_bg_bpp = g_bg_stride = 0;
+    s->map_size = 0;
+    s->px = NULL;
+    s->path[0] = 0;
+    s->w = s->h = s->bpp = s->topdown = s->stride = 0;
+    s->mtime = 0;
+    s->size = -1;
 }
 
 static void bg_mkdir_if_card(void)
@@ -1556,27 +1563,20 @@ static void saver_rescan(void)
     }
 }
 
-static void bg_reload_if_changed(const char *path)
+/* 单槽原子重载：先 mmap+校验到局部变量，全部通过才替换；失败保留上一份有效图 */
+static void bg_slot_reload(struct bg_slot *s, const char *path)
 {
     struct stat st;
-    if (stat(path, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 54) {
-        if (g_bg_map && strcmp(g_bg_cur, path) == 0) {
-            bg_unload();
-            g_bg_size = -1;
-            logmsg("background absent, use default");
-        }
+    if (stat(path, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 54) return;
+    if (s->map && strcmp(s->path, path) == 0 && st.st_mtime == s->mtime && st.st_size == s->size)
         return;
-    }
-    if (g_bg_map && strcmp(g_bg_cur, path) == 0 && st.st_mtime == g_bg_mtime && st.st_size == g_bg_size)
-        return;
-    bg_unload();
     int fd = open(path, O_RDONLY);
-    if (fd < 0) { g_bg_size = -1; return; }
+    if (fd < 0) return;
     void *m = mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
     close(fd);
-    if (m == MAP_FAILED) { g_bg_size = -1; logmsg("background mmap fail errno=%d", errno); return; }
+    if (m == MAP_FAILED) { logmsg("background mmap fail %s errno=%d", path, errno); return; }
     const uint8_t *p = (const uint8_t *)m;
-    if (memcmp(p, "BM", 2) != 0) { munmap(m, (size_t)st.st_size); g_bg_size = -1; return; }
+    if (memcmp(p, "BM", 2) != 0) { munmap(m, (size_t)st.st_size); return; }
     uint32_t data_off = rd32le(p + 10);
     uint32_t dib = rd32le(p + 14);
     int32_t w = (int32_t)rd32le(p + 18);
@@ -1589,19 +1589,35 @@ static void bg_reload_if_changed(const char *path)
     int stride = ((w * bytes + 3) & ~3);
     if (dib < 40 || w <= 0 || h <= 0 || (bpp != 16 && bpp != 24 && bpp != 32) || comp != 0 ||
         data_off < 54 || (uint64_t)data_off + (uint64_t)stride * (uint64_t)h > (uint64_t)st.st_size) {
-        logmsg("background bad bmp w=%d h=%d bpp=%d comp=%u size=%lld", w, h, bpp, comp, (long long)st.st_size);
+        logmsg("background bad bmp %s w=%d h=%d bpp=%d comp=%u size=%lld",
+               path, w, h, bpp, comp, (long long)st.st_size);
         munmap(m, (size_t)st.st_size);
-        g_bg_size = -1;
         return;
     }
-    g_bg_map = m;
-    g_bg_map_size = (size_t)st.st_size;
-    g_bg_px = p + data_off;
-    g_bg_w = w; g_bg_h = h; g_bg_bpp = bpp; g_bg_topdown = topdown; g_bg_stride = stride;
-    g_bg_mtime = st.st_mtime;
-    g_bg_size = st.st_size;
-    snprintf(g_bg_cur, sizeof(g_bg_cur), "%s", path);
-    logmsg("background loaded %s w=%d h=%d bpp=%d topdown=%d size=%lld", path, w, h, bpp, topdown, (long long)st.st_size);
+    /* 校验通过，原子替换 */
+    if (s->map) munmap(s->map, s->map_size);
+    s->map = (uint8_t *)m;
+    s->map_size = (size_t)st.st_size;
+    s->px = p + data_off;
+    s->w = w; s->h = h; s->bpp = bpp; s->topdown = topdown; s->stride = stride;
+    s->mtime = st.st_mtime;
+    s->size = st.st_size;
+    snprintf(s->path, sizeof(s->path), "%s", path);
+    logmsg("background loaded %s w=%d h=%d bpp=%d topdown=%d size=%lld",
+           path, w, h, bpp, topdown, (long long)st.st_size);
+}
+
+/* 明亮/暗夜/屏保三槽各自常驻；主题切换只换 g_bg 指针，零 I/O、零背景空窗 */
+static void bg_reload_if_changed(const char *saver_path)
+{
+    bg_slot_reload(&g_slot_light, BG_PATH);
+    bg_slot_reload(&g_slot_dark, BG_DARK_PATH);
+    if (saver_path && saver_path[0]) {
+        bg_slot_reload(&g_slot_saver, saver_path);
+        g_bg = &g_slot_saver;
+    } else {
+        g_bg = (g_ui_theme == 2) ? &g_slot_dark : &g_slot_light;
+    }
 }
 
 /* 整屏绘制背景(横屏逻辑 800x480 -> 物理 fb 旋转)，无背景时填充默认色 */
@@ -1630,16 +1646,16 @@ static void bg_render(void)
         }
         return;
     }
-    if (!g_bg_map || !g_bg_px) { fb_fill(0x0841); return; }
-    int bytes = g_bg_bpp / 8;
+    if (!g_bg || !g_bg->map || !g_bg->px) { fb_fill(0x0841); return; }
+    int bytes = g_bg->bpp / 8;
     for (int y = 0; y < UI_H; y++) {
-        int sy = (g_bg_h == UI_H) ? y : (int)((long long)y * g_bg_h / UI_H);
-        const uint8_t *row = g_bg_px + (off_t)(g_bg_topdown ? sy : (g_bg_h - 1 - sy)) * g_bg_stride;
+        int sy = (g_bg->h == UI_H) ? y : (int)((long long)y * g_bg->h / UI_H);
+        const uint8_t *row = g_bg->px + (off_t)(g_bg->topdown ? sy : (g_bg->h - 1 - sy)) * g_bg->stride;
         int px = FB_PHYS_W - 1 - y;
         for (int x = 0; x < UI_W; x++) {
-            int sx = (g_bg_w == UI_W) ? x : (int)((long long)x * g_bg_w / UI_W);
+            int sx = (g_bg->w == UI_W) ? x : (int)((long long)x * g_bg->w / UI_W);
             const uint8_t *q = row + sx * bytes;
-            uint16_t c = (g_bg_bpp == 16) ? (uint16_t)(q[0] | (q[1] << 8)) :
+            uint16_t c = (g_bg->bpp == 16) ? (uint16_t)(q[0] | (q[1] << 8)) :
                          (uint16_t)(((q[2] & 0xF8) << 8) | ((q[1] & 0xFC) << 3) | (q[0] >> 3));
             g_fb[x * FB_PHYS_W + px] = c;
         }
@@ -2117,7 +2133,7 @@ static void draw_saver(void)
     /* 有屏保照片时直接全屏显示照片（由 bg_reload/ bg_render 负责）；否则退回黑底大时钟。
      * 注意：主背景 bg.bmp 在屏保态也会被 bg_reload 加载，需用 g_saver_count 区分，
      * 否则空目录时屏保会显示无时钟的主背景图。 */
-    if (g_saver_count > 0 && g_bg_map && g_bg_px) {
+    if (g_saver_count > 0 && g_bg == &g_slot_saver && g_bg->map && g_bg->px) {
         bg_render();
         return;
     }
@@ -5395,12 +5411,12 @@ static void draw_ui(void)
     pthread_mutex_unlock(&g_sub_lock);
 
     theme_reload_if_changed();
-    const char *bg_target = (g_ui_theme == 2) ? BG_DARK_PATH : BG_PATH;
+    const char *saver_path = NULL;
     if (g_stby_state == 1 && g_saver_count > 0) {
         snprintf(g_saver_path, sizeof(g_saver_path), "%s/%s", SAVER_DIR, g_saver_names[g_saver_idx]);
-        bg_target = g_saver_path;
+        saver_path = g_saver_path;
     }
-    bg_reload_if_changed(bg_target);
+    bg_reload_if_changed(saver_path);
     if (g_stby_state == 1) {
         draw_saver();
         goto present;
