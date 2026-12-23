@@ -38,7 +38,7 @@ extern int applib_unregister_app(const char *appname);
 #define SUBTITLE_MAX 240
 #define SUB_PX_DEFAULT 24
 #define BG_DIR "/var/upgrade/background"
-#define STUB_VERSION "2.2.2" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
+#define STUB_VERSION "2.2.3" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
 
@@ -5448,19 +5448,19 @@ static void draw_ui(void)
         g_dash_word_x1 = cx[1] + 70; g_dash_word_y1 = IY + 88;
     }
 
-    /* 字幕区：卡片下方黑底 y=424..474 居中圆角胶囊；24px 独立中英混排字库 */
+    /* 字幕区：卡片下方黑底 y=424..470 居中圆角胶囊；固定 24px 避免旧 theme.txt sub=42 溢出 */
     if (sub_n > 0) {
-        int px = zone_scale(Z_SUB);
+        int px = 24;
         int s_ascii = (px + 3) / 7;
         if (s_ascii < 1) s_ascii = 1;
         int lh = sub_line_h(px);
-        int top = 428, bottom = 472;
+        int top = 424 + (46 - lh) / 2, bottom = 470;
         int max_lines = (bottom - top) / lh;
         if (max_lines < 1) max_lines = 1;
         zone_apply(Z_SUB);
         uint16_t c = zone_color(Z_SUB);
-        fb_round_rect(140, 424, 520, 50, 16, 0x3CBB);
-        fb_round_rect(142, 426, 516, 46, 14, 0x1148);
+        fb_round_rect(140, 424, 520, 46, 16, 0x3CBB);
+        fb_round_rect(142, 426, 516, 42, 14, 0x1148);
         int total = 0;
         for (int i = 0; i < sub_n; i++)
             total += sub_flow_ex(160, top, UI_W - 320, bottom, lh, c, px, s_ascii, sub_lines[i], 0, 1 << 30, 1);
