@@ -37,7 +37,7 @@ extern int applib_unregister_app(const char *appname);
 #define SUBTITLE_MAX 240
 #define SUB_PX_DEFAULT 24
 #define BG_DIR "/var/upgrade/background"
-#define STUB_VERSION "1.9.0" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
+#define STUB_VERSION "1.9.1" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
 
@@ -4138,19 +4138,19 @@ static void word_card_draw(void)
     int tw = (int)strlen(g_word_text) * 6 * sc - sc;
     if (tw > W - 80) { sc = 3; tw = (int)strlen(g_word_text) * 6 * sc - sc; }
     if (tw > W - 80) tw = W - 80;
-    fb_ascii(X + (W - tw) / 2, Y + 70, sc, ink, g_word_text);
+    fb_ascii(X + (W - tw) / 2, Y + 82, sc, ink, g_word_text);
 
     if (g_word_query_src[0]) {
         char src[96];
         snprintf(src, sizeof(src), "语音输入: %s -> %s", g_word_query_src, g_word_text);
-        fb_subtitle(X + 40, Y + 102, W - 80, 1, accent, 14, src);
+        fb_subtitle(X + 40, Y + 60, W - 80, 1, accent, 14, src);
     }
 
     /* 中文释义（1-2 行，gb2312 字库直接渲染） */
     if (g_word_def[0])
-        fb_subtitle(X + 40, Y + 122, W - 80, 2, muted, 16, g_word_def);
+        fb_subtitle(X + 40, Y + 128, W - 80, 2, muted, 16, g_word_def);
     else
-        fb_subtitle(X + 40, Y + 122, W - 80, 1, muted, 16,
+        fb_subtitle(X + 40, Y + 128, W - 80, 1, muted, 16,
                     g_word_busy ? "正在查询..." : "");
 
     /* 音标两行：chip 标签「美」「英」+ 24px IPA 字库 */
