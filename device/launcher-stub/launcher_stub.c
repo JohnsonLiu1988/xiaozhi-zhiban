@@ -38,7 +38,7 @@ extern int applib_unregister_app(const char *appname);
 #define SUBTITLE_MAX 240
 #define SUB_PX_DEFAULT 24
 #define BG_DIR "/var/upgrade/background"
-#define STUB_VERSION "2.3.41"
+#define STUB_VERSION "2.3.42"
 #define DASH_SHOW_SUBTITLE 0 /* 卡片式 dashboard 暂隐藏语音助手播报字幕；改 1 恢复居中字幕胶囊 */ /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
@@ -6078,17 +6078,18 @@ static void dash_battery_icon(int x, int y, int pct, uint16_t col)
         fb_rect(x + 3 + k * 3, y + 6, 2, 7, (k < cells) ? fill : 0xBDF7);
 }
 
-/* 统一 2x2 状态胶囊：左 8 + 图标区 20 + 间距 6 = 文字起点 x+34，
- * 四枚胶囊共享同一内边距网格，icon_kind: 0=无 1=WiFi 2=电池 */
+/* 状态胶囊：icon_kind 1=WiFi 2=电池（左 8 + 图标 20 + 间距 6 = 文字起点 x+34）；
+ * 0=纯文案（文字起点 x+11，左右 11px 内边距），四枚胶囊共享左边界 x=104 / 高 28 / 间距 8 网格 */
 static int dash_status_pill(int x, int y, int icon_kind, const char *text,
                             uint16_t bg, uint16_t ink)
 {
-    int w = 34 + dash_text_width(text) + 10;
+    int tw = dash_text_width(text);
+    int w = (icon_kind ? 34 : 11) + tw + 10;
     fb_round_rect(x, y, w, 28, 14, 0xFFFF);
     fb_round_rect(x + 1, y + 1, w - 2, 26, 13, bg);
     if (icon_kind == 1) dash_wifi_icon(x + 8, y + 4, wifi_bars(), 0x1A5F, 0xBDF7);
     else if (icon_kind == 2) dash_battery_icon(x + 8, y + 4, battery_pct(), ink);
-    dash_text(x + 34, y + 4, text, ink, 0);
+    dash_text(x + (icon_kind ? 34 : 11), y + 4, text, ink, 0);
     return w;
 }
 
