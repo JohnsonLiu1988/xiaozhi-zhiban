@@ -38,7 +38,7 @@ extern int applib_unregister_app(const char *appname);
 #define SUBTITLE_MAX 240
 #define SUB_PX_DEFAULT 24
 #define BG_DIR "/var/upgrade/background"
-#define STUB_VERSION "2.3.26"
+#define STUB_VERSION "2.3.27"
 #define DASH_SHOW_SUBTITLE 0 /* 卡片式 dashboard 暂隐藏语音助手播报字幕；改 1 恢复居中字幕胶囊 */ /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
@@ -3908,9 +3908,12 @@ static void tp_press_begin(int lx, int ly)
 
 static void tp_press_end(int lx, int ly)
 {
+    int d2 = (lx - g_tp_start_x) * (lx - g_tp_start_x) +
+             (ly - g_tp_start_y) * (ly - g_tp_start_y);
     g_tp_down = 0; g_tp_pressed = 0; g_tap_dirty = 1;
-    if ((lx - g_tp_start_x) * (lx - g_tp_start_x) +
-        (ly - g_tp_start_y) * (ly - g_tp_start_y) <= TP_TAP_MOVE_MAX * TP_TAP_MOVE_MAX)
+    logmsg("tp end (%d,%d) start=(%d,%d) d2=%d off=%d",
+           lx, ly, g_tp_start_x, g_tp_start_y, d2, screen_is_off());
+    if (d2 <= TP_TAP_MOVE_MAX * TP_TAP_MOVE_MAX)
         wifi_hot_tap((lx + g_tp_start_x) / 2, (ly + g_tp_start_y) / 2);
 }
 
