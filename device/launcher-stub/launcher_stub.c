@@ -34,7 +34,7 @@ extern int applib_unregister_app(const char *appname);
 #define FB_PAN_DISPLAY_IOCTL 0x4606
 #define FB_LCD_ENABLE_IOCTL 0x4611 /* 厂商 swc_enable_lcd(1) 用的开屏 ioctl，参数 0=enable */
 #define SUBTITLE_MAX 240
-#define STUB_VERSION "1.5.10" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
+#define STUB_VERSION "1.6.0" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
 
@@ -734,6 +734,84 @@ static void fb_text_center(int y0, int y1, uint16_t color, int px, const char *s
     fb_subtitle(x, y, w + 4, 1, color, px, s);
 }
 
+/* ---- T5.12-P4 矢量 IPA 音标字形（方案 A：5x7 点阵，UTF-8 解码查表） ----
+ * 设备 gb2312_16.bin 仅 7445 汉字/ASCII，不含 IPA 符号；这里为常见音标手写
+ * 5x7 点阵，复用 fb_ascii_glyph 的缩放/阴影机制，零额外字库文件。 */
+struct ipa_glyph { uint32_t cp; uint8_t rows[7]; };
+static const struct ipa_glyph g_ipa[] = {
+    {0x0259, {0x00,0x0E,0x11,0x1F,0x11,0x0E,0x00}}, /* ə schwa */
+    {0x02C8, {0x04,0x04,0x04,0x04,0x04,0x00,0x00}}, /* ˈ 主重音 */
+    {0x02CC, {0x00,0x00,0x04,0x04,0x04,0x04,0x04}}, /* ˌ 次重音 */
+    {0x028A, {0x0A,0x0A,0x0E,0x11,0x11,0x0E,0x00}}, /* ʊ */
+    {0x026A, {0x04,0x04,0x0C,0x04,0x04,0x04,0x0E}}, /* ɪ */
+    {0x025B, {0x00,0x0E,0x11,0x1F,0x11,0x11,0x00}}, /* ɛ */
+    {0x0254, {0x00,0x0E,0x11,0x11,0x11,0x0E,0x04}}, /* ɔ */
+    {0x00E6, {0x00,0x0E,0x11,0x1F,0x11,0x11,0x13}}, /* æ */
+    {0x03B8, {0x00,0x0E,0x04,0x04,0x04,0x11,0x0E}}, /* θ */
+    {0x00F0, {0x00,0x0E,0x11,0x05,0x11,0x11,0x0E}}, /* ð */
+    {0x0283, {0x00,0x0A,0x0A,0x0A,0x0E,0x04,0x04}}, /* ʃ */
+    {0x0292, {0x00,0x04,0x04,0x0E,0x0A,0x0A,0x0A}}, /* ʒ */
+    {0x014B, {0x00,0x0E,0x11,0x11,0x0F,0x01,0x0E}}, /* ŋ */
+    {0x028C, {0x00,0x0E,0x11,0x11,0x0E,0x04,0x04}}, /* ʌ */
+    {0x0252, {0x00,0x0E,0x11,0x11,0x11,0x0E,0x0C}}, /* ɒ */
+    {0x025C, {0x00,0x0E,0x11,0x04,0x11,0x11,0x0E}}, /* ɜ */
+    {0x0251, {0x00,0x0E,0x04,0x04,0x04,0x04,0x0E}}, /* ɑ */
+    {0x0279, {0x00,0x1E,0x11,0x11,0x1E,0x10,0x10}}, /* ɹ */
+    {0x02B0, {0x0E,0x00,0x00,0x00,0x00,0x00,0x00}}, /* ʰ 送气 */
+    {0x0339, {0x00,0x00,0x00,0x00,0x00,0x00,0x1F}}, /* ̹ 圆唇下标记 */
+    {0x031C, {0x1F,0x00,0x00,0x00,0x00,0x00,0x00}}, /* ̜ 略圆下标记 */
+    {0x02D0, {0x00,0x00,0x0E,0x00,0x00,0x0E,0x00}}, /* ː 长音 */
+    {0x2032, {0x04,0x04,0x04,0x04,0x04,0x00,0x00}}, /* ′ -primary */
+    {0x02BC, {0x04,0x04,0x04,0x0C,0x00,0x00,0x00}}, /* ʼ 喉塞 */
+};
+static const struct glyph *ipa_find(uint32_t cp)
+{
+    /* 复用 g_font 中已覆盖的 ASCII 字符 */
+    if (cp < 128) {
+        for (size_t i = 0; i < sizeof(g_font)/sizeof(g_font[0]); i++)
+            if ((unsigned char)g_font[i].c == cp) return &g_font[i];
+        return NULL;
+    }
+    return NULL; /* IPA 由下方专用绘制处理 */
+}
+static const struct ipa_glyph *ipa_glyph_find(uint32_t cp)
+{
+    for (size_t i = 0; i < sizeof(g_ipa)/sizeof(g_ipa[0]); i++)
+        if (g_ipa[i].cp == cp) return &g_ipa[i];
+    return NULL;
+}
+/* 绘制含 IPA 的 UTF-8 字符串（ASCII 走 g_font，IPA 走 g_ipa，其它跳过）；
+ * 返回像素宽度，便于居中排版。 */
+static int fb_ipa_text(int x, int y, int scale, uint16_t color, const char *s)
+{
+    int cx = x;
+    const unsigned char *p = (const unsigned char *)s;
+    while (*p) {
+        uint32_t cp = 0;
+        int len = 0;
+        if (*p < 0x80) { cp = *p; len = 1; }
+        else if ((*p & 0xE0) == 0xC0 && (p[1] & 0xC0) == 0x80) {
+            cp = ((p[0] & 0x1F) << 6) | (p[1] & 0x3F); len = 2;
+        } else if ((*p & 0xF0) == 0xE0 && (p[1] & 0xC0) == 0x80 && (p[2] & 0xC0) == 0x80) {
+            cp = ((p[0] & 0x0F) << 12) | ((p[1] & 0x3F) << 6) | (p[2] & 0x3F); len = 3;
+        } else { p++; continue; }
+        p += len;
+        if (cp < 128) {
+            const struct glyph *g = ipa_find(cp);
+            if (g) { fb_ascii_glyph(g, cx, y, scale, color); cx += 6 * scale; }
+        } else {
+            const struct ipa_glyph *ig = ipa_glyph_find(cp);
+            if (ig) {
+                struct glyph tmp = {0, {0}};
+                memcpy(tmp.rows, ig->rows, 7);
+                fb_ascii_glyph(&tmp, cx, y, scale, color);
+                cx += 6 * scale;
+            }
+        }
+    }
+    return cx - x;
+}
+
 /* 在指定矩形内水平垂直居中绘制文字（按钮标签用，fb_text_center 是全屏居中） */
 static void fb_text_box(int x, int y, int w, int h, uint16_t color, int px, const char *s)
 {
@@ -927,6 +1005,9 @@ static volatile int g_sair_idle = 1;          /* sair 当前是否 IDLE(状态�
 static int g_sub_n = 0;
 static uint64_t mono_ms(void);
 static void screen_off_wake_check(void);
+/* T5.12 查词卡前向声明（定义在下，供 wifi_dlg_tick / wifi_hot_tap 引用） */
+static volatile int g_word_active = 0;
+static void word_card_tap(int x, int y);
 static volatile int g_sub_dirty = 0;
 static pthread_mutex_t g_sub_lock = PTHREAD_MUTEX_INITIALIZER;
 
@@ -2598,6 +2679,7 @@ static void wifi_dlg_open(void)
 
 static void wifi_dlg_tick(int user_activity)
 {
+    if (g_word_active) return; /* 查词卡接管 g_native_dialog_active，避免误关 */
     if (!g_native_dialog_active) return;
     /* 连接中页面：工作线程完成后跳结果页，忽略用户活动 */
     if (g_wifi_page == 3) {
@@ -3251,6 +3333,8 @@ static void tp_read_absinfo(int fd)
 
 static void wifi_hot_tap(int x, int y)
 {
+    /* 查词结果卡已开：点击交给查词卡分发（美音/英音/关闭） */
+    if (g_word_active) { g_key_evt = 0; word_card_tap(x, y); return; }
     /* 设置中心已开：所有点击交给设置页分发（返回 / WiFi 卡） */
     if (g_settings_active) { g_key_evt = 0; settings_tap(x, y); return; }
     /* WiFi 子页已开：点击交给页面状态机（键盘/列表/按钮）；本次输入已消费，
@@ -3419,6 +3503,219 @@ static void fx_shutdown_screen_only(void)
     logmsg("mcp shutdown screen start (no wav)");
 }
 
+/* ---- T5.12-P3 查单词结果卡（有道 jsonapi + 矢量 IPA 音标 + 美/英音按钮） ----
+ * 数据源：dict.youdao.com/jsonapi?q=<word>&dicts=... 一次返回
+ *   usphone/ukphone（音标）+ usspeech/ukspeech（美/英音参数）。
+ * 网络请求走 detached pthread + 状态文件，不阻塞 ui_thread（沿用 T5.10 模式）。 */
+#define WORD_STATE_PATH "/var/upgrade/.word_state"
+#define WORD_CARD_MS 30000
+static uint64_t g_word_until_ms = 0;
+static char g_word_text[40] = "";
+static char g_word_us[64] = "";
+static char g_word_uk[64] = "";
+static char g_word_us_url[96] = "";
+static char g_word_uk_url[96] = "";
+static int g_word_busy = 0;
+/* 美音/英音按钮热区（逻辑坐标，draw 时更新） */
+static int g_word_us_x0=0,g_word_us_y0=0,g_word_us_x1=0,g_word_us_y1=0;
+static int g_word_uk_x0=0,g_word_uk_y0=0,g_word_uk_x1=0,g_word_uk_y1=0;
+static int g_word_close_x0=0,g_word_close_y0=0,g_word_close_x1=0,g_word_close_y1=0;
+
+static void word_state_write(const char *s)
+{
+    int fd = open(WORD_STATE_PATH, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd >= 0) { write(fd, s, strlen(s)); close(fd); }
+}
+
+/* 极简 JSON 字符串字段提取：找 "key":"value"，支持 \" 转义 */
+static int json_str(const char *j, const char *key, char *out, int n)
+{
+    char pat[48];
+    snprintf(pat, sizeof(pat), "\"%s\"", key);
+    const char *p = strstr(j, pat);
+    if (!p) return 0;
+    p += strlen(pat);
+    while (*p == ' ' || *p == ':' || *p == '\t') p++;
+    if (*p != '"') return 0;
+    p++;
+    int k = 0;
+    while (*p && *p != '"' && k < n - 1) {
+        if (*p == '\\' && p[1]) { p++; }
+        out[k++] = *p++;
+    }
+    out[k] = 0;
+    return k > 0;
+}
+
+/* URL 编码（a-z0-9 原样，其它 %XX） */
+static void url_encode(const char *s, char *out, int n)
+{
+    int k = 0;
+    for (const unsigned char *p = (const unsigned char *)s; *p && k < n - 4; p++) {
+        if ((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') ||
+            (*p >= '0' && *p <= '9') || *p == '-' || *p == '_') out[k++] = (char)*p;
+        else { k += snprintf(out + k, n - k, "%%%02X", *p); }
+    }
+    out[k] = 0;
+}
+
+static void *word_query_thread(void *arg)
+{
+    char *word = (char *)arg;
+    char enc[96], url[512], resp[4096] = "";
+    url_encode(word, enc, sizeof(enc));
+    /* dicts 参数固定，URL-encode 后作为查询串 */
+    snprintf(url, sizeof(url),
+             "http://dict.youdao.com/jsonapi?q=%s&dicts=%%7B%%22count%%22%%3A1%%2C%%22dicts%%22%%3A%%5B%%5B%%22ec%%22%%5D%%5D%%7D",
+             enc);
+    char cmd[640];
+    snprintf(cmd, sizeof(cmd), "wget -q -O - -T 6 '%s' 2>/dev/null", url);
+    FILE *fp = popen(cmd, "r");
+    if (fp) {
+        size_t n = fread(resp, 1, sizeof(resp) - 1, fp);
+        resp[n] = 0;
+        pclose(fp);
+    }
+    char us[64] = "", uk[64] = "", uss[96] = "", uks[96] = "";
+    int ok = json_str(resp, "usphone", us, sizeof(us)) &&
+             json_str(resp, "ukphone", uk, sizeof(uk));
+    if (ok) {
+        json_str(resp, "usspeech", uss, sizeof(uss));
+        json_str(resp, "ukspeech", uks, sizeof(uks));
+        snprintf(g_word_us, sizeof(g_word_us), "%s", us);
+        snprintf(g_word_uk, sizeof(g_word_uk), "%s", uk);
+        snprintf(g_word_us_url, sizeof(g_word_us_url),
+                 "http://dict.youdao.com/dictvoice?audio=%s", uss[0] ? uss : enc);
+        snprintf(g_word_uk_url, sizeof(g_word_uk_url),
+                 "http://dict.youdao.com/dictvoice?audio=%s", uks[0] ? uks : enc);
+        snprintf(g_word_text, sizeof(g_word_text), "%s", word);
+        word_state_write("OK");
+        logmsg("word query ok word=%s us=%s uk=%s", word, us, uk);
+    } else {
+        snprintf(g_word_text, sizeof(g_word_text), "%s", word);
+        snprintf(g_word_us, sizeof(g_word_us), "--");
+        snprintf(g_word_uk, sizeof(g_word_uk), "--");
+        word_state_write("FAIL");
+        logmsg("word query fail word=%s resp_len=%d", word, (int)strlen(resp));
+    }
+    g_word_busy = 0;
+    free(word);
+    return NULL;
+}
+
+static void word_lookup_start(const char *word)
+{
+    if (!word || !word[0]) return;
+    g_word_active = 1;
+    g_word_until_ms = mono_ms() + WORD_CARD_MS;
+    g_native_dialog_active = 1; /* 视为活动，查词卡期间不熄屏 */
+    snprintf(g_word_text, sizeof(g_word_text), "%s", word);
+    g_word_us[0] = g_word_uk[0] = 0;
+    g_word_us_url[0] = g_word_uk_url[0] = 0;
+    if (g_word_busy) return;
+    g_word_busy = 1;
+    word_state_write("LOADING");
+    char *copy = strdup(word);
+    if (!copy) { g_word_busy = 0; word_state_write("FAIL"); return; }
+    pthread_t tid;
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    if (pthread_create(&tid, &attr, word_query_thread, copy) != 0) {
+        g_word_busy = 0;
+        free(copy);
+        word_state_write("FAIL");
+        logmsg("word query thread create failed");
+    }
+    pthread_attr_destroy(&attr);
+}
+
+static void word_card_close(const char *why)
+{
+    if (!g_word_active) return;
+    g_word_active = 0;
+    g_word_until_ms = 0;
+    g_native_dialog_active = 0;
+    word_state_write("CLOSED");
+    logmsg("word card close (%s)", why);
+}
+
+static void word_card_tick(void)
+{
+    if (!g_word_active) return;
+    if (mono_ms() >= g_word_until_ms) word_card_close("timeout");
+}
+
+static void word_card_draw(void)
+{
+    uint16_t bg = g_ui_theme ? 0xEF7D : 0x0000;
+    uint16_t card = g_pal.card, edge = g_pal.edge, ink = g_pal.ink;
+    uint16_t muted = g_pal.muted, accent = g_pal.accent;
+    fb_fill(bg);
+    g_draw_shadow = 0; /* 音标矢量字形与背景直接混合，关阴影避免脏边 */
+
+    /* 主卡片 720x380 居中 */
+    const int X = 40, Y = 50, W = 720, H = 380;
+    ui_card(X, Y, W, H, card, edge);
+    ui_card(X, Y, W, 1, 1, accent);
+    fb_subtitle(X + 30, Y + 22, W - 60, 1, accent, 16, "查单词");
+    /* 右上角关闭按钮 */
+    g_word_close_x0 = X + W - 64; g_word_close_y0 = Y + 10;
+    g_word_close_x1 = X + W - 10; g_word_close_y1 = Y + 54;
+    fb_text_box(g_word_close_x0, g_word_close_y0, 54, 44, muted, 18, "X");
+
+    /* 单词大字（ASCII scale=5，居中） */
+    int sc = 5;
+    int tw = (int)strlen(g_word_text) * 6 * sc - sc;
+    if (tw > W - 60) { sc = 3; tw = (int)strlen(g_word_text) * 6 * sc - sc; }
+    if (tw > W - 60) tw = W - 60;
+    fb_ascii(X + (W - tw) / 2, Y + 72, sc, ink, g_word_text);
+
+    /* 音标两行：美 / 英（IPA 矢量字形，scale=3） */
+    if (g_word_us[0] && g_word_us[0] != '-') {
+        fb_subtitle(X + 40, Y + 180, 60, 1, accent, 18, "美");
+        int w = fb_ipa_text(0, 0, 3, ink, g_word_us);
+        fb_ipa_text(X + 110, Y + 178, 3, ink, g_word_us);
+        (void)w;
+        fb_subtitle(X + 40, Y + 224, 60, 1, accent, 18, "英");
+        fb_ipa_text(X + 110, Y + 222, 3, ink, g_word_uk);
+    } else {
+        fb_text_box(X + 40, Y + 180, W - 80, 70, muted, 18,
+                    g_word_busy ? "查询中..." : "未查到音标");
+    }
+
+    /* 两个发音触摸按钮 */
+    const int BW = 280, BH = 64, BY = Y + 286;
+    g_word_us_x0 = X + 60;         g_word_us_y0 = BY;
+    g_word_us_x1 = g_word_us_x0 + BW; g_word_us_y1 = BY + BH;
+    ui_card(g_word_us_x0, BY, BW, BH, g_pal.topbar, accent);
+    fb_text_box(g_word_us_x0, BY, BW, BH, accent, 20, "美音");
+    g_word_uk_x0 = X + W - 60 - BW; g_word_uk_y0 = BY;
+    g_word_uk_x1 = g_word_uk_x0 + BW; g_word_uk_y1 = BY + BH;
+    ui_card(g_word_uk_x0, BY, BW, BH, g_pal.topbar, accent);
+    fb_text_box(g_word_uk_x0, BY, BW, BH, accent, 20, "英音");
+    (void)ink;
+}
+
+static void word_card_tap(int x, int y)
+{
+    g_word_until_ms = mono_ms() + WORD_CARD_MS; /* 有操作续期 */
+    if (x >= g_word_close_x0 && x <= g_word_close_x1 &&
+        y >= g_word_close_y0 && y <= g_word_close_y1) {
+        word_card_close("close"); return;
+    }
+    if (x >= g_word_us_x0 && x <= g_word_us_x1 &&
+        y >= g_word_us_y0 && y <= g_word_us_y1) {
+        logmsg("word play US: %s", g_word_us_url[0] ? g_word_us_url : "(none)");
+        return;
+    }
+    if (x >= g_word_uk_x0 && x <= g_word_uk_x1 &&
+        y >= g_word_uk_y0 && y <= g_word_uk_y1) {
+        logmsg("word play UK: %s", g_word_uk_url[0] ? g_word_uk_url : "(none)");
+        return;
+    }
+}
+
 static void fx_event_poll(void)
 {
     char line[256];
@@ -3450,9 +3747,9 @@ static void fx_event_poll(void)
         char w[40] = "";
         if (sscanf(line, "%23s %llu %39s", ev, &ts, w) == 3) {
             logmsg("word lookup requested via fx_event: %s", w);
-            /* 写状态文件供面板/测试核对，P3 起由此触发查词结果卡 */
             int fd = open("/var/upgrade/.word_req", O_WRONLY | O_CREAT | O_TRUNC, 0644);
             if (fd >= 0) { write(fd, w, strlen(w)); close(fd); }
+            word_lookup_start(w); /* 启动异步查词 + 显示结果卡 */
         }
     } else if (strcmp(ev, "wifi_test") == 0) {
         /* 测试/自动化入口：wifi_test <ts> <ssid>|<pwd>[|hidden]，绕过触摸跑控制层。
@@ -3615,7 +3912,12 @@ static void draw_ui(void)
     int next_page = 1 - cur_page;
     g_fb = (uint16_t *)((char *)m + next_page * FB_BYTES);
 
-    /* 覆盖层：设置中心 / WiFi 子页，复用本函数双缓冲映射与 present 切页 */
+    /* 覆盖层：查词结果卡 / 设置中心 / WiFi 子页，复用双缓冲映射与 present 切页 */
+    if (g_word_active) {
+        gb_ensure(16);
+        word_card_draw();
+        goto present;
+    }
     if (g_settings_active) {
         gb_ensure(16);
         settings_draw();
@@ -3865,6 +4167,7 @@ static void *ui_thread(void *arg)
          * 否则 60s 后 stub 会自作主张熄屏把弹窗盖掉 */
         int active = vol_evt || key_evt || g_native_dialog_active;
         wifi_dlg_tick(vol_evt || key_evt); /* 只认真实用户输入，避免自身活动标志秒关弹窗 */
+        word_card_tick();           /* T5.12 查词卡超时关闭 */
         settings_tick(key_evt); /* 设置中心超时/短按 HOME 返回（需在 key_evt 定义后） */
         if ((ticks % 5) == 0) {
             char curst[36];
