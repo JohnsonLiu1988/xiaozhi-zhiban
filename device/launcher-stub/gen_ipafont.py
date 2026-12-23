@@ -28,8 +28,11 @@ def gen():
     for cp in CPS:
         im = Image.new("L", (PX, PX), 0)
         try:
-            # 统一居中锚点，重音/下标记号按字符自身字形居中
-            ImageDraw.Draw(im).text((PX // 2, PX // 2), chr(cp), font=f, fill=255, anchor="mm")
+            # 统一居中锚点，重音/下标记号按字符自身字形居中；
+            # T5.25: [] 字形墨心比锚点低 3.5px，默认居中时底边贴 24px 画布被裁；
+            # 上移 3px 后完整 22px 字形落在 y=2..23，与 IPA 字母上下对称且不裁切
+            dy = -3 if chr(cp) in "[]" else 0
+            ImageDraw.Draw(im).text((PX // 2, PX // 2 + dy), chr(cp), font=f, fill=255, anchor="mm")
         except Exception:
             pass
         pxc = im.load()
