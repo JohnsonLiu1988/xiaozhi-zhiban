@@ -37,7 +37,7 @@ extern int applib_unregister_app(const char *appname);
 #define SUBTITLE_MAX 240
 #define SUB_PX_DEFAULT 24
 #define BG_DIR "/var/upgrade/background"
-#define STUB_VERSION "1.9.5" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
+#define STUB_VERSION "1.9.6" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
 
@@ -1633,7 +1633,7 @@ struct zone_cfg {
 };
 static struct zone_cfg g_zone[Z_COUNT] = {
     {"clock",  0x07FF, 0x07FF, 6},
-    {"date",   0x8C71, 0xD69A, 2},
+    {"date",   0x8C71, 0xD69A, 5},
     {"status", 0xBDF7, 0xBDF7, 2},
     {"sub",    0xFFFF, 0xFFFF, 42},
     {"label",  0x4A69, 0xBDF7, 1},
@@ -2172,7 +2172,7 @@ static void hud_draw_wave(const char *st)
         if (fade < 0) fade = 0;
     }
 
-    int step = 12, bw = 8, cy = 254;
+    int step = 12, bw = 8, cy = 292; /* 语音卡 CY1=260 中心 */
     int base_x = 280; /* 语音卡右侧 */
     for (int i = 0; i < 7; i++) {
         int p = (g_wave_phase + i * 2) % 10;
@@ -4499,6 +4499,59 @@ static void fx_draw_overlay(int is_shutdown)
                    is_shutdown ? "再见" : "点按任意触摸区可跳过");
 }
 
+/* ---- Dashboard 倒计时：春节 + 上海中小学寒暑假（沪教委基〔2026〕14号校历）----
+ * 2027 春节 2/6；2027 寒假 1/23~2/21、暑假 7/1~8/31，开学日 2/22、9/1。
+ * 按当前日期自动切换「距放假 / 假期中距开学」，年后更新此处日期即可。 */
+struct cd_item { char label[24]; char value[24]; };
+
+static int days_until_ymd(int y, int m, int d, const struct tm *now)
+{
+    struct tm t = {0}, b = *now;
+    t.tm_year = y - 1900; t.tm_mon = m - 1; t.tm_mday = d;
+    t.tm_hour = 12; t.tm_min = 0; t.tm_sec = 0; t.tm_isdst = -1;
+    b.tm_hour = 12; b.tm_min = 0; b.tm_sec = 0; b.tm_isdst = -1;
+    double diff = difftime(mktime(&t), mktime(&b));
+    return (int)(diff / 86400.0 + (diff >= 0 ? 0.5 : -0.5));
+}
+
+static void countdown_compute(const struct tm *now, struct cd_item *spring, struct cd_item *school)
+{
+    int ds = days_until_ymd(2027, 2, 6, now); /* 2027 农历正月初一 */
+    if (ds > 0)      { snprintf(spring->label, sizeof(spring->label), "距春节");
+                       snprintf(spring->value, sizeof(spring->value), "%d 天", ds); }
+    else if (ds == 0){ snprintf(spring->label, sizeof(spring->label), "今天");
+                       snprintf(spring->value, sizeof(spring->value), "新春快乐"); }
+    else             { snprintf(spring->label, sizeof(spring->label), "春节");
+                       snprintf(spring->value, sizeof(spring->value), "已过"); }
+
+    int dw = days_until_ymd(2027, 1, 23, now); /* 寒假开始 */
+    int dw_end = days_until_ymd(2027, 2, 21, now);
+    int ds_summer = days_until_ymd(2027, 7, 1, now);
+    int ds_end = days_until_ymd(2027, 8, 31, now);
+    if (dw > 0) {
+        /* 寒假前：距放寒假 */
+        snprintf(school->label, sizeof(school->label), "距放寒假");
+        snprintf(school->value, sizeof(school->value), "%d 天", dw);
+    } else if (dw_end >= 0) {
+        /* 寒假中：距开学（2/22） */
+        int open = days_until_ymd(2027, 2, 22, now);
+        snprintf(school->label, sizeof(school->label), "寒假中 距开学");
+        snprintf(school->value, sizeof(school->value), "%d 天", open > 0 ? open : 0);
+    } else if (ds_summer > 0) {
+        /* 春季学期：距放暑假 */
+        snprintf(school->label, sizeof(school->label), "距放暑假");
+        snprintf(school->value, sizeof(school->value), "%d 天", ds_summer);
+    } else if (ds_end >= 0) {
+        /* 暑假中：距开学（9/1） */
+        int open = days_until_ymd(2027, 9, 1, now);
+        snprintf(school->label, sizeof(school->label), "暑假中 距开学");
+        snprintf(school->value, sizeof(school->value), "%d 天", open > 0 ? open : 0);
+    } else {
+        snprintf(school->label, sizeof(school->label), "新学年");
+        snprintf(school->value, sizeof(school->value), "校历待公布");
+    }
+}
+
 static void draw_ui(void)
 {
     static int lcd_on = 0;
@@ -4616,8 +4669,8 @@ static void draw_ui(void)
     int tw = (int)strlen(line) * 6 * sc - sc;
     /* S1 大字号时钟（clock_scale>8）：时钟上移贴顶，日期下移到时钟下方，避免重叠 */
     int big_clock = (sc > 8);
-    int clock_y = big_clock ? 8 : 36;
-    int date_y  = big_clock ? (8 + 7 * sc + 6) : 100;
+    int clock_y = big_clock ? 4 : 36;
+    int date_y  = big_clock ? (4 + 7 * sc + 3) : 100;
     zone_apply(Z_CLOCK);
     fb_ascii((UI_W - tw) / 2, clock_y, sc, zone_color(Z_CLOCK), line);
 
@@ -4636,65 +4689,79 @@ static void draw_ui(void)
     zone_apply(Z_STATUS);
     uint16_t st_col = zone_color(Z_STATUS);
 
-    /* ---- S4 Dashboard：2×2 四卡（WiFi / 电池 / 语音 / 设置）----
-     * 布局 y=124..204 与 214..294，两列 x=24..388 / 412..776，字幕区下移到 306。 */
-    const int CARD_W = 364, CARD_H = 80;
-    const int CX0 = 24, CX1 = 412, CY0 = 124, CY1 = 214;
     uint16_t card_fill = g_pal.card, card_edge = g_pal.edge, accent = g_pal.accent;
+
+    /* ---- 倒计时条：距春节 / 上海中小学寒暑假（动态按日期切换）---- */
+    {
+        struct cd_item spring, school;
+        countdown_compute(&tmv, &spring, &school);
+        const int DX0 = 24, DX1 = 412, DW = 364, DY = 138, DH = 46;
+        ui_card(DX0, DY, DW, DH, card_fill, accent);
+        fb_subtitle(DX0 + 18, DY + 5, 140, 1, g_pal.muted, 14, spring.label);
+        fb_subtitle(DX0 + 18, DY + 23, DW - 36, 1, accent, 20, spring.value);
+        ui_card(DX1, DY, DW, DH, card_fill, accent);
+        fb_subtitle(DX1 + 18, DY + 5, 240, 1, g_pal.muted, 14, school.label);
+        fb_subtitle(DX1 + 18, DY + 23, DW - 36, 1, accent, 20, school.value);
+    }
+
+    /* ---- S4 Dashboard：2×2 四卡（WiFi / 电池 / 语音 / 音量）----
+     * 布局 y=190..254 与 260..324，两列 x=24..388 / 412..776。 */
+    const int CARD_W = 364, CARD_H = 64;
+    const int CX0 = 24, CX1 = 412, CY0 = 190, CY1 = 260;
 
     /* 卡1 WiFi（纯状态展示，不可点）：图标按实时信号格数绘制 */
     ui_card(CX0, CY0, CARD_W, CARD_H, card_fill, card_edge);
     {
         int bars = wifi_bars();
-        fb_icon_wifi_lvl(CX0 + 16, CY0 + 24, 32, bars ? accent : g_pal.muted, bars);
+        fb_icon_wifi_lvl(CX0 + 16, CY0 + 16, 32, bars ? accent : g_pal.muted, bars);
         const char *sig = bars == 3 ? "信号 强" : bars == 2 ? "信号 中" :
                           bars == 1 ? "信号 弱" : "未连接";
-        fb_subtitle(CX0 + 62, CY0 + 42, CARD_W - 76, 1, g_pal.muted, 14, sig);
+        fb_subtitle(CX0 + 62, CY0 + 38, CARD_W - 76, 1, g_pal.muted, 14, sig);
     }
     const char *wlabel = wifi + 5; /* 去 "WIFI:" */
-    fb_subtitle(CX0 + 62, CY0 + 10, CARD_W - 76, 1, g_pal.ink, 18, wlabel);
+    fb_subtitle(CX0 + 62, CY0 + 6, CARD_W - 76, 1, g_pal.ink, 18, wlabel);
 
     /* 卡2 电池（只读）：图标按实时电量百分比填充，低电量红色 */
     ui_card(CX1, CY0, CARD_W, CARD_H, card_fill, card_edge);
-    fb_icon_battery_lvl(CX1 + 16, CY0 + 24, 32, accent, battery_pct());
+    fb_icon_battery_lvl(CX1 + 16, CY0 + 16, 32, accent, battery_pct());
     const char *batv = bat + 4; /* 去 "BAT:" */
-    fb_subtitle(CX1 + 62, CY0 + 10, CARD_W - 76, 1, g_pal.ink, 18, batv);
-    fb_subtitle(CX1 + 62, CY0 + 42, CARD_W - 76, 1, g_pal.muted, 14, "电池电量");
+    fb_subtitle(CX1 + 62, CY0 + 6, CARD_W - 76, 1, g_pal.ink, 18, batv);
+    fb_subtitle(CX1 + 62, CY0 + 38, CARD_W - 76, 1, g_pal.muted, 14, "电池电量");
 
     /* 卡3 语音状态（HUD 声波在卡内） */
     ui_card(CX0, CY1, CARD_W, CARD_H, card_fill, card_edge);
-    fb_icon_v(CX0 + 16, CY1 + 24, 32, accent, IC_MIC);
+    fb_icon_v(CX0 + 16, CY1 + 16, 32, accent, IC_MIC);
     const char *lab = st;
     const char *slabel = lab + 6; /* 去 "STATE:" */
-    fb_subtitle(CX0 + 62, CY1 + 10, CARD_W - 76, 1, g_pal.ink, 18, slabel);
-    fb_subtitle(CX0 + 62, CY1 + 42, CARD_W - 76, 1, g_pal.muted, 14, "语音助手");
+    fb_subtitle(CX0 + 62, CY1 + 6, CARD_W - 76, 1, g_pal.ink, 18, slabel);
+    fb_subtitle(CX0 + 62, CY1 + 38, CARD_W - 76, 1, g_pal.muted, 14, "语音助手");
     hud_draw_wave(st); /* T5.7 声波（位置在语音卡内，见下） */
 
     /* 卡4 音量状态（纯展示，不可点；设置入口仅长按 HOME） */
     ui_card(CX1, CY1, CARD_W, CARD_H, card_fill, card_edge);
-    fb_icon_v(CX1 + 16, CY1 + 24, 32, accent, IC_SPEAKER);
-    fb_subtitle(CX1 + 62, CY1 + 10, CARD_W - 76, 1, g_pal.ink, 18, "音量");
-    fb_subtitle(CX1 + 62, CY1 + 42, CARD_W - 76, 1, g_pal.muted, 14, vlab + 4); /* vlab="VOL:N" → "N" */
+    fb_icon_v(CX1 + 16, CY1 + 16, 32, accent, IC_SPEAKER);
+    fb_subtitle(CX1 + 62, CY1 + 6, CARD_W - 76, 1, g_pal.ink, 18, "音量");
+    fb_subtitle(CX1 + 62, CY1 + 38, CARD_W - 76, 1, g_pal.muted, 14, vlab + 4); /* vlab="VOL:N" → "N" */
 
     /* 查单词应用图标（独立入口，居中，风格与四卡一致） */
     {
-        const int IX = 292, IY = 302, IS = 68;
+        const int IX = 292, IY = 330, IS = 54;
         ui_card(IX, IY, IS, IS, card_fill, accent);
-        fb_icon_v(IX + 18, IY + 18, 32, accent, IC_WORD);
-        fb_subtitle(IX + IS + 16, IY + 6, 140, 1, g_pal.ink, 20, "查单词");
-        fb_subtitle(IX + IS + 16, IY + 38, 160, 1, g_pal.muted, 14, "点按查词 听发音");
-        /* 热区大幅外扩（300x80），手指偏移也能命中 */
-        g_dash_word_x0 = IX - 32; g_dash_word_y0 = 296;
-        g_dash_word_x1 = IX + IS + 200; g_dash_word_y1 = 376;
+        fb_icon_v(IX + 11, IY + 11, 32, accent, IC_WORD);
+        fb_subtitle(IX + IS + 16, IY + 2, 140, 1, g_pal.ink, 20, "查单词");
+        fb_subtitle(IX + IS + 16, IY + 32, 160, 1, g_pal.muted, 14, "点按查词 听发音");
+        /* 热区大幅外扩（300x66），手指偏移也能命中 */
+        g_dash_word_x0 = IX - 32; g_dash_word_y0 = 324;
+        g_dash_word_x1 = IX + IS + 200; g_dash_word_y1 = 390;
     }
 
-    /* 字幕区：应用图标下方 y=378..470；24px 独立中英混排字库，无字幕时留白 */
+    /* 字幕区：应用图标下方 y=392..470；24px 独立中英混排字库，无字幕时留白 */
     if (sub_n > 0) {
         int px = zone_scale(Z_SUB);
         int s_ascii = (px + 3) / 7;
         if (s_ascii < 1) s_ascii = 1;
         int lh = sub_line_h(px);
-        int top = 378, bottom = 470;
+        int top = 392, bottom = 470;
         int max_lines = (bottom - top) / lh;
         if (max_lines < 1) max_lines = 1;
         zone_apply(Z_SUB);
