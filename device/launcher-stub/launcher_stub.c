@@ -37,7 +37,7 @@ extern int applib_unregister_app(const char *appname);
 #define SUBTITLE_MAX 240
 #define SUB_PX_DEFAULT 24
 #define BG_DIR "/var/upgrade/background"
-#define STUB_VERSION "1.8.2" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
+#define STUB_VERSION "1.8.3" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
 
@@ -4242,6 +4242,21 @@ static void fx_event_poll(void)
             int fd = open("/var/upgrade/.word_req", O_WRONLY | O_CREAT | O_TRUNC, 0644);
             if (fd >= 0) { write(fd, w, strlen(w)); close(fd); }
             word_lookup_start(w); /* 启动异步查词 + 显示结果卡 */
+        }
+    } else if (strcmp(ev, "sub_test") == 0) {
+        /* 调试/回归入口：sub_test <ts> <UTF-8 文本> 注入字幕，验证 24px 中英混排 */
+        char *txt = strchr(line, ' ');
+        if (txt) txt = strchr(txt + 1, ' ');
+        if (txt && txt[1]) {
+            txt++;
+            pthread_mutex_lock(&g_sub_lock);
+            snprintf(g_sub, sizeof(g_sub), "%s", txt);
+            snprintf(g_sub_lines[0], sizeof(g_sub_lines[0]), "%s", txt);
+            g_sub_n = 1;
+            g_sub_clear_pending = 0;
+            g_sub_dirty = 1;
+            pthread_mutex_unlock(&g_sub_lock);
+            logmsg("sub_test injected: %.80s", txt);
         }
     } else if (strcmp(ev, "wifi_test") == 0) {
         /* 测试/自动化入口：wifi_test <ts> <ssid>|<pwd>[|hidden]，绕过触摸跑控制层。
