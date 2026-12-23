@@ -38,7 +38,7 @@ extern int applib_unregister_app(const char *appname);
 #define SUBTITLE_MAX 240
 #define SUB_PX_DEFAULT 24
 #define BG_DIR "/var/upgrade/background"
-#define STUB_VERSION "2.3.18"
+#define STUB_VERSION "2.3.19"
 #define DASH_SHOW_SUBTITLE 0 /* 卡片式 dashboard 暂隐藏语音助手播报字幕；改 1 恢复居中字幕胶囊 */ /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
@@ -4846,6 +4846,18 @@ static int g_lit_frac = 0;             /* 当前第 g_lit_done 笔的进度 0..1
 static int g_lit_total = 0;
 static int g_lit_close_x0=0, g_lit_close_y0=0, g_lit_close_x1=0, g_lit_close_y1=0;
 static int g_lit_btn[6][4];            /* 6 个底部按钮热区（整框外扩 4px） */
+/* T5.18 字库列表与拼音搜索：0=单字笔顺页，1=字库列表页，2=拼音搜索输入页 */
+#define LIT_LIB_COLS 12
+#define LIT_LIB_ROWS 5
+#define LIT_LIB_PAGE_SZ (LIT_LIB_COLS * LIT_LIB_ROWS)
+static int g_lit_lib = 0;
+static int g_lit_lib_page = 0;
+static char g_lit_query[24] = "";
+static int g_lit_match[LIT_COUNT_MAX];
+static int g_lit_match_n = 0;
+static int g_lit_top_btn[3][4];        /* 单字页顶栏「字库」/列表页「搜索」「返回」 */
+static int g_lit_grid_btn[LIT_LIB_PAGE_SZ][4];
+static int g_lit_nav_btn[4][4];
 
 struct lit_entry {
     uint32_t glyph_off, end_off, next_off;
@@ -4966,6 +4978,33 @@ static void lit_pinyin_get(int idx, char *ini, char *fin, char *plain)
     memcpy(ini, p + 8, 8);   ini[7] = 0;
     memcpy(fin, p + 16, 8);  fin[7] = 0;
     memcpy(plain, p + 24, 8); plain[7] = 0;
+}
+
+/* 无调全拼（声母 + 无调韵母），用于列表标注与搜索匹配 */
+static void lit_pinyin_plain(int idx, char *out, size_t sz)
+{
+    char ini[8], fin[8], plain[8];
+    lit_pinyin_get(idx, ini, fin, plain);
+    snprintf(out, sz, "%s%s", ini, plain);
+}
+
+/* 按拼音前缀/包含重建命中索引表；空查询=全部 303 字 */
+static void lit_query_rebuild(void)
+{
+    g_lit_match_n = 0;
+    int n = (int)g_lit_count;
+    if (n > LIT_COUNT_MAX) n = LIT_COUNT_MAX;
+    const char *q = g_lit_query;
+    for (int i = 0; i < n; i++) {
+        if (!q[0]) { g_lit_match[g_lit_match_n++] = i; continue; }
+        char py[20];
+        lit_pinyin_plain(i, py, sizeof(py));
+        if (strncmp(py, q, strlen(q)) == 0 || strstr(py, q) != NULL)
+            g_lit_match[g_lit_match_n++] = i;
+    }
+    int pages = (g_lit_match_n + LIT_LIB_PAGE_SZ - 1) / LIT_LIB_PAGE_SZ;
+    if (pages < 1) pages = 1;
+    if (g_lit_lib_page >= pages) g_lit_lib_page = pages - 1;
 }
 
 static int lit_audio_find(const char *key, uint32_t *off, uint32_t *len)
@@ -5212,6 +5251,10 @@ static void lit_open(void)
     g_word_input_active = 0;
     g_word_voice_wait = 0;
     word_mode_file(0);
+    g_lit_lib = 0;
+    g_lit_lib_page = 0;
+    g_lit_query[0] = 0;
+    lit_query_rebuild();
     lit_reset_strokes();
     logmsg("lit app opened count=%u strokes=%u audio=%u",
            (unsigned)g_lit_count, (unsigned)g_stroke_count, (unsigned)g_audio_count);
@@ -5232,7 +5275,7 @@ static void lit_close(const char *why)
 
 static void lit_card_tick(void)
 {
-    if (!g_lit_active) return;
+    if (!g_lit_active || g_lit_lib) return;
     /* 不设自动超时退出：仅短按 HOME 返回 dashboard */
     if (!g_lit_auto && !g_lit_step_anim) return;
     uint64_t el = mono_ms() - g_lit_stroke_start_ms;
@@ -5258,14 +5301,218 @@ static void lit_card_tick(void)
     }
 }
 
-static void lit_card_draw(void)
+/* 顶栏右侧按钮（热区外扩 4px），idx 0..2 */
+static void lit_top_button(int idx, int x, int y, int w, int h, const char *label,
+                           uint16_t edge, uint16_t tc)
+{
+    overlay_btn(x, y, w, h, label, edge, tc);
+    g_lit_top_btn[idx][0] = x - 4; g_lit_top_btn[idx][1] = y - 4;
+    g_lit_top_btn[idx][2] = x + w + 4; g_lit_top_btn[idx][3] = y + h + 4;
+}
+
+static int lit_in_rect(int x, int y, const int r[4])
+{
+    return x >= r[0] && x <= r[2] && y >= r[1] && y <= r[3];
+}
+
+/* 字库列表页：303 字网格（12×5/页）+ 拼音标注 + 搜索/分页 */
+static void lit_lib_draw(void)
 {
     uint16_t card = g_pal.card, edge = g_pal.edge, ink = g_pal.ink;
     uint16_t muted = g_pal.muted, accent = g_pal.accent;
     overlay_bg_init(OVERLAY_BG_LIT);
+    overlay_topbar("识字", 6);
+    lit_top_button(0, 540, 10, 110, 56, "搜索", accent, accent);
+    lit_top_button(1, 660, 10, 110, 56, "返回", edge, ink);
 
-    /* 顶栏 76px：统一插画暗化顶栏 + 48px 识字图标 + 36px 抗锯齿标题 */
+    /* 搜索状态行 */
+    settings_card(40, 84, 720, 46, card, edge);
+    char lab[96];
+    if (g_lit_query[0])
+        snprintf(lab, sizeof(lab), "拼音: %s  匹配 %d 字", g_lit_query, g_lit_match_n);
+    else
+        snprintf(lab, sizeof(lab), "字库共 %u 字  点「搜索」按拼音查找", (unsigned)g_lit_count);
+    dash_text(56, 97, lab, ink, 0);
+    g_lit_nav_btn[3][0] = 656; g_lit_nav_btn[3][1] = 86;
+    g_lit_nav_btn[3][2] = 752; g_lit_nav_btn[3][3] = 128;
+    overlay_btn(660, 90, 92, 34, "清空", edge, muted);
+
+    /* 汉字网格：12 列 × 5 行，24px 楷体点阵 + 12px 无调拼音 */
+    int start = g_lit_lib_page * LIT_LIB_PAGE_SZ;
+    for (int k = 0; k < LIT_LIB_PAGE_SZ; k++) {
+        int c = k % LIT_LIB_COLS, r = k / LIT_LIB_COLS;
+        int gx = 40 + c * 60, gy = 140 + r * 52;
+        struct lit_entry e;
+        int idx = start + k;
+        if (idx < g_lit_match_n && lit_entry_get(g_lit_match[idx], &e)) {
+            int sel = (g_lit_match[idx] == g_lit_idx);
+            fb_rect(gx, gy, 58, 50, sel ? accent : edge);
+            fb_rect(gx + 1, gy + 1, 56, 48, sel ? 0xE8F4 : card);
+            fb_subtitle(gx + 17, gy + 2, 28, 1, ink, 24, e.hanzi);
+            char py[20];
+            lit_pinyin_plain(g_lit_match[idx], py, sizeof(py));
+            dash_tiny_center(gx + 29, gy + 30, py, muted);
+        } else {
+            fb_rect(gx, gy, 58, 50, edge);
+            fb_rect(gx + 1, gy + 1, 56, 48, card);
+        }
+        g_lit_grid_btn[k][0] = gx;     g_lit_grid_btn[k][1] = gy;
+        g_lit_grid_btn[k][2] = gx + 58; g_lit_grid_btn[k][3] = gy + 50;
+    }
+
+    /* 分页栏 */
+    int pages = (g_lit_match_n + LIT_LIB_PAGE_SZ - 1) / LIT_LIB_PAGE_SZ;
+    if (pages < 1) pages = 1;
+    g_lit_nav_btn[0][0] = 36;  g_lit_nav_btn[0][1] = 410;
+    g_lit_nav_btn[0][2] = 204; g_lit_nav_btn[0][3] = 466;
+    overlay_btn(40, 414, 160, 48, "上一页", edge, ink);
+    g_lit_nav_btn[1][0] = 216; g_lit_nav_btn[1][1] = 410;
+    g_lit_nav_btn[1][2] = 584; g_lit_nav_btn[1][3] = 466;
+    settings_card(220, 414, 360, 48, card, edge);
+    char pinfo[64];
+    snprintf(pinfo, sizeof(pinfo), "第 %d / %d 页   共 %d 字",
+             g_lit_lib_page + 1, pages, g_lit_match_n);
+    dash_text_center(400, 428, pinfo, muted, 0);
+    g_lit_nav_btn[2][0] = 596; g_lit_nav_btn[2][1] = 410;
+    g_lit_nav_btn[2][2] = 764; g_lit_nav_btn[2][3] = 466;
+    overlay_btn(600, 414, 160, 48, "下一页", edge, ink);
+}
+
+/* 拼音搜索输入页：复用查词页 QWERTY 键位热区数组 g_kb_key_* */
+static void lit_search_draw(void)
+{
+    uint16_t card = g_pal.card, edge = g_pal.edge, ink = g_pal.ink;
+    uint16_t muted = g_pal.muted, accent = g_pal.accent;
+    overlay_bg_init(OVERLAY_BG_LIT);
+    overlay_topbar("识字", 6);
+    lit_top_button(1, 660, 10, 110, 56, "返回", edge, ink);
+
+    settings_card(40, 84, 720, 60, card, accent);
+    if (g_lit_query[0]) dash_text(60, 104, g_lit_query, ink, 0);
+    else dash_text(60, 104, "输入拼音搜索", muted, 0);
+    char hint[64];
+    snprintf(hint, sizeof(hint), "如 tian / hao   当前匹配 %d 字", g_lit_match_n);
+    dash_tiny_text(44, 152, hint, muted);
+
+    static const char *rows[3] = {"QWERTYUIOP", "ASDFGHJKL", "ZXCVBNM"};
+    const int kh = 52, gap = 6, kw = 68, ky0 = 178;
+    g_kb_key_n = 0;
+    for (int r = 0; r < 3; r++) {
+        const char *rs = rows[r];
+        int len = (int)strlen(rs);
+        int total = len * kw + (len - 1) * gap;
+        int ox = (UI_W - total) / 2;
+        int ky = ky0 + r * (kh + gap);
+        for (int c = 0; c < len; c++) {
+            int kx = ox + c * (kw + gap);
+            settings_card(kx, ky, kw, kh, card, edge);
+            char lab[2] = {rs[c], 0};
+            dash_text_center(kx + kw / 2, ky + (kh - DASH_SMALL_H) / 2, lab, ink, 0);
+            int k = g_kb_key_n++;
+            g_kb_key_x0[k] = kx - 3; g_kb_key_y0[k] = ky - 3;
+            g_kb_key_x1[k] = kx + kw + 3; g_kb_key_y1[k] = ky + kh + 3;
+            g_kb_key_ch[k] = (char)(rs[c] - 'A' + 'a');
+        }
+    }
+    const struct { const char *lab; int fn; } fkeys[4] = {
+        {"删除", KB_FN_DEL}, {"清空", KB_FN_CLR},
+        {"搜索", KB_FN_OK}, {"返回", KB_FN_BACK}
+    };
+    const int fy = 404, fw = 168, fh = 54;
+    for (int i = 0; i < 4; i++) {
+        int fx = 40 + i * (fw + 16);
+        overlay_btn(fx, fy, fw, fh, fkeys[i].lab,
+                    fkeys[i].fn == KB_FN_OK ? accent : edge,
+                    fkeys[i].fn == KB_FN_OK ? accent : ink);
+        int k = g_kb_key_n++;
+        g_kb_key_x0[k] = fx - 3; g_kb_key_y0[k] = fy - 3;
+        g_kb_key_x1[k] = fx + fw + 3; g_kb_key_y1[k] = fy + fh + 3;
+        g_kb_key_ch[k] = (char)fkeys[i].fn;
+    }
+}
+
+static void lit_lib_tap(int x, int y)
+{
+    if (lit_in_rect(x, y, g_lit_top_btn[0])) {
+        g_lit_lib = 2; g_lit_dirty = 1;
+        logmsg("lit search open query=%s", g_lit_query);
+        return;
+    }
+    if (lit_in_rect(x, y, g_lit_top_btn[1])) {
+        g_lit_lib = 0; lit_reset_strokes();
+        return;
+    }
+    if (lit_in_rect(x, y, g_lit_nav_btn[3])) {
+        g_lit_query[0] = 0; g_lit_lib_page = 0;
+        lit_query_rebuild(); g_lit_dirty = 1;
+        return;
+    }
+    if (lit_in_rect(x, y, g_lit_nav_btn[0]) && g_lit_lib_page > 0) {
+        g_lit_lib_page--; g_lit_dirty = 1; return;
+    }
+    if (lit_in_rect(x, y, g_lit_nav_btn[2])) {
+        int pages = (g_lit_match_n + LIT_LIB_PAGE_SZ - 1) / LIT_LIB_PAGE_SZ;
+        if (pages < 1) pages = 1;
+        if (g_lit_lib_page + 1 < pages) { g_lit_lib_page++; g_lit_dirty = 1; }
+        return;
+    }
+    int start = g_lit_lib_page * LIT_LIB_PAGE_SZ;
+    for (int k = 0; k < LIT_LIB_PAGE_SZ; k++) {
+        if (!lit_in_rect(x, y, g_lit_grid_btn[k])) continue;
+        int idx = start + k;
+        if (idx >= g_lit_match_n) return;
+        g_lit_idx = g_lit_match[idx];
+        lit_reset_strokes();
+        g_lit_lib = 0;
+        struct lit_entry e;
+        if (lit_entry_get(g_lit_idx, &e))
+            logmsg("lit pick from lib idx=%d hanzi=%s query=%s", g_lit_idx, e.hanzi, g_lit_query);
+        return;
+    }
+}
+
+static void lit_search_tap(int x, int y)
+{
+    if (lit_in_rect(x, y, g_lit_top_btn[1])) {
+        g_lit_lib = 1; g_lit_dirty = 1; return;
+    }
+    for (int i = 0; i < g_kb_key_n; i++) {
+        if (x < g_kb_key_x0[i] || x > g_kb_key_x1[i] ||
+            y < g_kb_key_y0[i] || y > g_kb_key_y1[i]) continue;
+        int fn = (unsigned char)g_kb_key_ch[i];
+        if (fn == KB_FN_BACK) {
+            g_lit_lib = 1; g_lit_dirty = 1;
+        } else if (fn == KB_FN_OK) {
+            g_lit_lib = 1; g_lit_lib_page = 0; g_lit_dirty = 1;
+            logmsg("lit search submit q=%s hits=%d", g_lit_query, g_lit_match_n);
+        } else if (fn == KB_FN_DEL) {
+            int n = (int)strlen(g_lit_query);
+            if (n > 0) g_lit_query[n - 1] = 0;
+            lit_query_rebuild(); g_lit_dirty = 1;
+        } else if (fn == KB_FN_CLR) {
+            g_lit_query[0] = 0; lit_query_rebuild(); g_lit_dirty = 1;
+        } else if (fn >= 'a' && fn <= 'z') {
+            int n = (int)strlen(g_lit_query);
+            if (n < (int)sizeof(g_lit_query) - 1) {
+                g_lit_query[n] = (char)fn; g_lit_query[n + 1] = 0;
+                lit_query_rebuild(); g_lit_dirty = 1;
+            }
+        }
+        return;
+    }
+}
+
+static void lit_card_draw(void)
+{
+    if (g_lit_lib == 1) { lit_lib_draw(); return; }
+    if (g_lit_lib == 2) { lit_search_draw(); return; }
+    uint16_t card = g_pal.card, edge = g_pal.edge, ink = g_pal.ink;
+    uint16_t muted = g_pal.muted, accent = g_pal.accent;
+    overlay_bg_init(OVERLAY_BG_LIT);
+
+    /* 顶栏 76px：统一插画暗化顶栏 + 48px 识字图标 + 36px 抗锯齿标题 + 字库入口 */
     overlay_topbar("识字", 6); /* 关闭统一用短按 HOME，不再绘制 X 按钮 */
+    lit_top_button(0, 660, 10, 110, 56, "字库", accent, accent);
 
     /* 中央大字卡：左侧田字格 200×200（灰色楷体底稿 + 红色笔顺），右侧拼音拆分 */
     const int CX = 60, CY = 84, CW = 680, CH = 270;
@@ -5334,6 +5581,13 @@ static void lit_card_draw(void)
 static void lit_card_tap(int x, int y)
 {
     g_lit_until_ms = mono_ms() + LIT_MS;
+    if (g_lit_lib == 1) { lit_lib_tap(x, y); return; }
+    if (g_lit_lib == 2) { lit_search_tap(x, y); return; }
+    if (lit_in_rect(x, y, g_lit_top_btn[0])) {
+        g_lit_lib = 1; g_lit_lib_page = 0; g_lit_dirty = 1;
+        logmsg("lit library open query=%s hits=%d", g_lit_query, g_lit_match_n);
+        return;
+    }
     for (int i = 0; i < 6; i++) {
         if (x < g_lit_btn[i][0] || x > g_lit_btn[i][2] ||
             y < g_lit_btn[i][1] || y > g_lit_btn[i][3]) continue;
