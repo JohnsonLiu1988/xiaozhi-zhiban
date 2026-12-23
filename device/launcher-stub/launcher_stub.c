@@ -35,7 +35,7 @@ extern int applib_unregister_app(const char *appname);
 #define FB_PAN_DISPLAY_IOCTL 0x4606
 #define FB_LCD_ENABLE_IOCTL 0x4611 /* 厂商 swc_enable_lcd(1) 用的开屏 ioctl，参数 0=enable */
 #define SUBTITLE_MAX 240
-#define STUB_VERSION "1.6.3" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
+#define STUB_VERSION "1.7.0" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
 
@@ -207,6 +207,87 @@ static const uint8_t *gb_lookup(uint32_t cp)
             memcpy(&off, e + 4, 4);
             if ((uint64_t)g_gb_bitmap + off + glyph_bytes > (uint64_t)g_gb_size) return NULL;
             return g_gb + g_gb_bitmap + off;
+        }
+        if (u < cp) lo = mid + 1;
+        else hi = mid;
+    }
+    return NULL;
+}
+
+/* ---- T5.12 独立 IPA 音标字库（GBF2，24px，/var/upgrade/background/ipa_24.bin）----
+ * 不动 297KB 主字库，独立加载约 13KB；找不到时回退 5x7 矢量字形。 */
+static uint8_t *g_ipaf = NULL;
+static size_t g_ipaf_size = 0;
+static void *g_ipaf_map = NULL;
+static size_t g_ipaf_map_size = 0;
+static uint32_t g_ipaf_count = 0, g_ipaf_index = 0, g_ipaf_bitmap = 0;
+static int g_ipaf_px = 0;
+
+static void ipa_font_unload(void)
+{
+    if (g_ipaf_map) munmap(g_ipaf_map, g_ipaf_map_size);
+    g_ipaf_map = NULL; g_ipaf_map_size = 0;
+    g_ipaf = NULL; g_ipaf_size = 0;
+    g_ipaf_count = g_ipaf_index = g_ipaf_bitmap = 0;
+    g_ipaf_px = 0;
+}
+
+static int ipa_font_load(void)
+{
+    if (g_ipaf) return 0;
+    const char *paths[] = {
+        "/var/upgrade/background/ipa_24.bin",
+        "/var/upgrade/ipa_24.bin",
+        "/mnt/card/fonts/ipa_24.bin",
+    };
+    for (size_t i = 0; i < sizeof(paths)/sizeof(paths[0]); i++) {
+        int fd = open(paths[i], O_RDONLY);
+        if (fd < 0) continue;
+        struct stat st;
+        if (fstat(fd, &st) != 0 || st.st_size < 24) { close(fd); continue; }
+        void *m = mmap(NULL, st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
+        close(fd);
+        if (m == MAP_FAILED) continue;
+        uint8_t *p = (uint8_t *)m;
+        int px = 0;
+        if (memcmp(p, "GBF2", 4) == 0) memcpy(&px, p + 20, 2);
+        if (px <= 0 || px > 48) { munmap(m, (size_t)st.st_size); continue; }
+        ipa_font_unload();
+        g_ipaf_map = m; g_ipaf_map_size = (size_t)st.st_size;
+        g_ipaf = p; g_ipaf_size = (size_t)st.st_size;
+        memcpy(&g_ipaf_count, p + 8, 4);
+        memcpy(&g_ipaf_index, p + 12, 4);
+        memcpy(&g_ipaf_bitmap, p + 16, 4);
+        g_ipaf_px = px;
+        logmsg("ipa font loaded px=%d chars=%u size=%u", px, (unsigned)g_ipaf_count, (unsigned)g_ipaf_size);
+        return 0;
+    }
+    return -1;
+}
+
+/* 返回字形位图指针，并输出实际墨宽（用于紧凑排版） */
+static const uint8_t *ipa_font_lookup(uint32_t cp, int *ink_w)
+{
+    if (!g_ipaf || !g_ipaf_px) return NULL;
+    uint32_t lo = 0, hi = g_ipaf_count;
+    int rb = (g_ipaf_px + 7) / 8;
+    uint32_t glyph_bytes = (uint32_t)rb * (uint32_t)g_ipaf_px;
+    while (lo < hi) {
+        uint32_t mid = (lo + hi) / 2;
+        uint8_t *e = g_ipaf + g_ipaf_index + mid * 8;
+        uint32_t u;
+        memcpy(&u, e, 4);
+        if (u == cp) {
+            uint32_t off;
+            memcpy(&off, e + 4, 4);
+            if ((uint64_t)g_ipaf_bitmap + off + glyph_bytes > (uint64_t)g_ipaf_size) return NULL;
+            const uint8_t *bm = g_ipaf + g_ipaf_bitmap + off;
+            int right = 0;
+            for (int y = 0; y < g_ipaf_px; y++)
+                for (int x = g_ipaf_px - 1; x > right; x--)
+                    if (bm[y * rb + (x >> 3)] & (0x80 >> (x & 7))) { right = x; break; }
+            *ink_w = right + 2;
+            return bm;
         }
         if (u < cp) lo = mid + 1;
         else hi = mid;
@@ -803,6 +884,20 @@ static int fb_ipa_text(int x, int y, int scale, uint16_t color, const char *s)
             cp = ((p[0] & 0x0F) << 12) | ((p[1] & 0x3F) << 6) | (p[2] & 0x3F); len = 3;
         } else { p++; continue; }
         p += len;
+        /* 优先用 24px IPA 字库（清晰印刷体，按墨宽紧凑推进），失败回退 5x7 矢量字形 */
+        int ink_w = 0;
+        const uint8_t *bm = ipa_font_lookup(cp, &ink_w);
+        if (bm) {
+            int rb = (g_ipaf_px + 7) / 8;
+            for (int row = 0; row < g_ipaf_px; row++) {
+                for (int col = 0; col < g_ipaf_px; col++) {
+                    if (bm[row * rb + (col >> 3)] & (0x80 >> (col & 7)))
+                        fb_rect(cx + col, y + row, 1, 1, color);
+                }
+            }
+            cx += ink_w;
+            continue;
+        }
         if (cp < 128) {
             const struct glyph *g = ipa_find(cp);
             if (g) { fb_ascii_glyph(g, cx, y, scale, color); cx += 6 * scale; }
@@ -1015,6 +1110,7 @@ static void screen_off_wake_check(void);
 /* T5.12 查词卡前向声明（定义在下，供 wifi_dlg_tick / wifi_hot_tap 引用） */
 static volatile int g_word_active = 0;
 static void word_card_tap(int x, int y);
+static void word_lookup_start(const char *word);
 static volatile int g_sub_dirty = 0;
 static pthread_mutex_t g_sub_lock = PTHREAD_MUTEX_INITIALIZER;
 
@@ -2021,6 +2117,7 @@ static int g_set_back_x0=0, g_set_back_y0=0, g_set_back_x1=0, g_set_back_y1=0;
 static int g_set_other_x0=0, g_set_other_y0=0, g_set_other_x1=0, g_set_other_y1=0;
 /* S5 主题卡热区（点击切换石墨/纸白） */
 static int g_set_theme_x0=0, g_set_theme_y0=0, g_set_theme_x1=0, g_set_theme_y1=0;
+static int g_set_word_x0=0, g_set_word_y0=0, g_set_word_x1=0, g_set_word_y1=0; /* 顶栏查词入口 */
 /* S3 音量/亮度 +- 热区 */
 static int g_set_vol_minus_x0=0,g_set_vol_minus_y0=0,g_set_vol_minus_x1=0,g_set_vol_minus_y1=0;
 static int g_set_vol_plus_x0=0, g_set_vol_plus_y0=0, g_set_vol_plus_x1=0, g_set_vol_plus_y1=0;
@@ -2244,6 +2341,11 @@ static void settings_draw(void)
     g_set_back_x0 = 16; g_set_back_y0 = 8; g_set_back_x1 = 64; g_set_back_y1 = 56;
     /* 标题中文「设置」：gb2312 点阵字库，28px（顶栏 64px 内垂直居中） */
     fb_subtitle(28, 18, 240, 1, INK, 28, "设置");
+    /* 顶栏右侧「查单词」入口（T5.12）：点击演示最近查过的词，主入口仍是语音问词 */
+    g_set_word_x0 = 592; g_set_word_y0 = 10;
+    g_set_word_x1 = 776; g_set_word_y1 = 54;
+    ui_card(g_set_word_x0, g_set_word_y0, 184, 44, BG, ACCENT);
+    fb_text_box(g_set_word_x0, g_set_word_y0, 184, 44, ACCENT, 18, "查单词");
 
     /* 分区：网络 */
     fb_subtitle(28, 78, 400, 1, ACCENT, 16, "网络");
@@ -2326,6 +2428,12 @@ static void settings_tap(int x, int y)
     g_settings_until_ms = mono_ms() + SETTINGS_MS; /* 有操作就续期 */
     if (x >= g_set_back_x0 && x <= g_set_back_x1 && y >= g_set_back_y0 && y <= g_set_back_y1) {
         settings_close("back"); return;
+    }
+    /* T5.12 顶栏「查单词」入口：打开最近查过的词（默认 hello），主入口仍是语音问词 */
+    if (x >= g_set_word_x0 && x <= g_set_word_x1 && y >= g_set_word_y0 && y <= g_set_word_y1) {
+        settings_close("to-word");
+        word_lookup_start(NULL); /* 内部取最近查过的词，默认 hello */
+        return;
     }
     if (x >= g_set_wifi_x0 && x <= g_set_wifi_x1 && y >= g_set_wifi_y0 && y <= g_set_wifi_y1) {
         settings_close("to-wifi");
@@ -3520,6 +3628,7 @@ static uint64_t g_word_until_ms = 0;
 static char g_word_text[40] = "";
 static char g_word_us[64] = "";
 static char g_word_uk[64] = "";
+static char g_word_def[160] = "";
 static char g_word_us_url[96] = "";
 static char g_word_uk_url[96] = "";
 static int g_word_busy = 0;
@@ -3583,14 +3692,16 @@ static void *word_query_thread(void *arg)
         resp[n] = 0;
         pclose(fp);
     }
-    char us[64] = "", uk[64] = "", uss[96] = "", uks[96] = "";
+    char us[64] = "", uk[64] = "", uss[96] = "", uks[96] = "", def[160] = "";
     int ok = json_str(resp, "usphone", us, sizeof(us)) &&
              json_str(resp, "ukphone", uk, sizeof(uk));
     if (ok) {
         json_str(resp, "usspeech", uss, sizeof(uss));
         json_str(resp, "ukspeech", uks, sizeof(uks));
+        json_str(resp, "i", def, sizeof(def)); /* 首条中文释义 */
         snprintf(g_word_us, sizeof(g_word_us), "%s", us);
         snprintf(g_word_uk, sizeof(g_word_uk), "%s", uk);
+        snprintf(g_word_def, sizeof(g_word_def), "%s", def);
         snprintf(g_word_us_url, sizeof(g_word_us_url),
                  "http://dict.youdao.com/dictvoice?audio=%s", uss[0] ? uss : enc);
         snprintf(g_word_uk_url, sizeof(g_word_uk_url),
@@ -3602,6 +3713,7 @@ static void *word_query_thread(void *arg)
         snprintf(g_word_text, sizeof(g_word_text), "%s", word);
         snprintf(g_word_us, sizeof(g_word_us), "--");
         snprintf(g_word_uk, sizeof(g_word_uk), "--");
+        g_word_def[0] = 0;
         word_state_write("FAIL");
         logmsg("word query fail word=%s resp_len=%d", word, (int)strlen(resp));
     }
@@ -3612,13 +3724,15 @@ static void *word_query_thread(void *arg)
 
 static void word_lookup_start(const char *word)
 {
-    if (!word || !word[0]) return;
+    /* NULL = 从设置中心入口打开，复用最近查过的词，默认 hello */
+    if (!word || !word[0]) word = g_word_text[0] ? g_word_text : "hello";
     g_word_active = 1;
     g_word_until_ms = mono_ms() + WORD_CARD_MS;
     g_native_dialog_active = 1; /* 视为活动，查词卡期间不熄屏 */
     snprintf(g_word_text, sizeof(g_word_text), "%s", word);
-    g_word_us[0] = g_word_uk[0] = 0;
+    g_word_us[0] = g_word_uk[0] = g_word_def[0] = 0;
     g_word_us_url[0] = g_word_uk_url[0] = 0;
+    ipa_font_load(); /* 懒加载 24px IPA 字库，失败自动回退 5x7 字形 */
     if (g_word_busy) return;
     g_word_busy = 1;
     word_state_write("LOADING");
@@ -3661,45 +3775,62 @@ static void word_card_draw(void)
     fb_fill(bg);
     g_draw_shadow = 0; /* 音标矢量字形与背景直接混合，关阴影避免脏边 */
 
-    /* 主卡片 720x380 居中 */
-    const int X = 40, Y = 50, W = 720, H = 380;
+    /* 主卡片 720x400 居中（Y=40..440），层次：顶栏 / 单词 / 释义 / 音标 / 按钮 */
+    const int X = 40, Y = 40, W = 720, H = 400;
     ui_card(X, Y, W, H, card, edge);
-    ui_card(X, Y, W, 1, 1, accent);
-    fb_subtitle(X + 30, Y + 22, W - 60, 1, accent, 16, "查单词");
-    /* 右上角关闭按钮 */
-    g_word_close_x0 = X + W - 64; g_word_close_y0 = Y + 10;
-    g_word_close_x1 = X + W - 10; g_word_close_y1 = Y + 54;
-    fb_text_box(g_word_close_x0, g_word_close_y0, 54, 44, muted, 18, "X");
+    fb_rect(X + 1, Y + 1, W - 2, 3, accent); /* 顶部强调条 */
+    /* 顶栏：标题 + 分隔线 + 关闭 */
+    fb_subtitle(X + 30, Y + 18, 240, 1, accent, 18, "查单词");
+    fb_rect(X + 30, Y + 54, W - 60, 1, edge);
+    g_word_close_x0 = X + W - 62; g_word_close_y0 = Y + 10;
+    g_word_close_x1 = X + W - 10; g_word_close_y1 = Y + 52;
+    fb_text_box(g_word_close_x0, g_word_close_y0, 52, 42, muted, 18, "X");
 
-    /* 单词大字（ASCII scale=5，居中） */
+    /* 单词大字（ASCII scale=5 居中，长词自动缩到 3） */
     int sc = 5;
     int tw = (int)strlen(g_word_text) * 6 * sc - sc;
-    if (tw > W - 60) { sc = 3; tw = (int)strlen(g_word_text) * 6 * sc - sc; }
-    if (tw > W - 60) tw = W - 60;
-    fb_ascii(X + (W - tw) / 2, Y + 72, sc, ink, g_word_text);
+    if (tw > W - 80) { sc = 3; tw = (int)strlen(g_word_text) * 6 * sc - sc; }
+    if (tw > W - 80) tw = W - 80;
+    fb_ascii(X + (W - tw) / 2, Y + 70, sc, ink, g_word_text);
 
-    /* 音标两行：美 / 英（IPA 矢量字形，scale=4） */
+    /* 中文释义（1-2 行，gb2312 字库直接渲染） */
+    if (g_word_def[0])
+        fb_subtitle(X + 40, Y + 122, W - 80, 2, muted, 16, g_word_def);
+    else
+        fb_subtitle(X + 40, Y + 122, W - 80, 1, muted, 16,
+                    g_word_busy ? "正在查询..." : "");
+
+    /* 音标两行：chip 标签「美」「英」+ 24px IPA 字库 */
     if (g_word_us[0] && g_word_us[0] != '-') {
-        fb_subtitle(X + 40, Y + 176, 60, 1, accent, 18, "美");
-        fb_ipa_text(X + 110, Y + 174, 4, ink, g_word_us);
-        fb_subtitle(X + 40, Y + 228, 60, 1, accent, 18, "英");
-        fb_ipa_text(X + 110, Y + 226, 4, ink, g_word_uk);
-    } else {
-        fb_text_box(X + 40, Y + 180, W - 80, 70, muted, 18,
-                    g_word_busy ? "查询中..." : "未查到音标");
+        int ry[2] = {Y + 186, Y + 232};
+        const char *tag[2] = {"美", "英"};
+        const char *phon[2] = {g_word_us, g_word_uk};
+        for (int k = 0; k < 2; k++) {
+            /* 左侧色块 chip */
+            ui_card(X + 40, ry[k], 52, 34, g_pal.topbar, accent);
+            fb_text_box(X + 40, ry[k], 52, 34, accent, 16, tag[k]);
+            /* 24px 印刷体 IPA 音标 */
+            fb_ipa_text(X + 108, ry[k] + 3, 4, ink, phon[k]);
+        }
+    } else if (!g_word_busy) {
+        fb_text_box(X + 40, Y + 186, W - 80, 60, muted, 18, "未查到音标");
     }
 
-    /* 两个发音触摸按钮 */
-    const int BW = 280, BH = 64, BY = Y + 286;
-    g_word_us_x0 = X + 60;         g_word_us_y0 = BY;
+    /* 两个发音按钮：矢量喇叭图标 + 标签，点击重复播放 */
+    const int BW = 300, BH = 68, BY = Y + 296;
+    g_word_us_x0 = X + 50;            g_word_us_y0 = BY;
     g_word_us_x1 = g_word_us_x0 + BW; g_word_us_y1 = BY + BH;
     ui_card(g_word_us_x0, BY, BW, BH, g_pal.topbar, accent);
-    fb_text_box(g_word_us_x0, BY, BW, BH, accent, 20, "美音");
-    g_word_uk_x0 = X + W - 60 - BW; g_word_uk_y0 = BY;
+    fb_icon_v(g_word_us_x0 + 34, BY + 18, 32, accent, IC_SPEAKER);
+    fb_subtitle(g_word_us_x0 + 78, BY + 22, BW - 90, 1, accent, 20, "美音");
+
+    g_word_uk_x0 = X + W - 50 - BW;   g_word_uk_y0 = BY;
     g_word_uk_x1 = g_word_uk_x0 + BW; g_word_uk_y1 = BY + BH;
     ui_card(g_word_uk_x0, BY, BW, BH, g_pal.topbar, accent);
-    fb_text_box(g_word_uk_x0, BY, BW, BH, accent, 20, "英音");
-    (void)ink;
+    fb_icon_v(g_word_uk_x0 + 34, BY + 18, 32, accent, IC_SPEAKER);
+    fb_subtitle(g_word_uk_x0 + 78, BY + 22, BW - 90, 1, accent, 20, "英音");
+    /* 底部语音提示：说明主入口用法 */
+    fb_subtitle(X + 40, Y + H - 30, W - 80, 1, muted, 14, "语音问词：唤醒说「XX 怎么发音」");
 }
 
 /* ---- 发音播放：设备原生 libmusic_player_api（§2.4 已验证可播有道 MP3） ----
