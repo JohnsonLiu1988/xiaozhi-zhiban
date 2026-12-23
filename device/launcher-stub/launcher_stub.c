@@ -37,7 +37,7 @@ extern int applib_unregister_app(const char *appname);
 #define SUBTITLE_MAX 240
 #define SUB_PX_DEFAULT 24
 #define BG_DIR "/var/upgrade/background"
-#define STUB_VERSION "2.0.0" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
+#define STUB_VERSION "2.0.1" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
 
@@ -2903,7 +2903,7 @@ static void wifi_dlg_open(void)
 
 static void wifi_dlg_tick(int user_activity)
 {
-    if (g_word_active) return; /* 查词卡接管 g_native_dialog_active，避免误关 */
+    if (g_word_active || g_lit_active) return; /* 查词卡/识字页接管 g_native_dialog_active，避免误关 */
     if (!g_native_dialog_active) return;
     /* 连接中页面：工作线程完成后跳结果页，忽略用户活动 */
     if (g_wifi_page == 3) {
@@ -4662,6 +4662,7 @@ static void lit_open(void)
 {
     if (!lit_load()) { logmsg("lit data unavailable"); return; }
     g_lit_active = 1;
+    g_native_dialog_active = 1; /* 与其它覆盖层一致，避免长按 HOME/WiFi 弹窗并发 */
     g_lit_idx = 0;
     g_lit_until_ms = mono_ms() + LIT_MS;
     g_word_active = 0;
@@ -4675,6 +4676,7 @@ static void lit_close(const char *why)
 {
     if (!g_lit_active) return;
     g_lit_active = 0;
+    g_native_dialog_active = 0;
     g_lit_until_ms = 0;
     logmsg("lit app close (%s)", why);
 }
