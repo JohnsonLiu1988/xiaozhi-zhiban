@@ -38,7 +38,7 @@ extern int applib_unregister_app(const char *appname);
 #define SUBTITLE_MAX 240
 #define SUB_PX_DEFAULT 24
 #define BG_DIR "/var/upgrade/background"
-#define STUB_VERSION "2.3.7"
+#define STUB_VERSION "2.3.8"
 #define DASH_SHOW_SUBTITLE 0 /* 卡片式 dashboard 暂隐藏语音助手播报字幕；改 1 恢复居中字幕胶囊 */ /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
@@ -2476,6 +2476,39 @@ static void overlay_topbar(const char *title, int icon_id)
     dash_title_text(tx, 20, title, 0xFFFF);
 }
 
+/* 覆盖层半透明大面板：圆角描边 + 深色半透明填充，透出插画氛围且保证文字对比 */
+static void overlay_panel(int x, int y, int w, int h)
+{
+    if (!g_fb) return;
+    int r = 16, r2 = r * r;
+    fb_round_rect(x, y, w, h, r, g_pal.accent);
+    int a = (g_ui_theme == 2) ? 185 : 170;
+    uint16_t fc = g_pal.card;
+    int fr = (fc >> 11) & 31, fg = (fc >> 5) & 63, fb_ = fc & 31;
+    for (int yy = 1; yy < h - 1; yy++) {
+        int inset = 0;
+        if (yy < r || yy >= h - r) {
+            int dy = (yy < r) ? (r - yy) : (yy - (h - r - 1));
+            int s = 0;
+            while (s < r && (s + 1) * (s + 1) <= r2 - dy * dy) s++;
+            inset = r - s;
+        }
+        int py = y + yy;
+        if (py < 0 || py >= UI_H) continue;
+        int pbase = FB_PHYS_W - 1 - py;
+        for (int px = x + inset; px < x + w - inset; px++) {
+            if (px < 0 || px >= UI_W) continue;
+            int idx = px * FB_PHYS_W + pbase;
+            uint16_t d = g_fb[idx];
+            int dr = (d >> 11) & 31, dg = (d >> 5) & 63, db = d & 31;
+            int nr = (fr * a + dr * (255 - a)) / 255;
+            int ng = (fg * a + dg * (255 - a)) / 255;
+            int nb = (fb_ * a + db * (255 - a)) / 255;
+            g_fb[idx] = (uint16_t)((nr << 11) | (ng << 5) | nb);
+        }
+    }
+}
+
 /* 统一圆角抗锯齿按钮（视觉框内居中；热区由各页面按原约定外扩） */
 static void overlay_btn(int x, int y, int w, int h, const char *label,
                         uint16_t edge, uint16_t tc)
@@ -3063,7 +3096,7 @@ static void wifi_page_frame(const char *title)
 {
     const int bx = 40, by = 30, bw = 720, bh = 420;
     overlay_bg_init();
-    settings_card(bx, by, bw, bh, g_pal.card, g_pal.accent);
+    overlay_panel(bx, by, bw, bh);
     dash_text(bx + 24, by + 14, title, g_pal.accent, 0);
     fb_rect(bx + 20, by + 44, bw - 40, 1, g_pal.edge);
 }
@@ -4224,11 +4257,11 @@ static void word_input_tap(int x, int y)
 /* 语音查词等待态：提示用户只说要查的内容（如「你好」），由 sair 拦截 ASR 后转发 */
 static void word_voice_draw(void)
 {
-    uint16_t card = g_pal.card, edge = g_pal.edge, ink = g_pal.ink;
+    uint16_t edge = g_pal.edge, ink = g_pal.ink;
     uint16_t muted = g_pal.muted, accent = g_pal.accent;
     overlay_bg_init();
     const int X = 40, Y = 40, W = 720, H = 400;
-    settings_card(X, Y, W, H, card, edge);
+    overlay_panel(X, Y, W, H);
     fb_round_rect(X + 1, Y + 1, W - 2, 3, 1, accent);
     const uint8_t *wic = (g_ui_theme == 2) ? g_dash_set_icon_word_dark : g_dash_set_icon_word;
     dash_blit_rgba(wic, DASH_SET_ICON_SZ, DASH_SET_ICON_SZ, X + 20, Y + 10);
@@ -4254,13 +4287,13 @@ static void word_card_draw(void)
 {
     if (g_word_input_active) { word_input_draw(); return; }
     if (g_word_voice_wait) { word_voice_draw(); return; }
-    uint16_t card = g_pal.card, edge = g_pal.edge, ink = g_pal.ink;
+    uint16_t edge = g_pal.edge, ink = g_pal.ink;
     uint16_t muted = g_pal.muted, accent = g_pal.accent;
     overlay_bg_init(); /* 音标字形与背景直接混合，g_draw_shadow 已置 0 */
 
     /* 主卡片 720x400 居中（Y=40..440），层次：顶栏 / 单词 / 释义 / 音标 / 按钮 */
     const int X = 40, Y = 40, W = 720, H = 400;
-    settings_card(X, Y, W, H, card, accent);
+    overlay_panel(X, Y, W, H);
     fb_round_rect(X + 1, Y + 1, W - 2, 3, 1, accent); /* 顶部强调条 */
     /* 顶栏：48px 彩色图标 + 36px 抗锯齿标题 + 分隔线 + 语音/换词/关闭 */
     const uint8_t *wic = (g_ui_theme == 2) ? g_dash_set_icon_word_dark : g_dash_set_icon_word;
