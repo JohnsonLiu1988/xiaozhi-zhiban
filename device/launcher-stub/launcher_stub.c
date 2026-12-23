@@ -38,7 +38,7 @@ extern int applib_unregister_app(const char *appname);
 #define SUBTITLE_MAX 240
 #define SUB_PX_DEFAULT 24
 #define BG_DIR "/var/upgrade/background"
-#define STUB_VERSION "2.2.9"
+#define STUB_VERSION "2.3.0"
 #define DASH_SHOW_SUBTITLE 0 /* 卡片式 dashboard 暂隐藏语音助手播报字幕；改 1 恢复居中字幕胶囊 */ /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
@@ -1620,33 +1620,15 @@ static void bg_reload_if_changed(const char *saver_path)
     }
 }
 
-/* 整屏绘制背景(横屏逻辑 800x480 -> 物理 fb 旋转)，无背景时填充默认色 */
+/* 整屏绘制背景(横屏逻辑 800x480 -> 物理 fb 旋转)。
+ * 三档主题均有完整插画卡片：明亮=原图，暗夜=bg_dark.bmp，
+ * 纸白=明亮插画向白色提亮 42% 的淡彩护眼版（复用常驻槽，零额外空间/文件）。 */
 static void bg_render(void)
 {
     if (!g_fb) return;
-    /* S5 纸白主题：程序化浅灰渐变（顶 #F2F5F8 -> 底 #E4E9EE），
-     * 不依赖 bg.bmp，切换零文件改动；4x4 Bayer 抖动抑制 RGB565 色带。 */
-    if (g_ui_theme == 1) {
-        static const uint8_t bayer[4][4] = {{0,8,2,10},{12,4,14,6},{3,11,1,9},{15,7,13,5}};
-        for (int y = 0; y < UI_H; y++) {
-            int t = y * 255 / (UI_H - 1);              /* 0..255 */
-            int r = 242 - t * 14 / 255;                /* 242 -> 228 */
-            int g = 245 - t * 12 / 255;                /* 245 -> 233 */
-            int b = 248 - t * 10 / 255;                /* 248 -> 238 */
-            int px = FB_PHYS_W - 1 - y;
-            for (int x = 0; x < UI_W; x++) {
-                int d = bayer[y & 3][x & 3] - 8;       /* -8..7 */
-                int rr = r + d / 2, gg = g + d / 2, bb = b + d / 2;
-                if (rr < 0) rr = 0; if (rr > 255) rr = 255;
-                if (gg < 0) gg = 0; if (gg > 255) gg = 255;
-                if (bb < 0) bb = 0; if (bb > 255) bb = 255;
-                uint16_t c = (uint16_t)(((rr & 0xF8) << 8) | ((gg & 0xFC) << 3) | (bb >> 3));
-                g_fb[x * FB_PHYS_W + px] = c;
-            }
-        }
-        return;
-    }
     if (!g_bg || !g_bg->map || !g_bg->px) { fb_fill(0x0841); return; }
+    static const uint8_t bayer[4][4] = {{0,8,2,10},{12,4,14,6},{3,11,1,9},{15,7,13,5}};
+    int lighten = (g_ui_theme == 1) ? 42 : 0;
     int bytes = g_bg->bpp / 8;
     for (int y = 0; y < UI_H; y++) {
         int sy = (g_bg->h == UI_H) ? y : (int)((long long)y * g_bg->h / UI_H);
@@ -1657,6 +1639,16 @@ static void bg_render(void)
             const uint8_t *q = row + sx * bytes;
             uint16_t c = (g_bg->bpp == 16) ? (uint16_t)(q[0] | (q[1] << 8)) :
                          (uint16_t)(((q[2] & 0xF8) << 8) | ((q[1] & 0xFC) << 3) | (q[0] >> 3));
+            if (lighten) {
+                int d = bayer[y & 3][x & 3] - 8;
+                int r = ((c >> 11) & 31) * (255 - lighten) / 255 + 31 * lighten / 255 + d / 4;
+                int g = ((c >> 5) & 63) * (255 - lighten) / 255 + 63 * lighten / 255 + d / 2;
+                int b = (c & 31) * (255 - lighten) / 255 + 31 * lighten / 255 + d / 4;
+                if (r < 0) r = 0; if (r > 31) r = 31;
+                if (g < 0) g = 0; if (g > 63) g = 63;
+                if (b < 0) b = 0; if (b > 31) b = 31;
+                c = (uint16_t)((r << 11) | (g << 5) | b);
+            }
             g_fb[x * FB_PHYS_W + px] = c;
         }
     }
