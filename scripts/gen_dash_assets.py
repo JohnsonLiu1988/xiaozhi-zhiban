@@ -23,7 +23,12 @@ CHARS = "0123456789:"
 SW, SH = 18, 20
 # dashboard 卡片内所有文案覆盖：ASCII 32..126 + 固定汉字
 SMALL_CP = list(range(32, 127)) + [ord(c) for c in dict.fromkeys(
-    "月日星期一二三四五六电量距放寒假春节暑假开学天识字查单词点按认汉字词听发音未连接信号音量语音助手电池今日播报")]
+    "月日星期一二三四五六电量距放寒假春节暑假开学天识字查单词点按认汉字词听发音未连接信号音量语音助手电池今日播报"
+    "设置网络状态已卡管理配置声音与显示系统亮度外观主题自动当前明亮暗夜插画切关于本机手动")]
+SET_ICON_SZ = 48
+SET_ICON_KINDS = ("wifi", "status", "volume", "bright", "theme", "about")
+TITLE_W, TITLE_H = 36, 36
+TW, TH = 12, 14  # 紧凑抗锯齿字形（设置页次级信息行）
 FONT_SMALL_ASCII = "/System/Library/Fonts/SFNSRounded.ttf"
 FONT_SMALL_CJK = "/System/Library/Fonts/Hiragino Sans GB.ttc"
 
@@ -146,6 +151,103 @@ def make_small_font():
     return bytes(atlas)
 
 
+def make_tiny_font():
+    """紧凑抗锯齿字形 12x14：用于设置页 IP/版本/说明等密集行，避免 18px 等宽溢出。"""
+    fa = ImageFont.truetype(FONT_SMALL_ASCII, 12 * SS)
+    fc = ImageFont.truetype(FONT_SMALL_CJK, 12 * SS)
+    atlas = bytearray()
+    for cp in SMALL_CP:
+        layer = Image.new("RGBA", (TW * SS, TH * SS), (0, 0, 0, 0))
+        d = ImageDraw.Draw(layer)
+        font = fa if cp < 128 else fc
+        bbox = d.textbbox((0, 0), chr(cp), font=font)
+        x = (TW * SS - (bbox[2] - bbox[0])) // 2 - bbox[0]
+        y = (TH * SS - (bbox[3] - bbox[1])) // 2 - bbox[1]
+        d.text((x, y), chr(cp), font=font, fill=(255, 255, 255, 255))
+        atlas.extend(pack_rgba(layer.resize((TW, TH), Image.Resampling.LANCZOS)))
+    return bytes(atlas)
+
+
+def make_set_icon(kind):
+    """设置中心 48x48 彩色圆形图标（4x 超采样，白描边 + 渐变圆底 + 白色图案）。"""
+    S = SET_ICON_SZ * SS
+    im = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    r = 22 * SS
+    cx = cy = S // 2
+    pal = {
+        "wifi":   ((90, 205, 255), (35, 130, 225)),
+        "status": ((110, 225, 165), (35, 165, 115)),
+        "volume": ((210, 150, 255), (135, 80, 220)),
+        "bright": ((255, 210, 105), (245, 145, 50)),
+        "theme":  ((135, 165, 255), (75, 90, 205)),
+        "about":  ((170, 195, 215), (95, 125, 155)),
+    }[kind]
+    d.ellipse((cx - r + SS, cy - r + SS, cx + r + SS, cy + r + SS), fill=(0, 20, 45, 85))
+    d.ellipse((cx - r, cy - r, cx + r, cy + r), fill=(255, 255, 255, 255))
+    ri = 20 * SS
+    for y in range(cy - ri, cy + ri + 1):
+        dx = int((ri * ri - (y - cy) * (y - cy)) ** 0.5)
+        t = (y - (cy - ri)) / (2 * ri)
+        col = tuple(int(pal[0][k] + (pal[1][k] - pal[0][k]) * t) for k in range(3)) + (255,)
+        d.line((cx - dx, y, cx + dx, y), fill=col)
+    W = (255, 255, 255, 255)
+    lw = 2 * SS
+    if kind == "wifi":
+        for k, rad in enumerate((7, 12, 17)):
+            d.arc((cx - rad * SS, cy - rad * SS + (3 - k) * SS,
+                   cx + rad * SS, cy + rad * SS + (3 - k) * SS), 215, 325, fill=W, width=lw)
+        d.ellipse((cx - 2 * SS, cy + 9 * SS, cx + 2 * SS, cy + 13 * SS), fill=W)
+    elif kind == "status":
+        d.line((cx - 9 * SS, cy + 1 * SS, cx - 2 * SS, cy + 8 * SS,
+                cx + 10 * SS, cy - 8 * SS), fill=W, width=3 * SS, joint="curve")
+    elif kind == "volume":
+        d.rounded_rectangle((cx - 12 * SS, cy - 4 * SS, cx - 6 * SS, cy + 4 * SS), radius=SS, fill=W)
+        d.polygon([(cx - 6 * SS, cy - 4 * SS), (cx + 1 * SS, cy - 10 * SS),
+                   (cx + 1 * SS, cy + 10 * SS), (cx - 6 * SS, cy + 4 * SS)], fill=W)
+        for k in range(2):
+            rr = (6 + k * 5) * SS
+            d.arc((cx + 2 * SS - rr, cy - rr, cx + 2 * SS + rr, cy + rr),
+                  -55, 55, fill=W, width=lw)
+    elif kind == "bright":
+        import math
+        d.ellipse((cx - 6 * SS, cy - 6 * SS, cx + 6 * SS, cy + 6 * SS), fill=W)
+        for k in range(8):
+            a = k * math.pi / 4
+            x0, y0 = cx + int(9 * SS * math.cos(a)), cy + int(9 * SS * math.sin(a))
+            x1, y1 = cx + int(14 * SS * math.cos(a)), cy + int(14 * SS * math.sin(a))
+            d.line((x0, y0, x1, y1), fill=W, width=2 * SS)
+    elif kind == "theme":
+        d.ellipse((cx - 9 * SS, cy - 11 * SS, cx + 7 * SS, cy + 5 * SS), fill=W)
+        d.ellipse((cx - 4 * SS, cy - 13 * SS, cx + 11 * SS, cy + 2 * SS), fill=pal[0] + (255,))
+        d.ellipse((cx + 8 * SS, cy - 10 * SS, cx + 10 * SS, cy - 8 * SS), fill=W)
+        d.ellipse((cx + 3 * SS, cy - 4 * SS, cx + 5 * SS, cy - 2 * SS), fill=W)
+    else:
+        f = ImageFont.truetype(FONT_ROUND, 26 * SS)
+        bbox = d.textbbox((0, 0), "i", font=f, stroke_width=SS)
+        d.text((cx - (bbox[2] - bbox[0]) // 2 - bbox[0],
+                cy - (bbox[3] - bbox[1]) // 2 - bbox[1]), "i",
+               font=f, fill=W, stroke_width=SS, stroke_fill=W)
+        d.ellipse((cx - 13 * SS, cy - 13 * SS, cx + 13 * SS, cy + 13 * SS),
+                  outline=W, width=2 * SS)
+    return pack_rgba(im.resize((SET_ICON_SZ, SET_ICON_SZ), Image.Resampling.LANCZOS))
+
+
+def make_title():
+    """设置页大标题「设置」36x36 抗锯齿字形（白色）。"""
+    f = ImageFont.truetype(FONT_CJK, 30 * SS)
+    atlas = bytearray()
+    for ch in "设置":
+        layer = Image.new("RGBA", (TITLE_W * SS, TITLE_H * SS), (0, 0, 0, 0))
+        d = ImageDraw.Draw(layer)
+        bbox = d.textbbox((0, 0), ch, font=f)
+        x = (TITLE_W * SS - (bbox[2] - bbox[0])) // 2 - bbox[0]
+        y = (TITLE_H * SS - (bbox[3] - bbox[1])) // 2 - bbox[1]
+        d.text((x, y), ch, font=f, fill=(255, 255, 255, 255))
+        atlas.extend(pack_rgba(layer.resize((TITLE_W, TITLE_H), Image.Resampling.LANCZOS)))
+    return bytes(atlas)
+
+
 def main():
     digits = make_digits()
     lit = make_icon("lit")
@@ -153,29 +255,43 @@ def main():
     lit_dark = make_icon("lit", dark=True)
     word_dark = make_icon("word", dark=True)
     small = make_small_font()
+    set_icons = [make_set_icon(k) for k in SET_ICON_KINDS]
+    title = make_title()
+    tiny = make_tiny_font()
     with open(OUT, "w", encoding="ascii") as f:
         f.write("/* Auto-generated by scripts/gen_dash_assets.py -- DO NOT EDIT */\n")
         f.write("#ifndef DASH_ASSETS_H\n#define DASH_ASSETS_H\n\n")
         f.write("#define DASH_DIGIT_CW %d\n#define DASH_DIGIT_CH %d\n#define DASH_DIGIT_N %d\n"
                 % (DW, DH, len(CHARS)))
         f.write("#define DASH_ICON_SZ %d\n" % ICON_SZ)
-        f.write("#define DASH_SMALL_W %d\n#define DASH_SMALL_H %d\n#define DASH_SMALL_N %d\n\n"
+        f.write("#define DASH_SET_ICON_SZ %d\n#define DASH_SET_ICON_N %d\n" %
+                (SET_ICON_SZ, len(SET_ICON_KINDS)))
+        f.write("#define DASH_TITLE_W %d\n#define DASH_TITLE_H %d\n" % (TITLE_W, TITLE_H))
+        f.write("#define DASH_SMALL_W %d\n#define DASH_SMALL_H %d\n#define DASH_SMALL_N %d\n"
                 % (SW, SH, len(SMALL_CP)))
+        f.write("#define DASH_TINY_W %d\n#define DASH_TINY_H %d\n\n" % (TW, TH))
         emit_array(f, "g_dash_digit_atlas", digits)
         emit_array(f, "g_dash_icon_lit", lit)
         emit_array(f, "g_dash_icon_word", word)
         emit_array(f, "g_dash_icon_lit_dark", lit_dark)
         emit_array(f, "g_dash_icon_word_dark", word_dark)
+        for kind, raw in zip(SET_ICON_KINDS, set_icons):
+            emit_array(f, "g_dash_set_icon_%s" % kind, raw)
+        emit_array(f, "g_dash_title_set", title)
+        f.write("static const uint8_t *const g_dash_set_icons[] = {\n  " +
+                ",".join("g_dash_set_icon_%s" % k for k in SET_ICON_KINDS) + "\n};\n\n")
         f.write("static const uint32_t g_dash_small_cp[] = {\n")
         for i in range(0, len(SMALL_CP), 12):
             f.write("  " + ",".join("0x%04X" % c for c in SMALL_CP[i:i + 12]) + ",\n")
         f.write("};\n\n")
         emit_array(f, "g_dash_small_font", small)
+        emit_array(f, "g_dash_tiny_font", tiny)
         f.write("#endif\n")
-    icons = len(lit) + len(word) + len(lit_dark) + len(word_dark)
-    print("dash_assets.h: digits=%d icons=%d small=%d(%d glyphs) total=%d bytes" %
-          (len(digits), icons, len(small), len(SMALL_CP),
-           len(digits) + icons + len(small)))
+    icons = (len(lit) + len(word) + len(lit_dark) + len(word_dark) +
+             sum(len(x) for x in set_icons) + len(title))
+    print("dash_assets.h: digits=%d icons=%d small=%d(%d glyphs) tiny=%d total=%d bytes" %
+          (len(digits), icons, len(small), len(SMALL_CP), len(tiny),
+           len(digits) + icons + len(small) + len(tiny)))
     return 0
 
 

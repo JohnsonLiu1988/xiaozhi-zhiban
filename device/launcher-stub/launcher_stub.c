@@ -38,7 +38,7 @@ extern int applib_unregister_app(const char *appname);
 #define SUBTITLE_MAX 240
 #define SUB_PX_DEFAULT 24
 #define BG_DIR "/var/upgrade/background"
-#define STUB_VERSION "2.3.1"
+#define STUB_VERSION "2.3.2"
 #define DASH_SHOW_SUBTITLE 0 /* 卡片式 dashboard 暂隐藏语音助手播报字幕；改 1 恢复居中字幕胶囊 */ /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
@@ -727,9 +727,11 @@ static void ui_card(int x, int y, int w, int h, uint16_t fill, uint16_t edge)
 }
 
 static int bg_active(void);
-/* 主题：0=light 明亮插画（默认），2=dark 暗夜插画。
- * 由 theme.txt 的 `theme light|dark` 键驱动（兼容旧 graphite=light）；bg_render 据此选常驻背景槽。 */
+/* 主题：0=light 明亮插画，2=dark 暗夜插画；背景仅两套。
+ * theme.txt `theme auto|light|dark`（默认 auto）：auto 按本地时间 19:00–次日07:00 自动 dark，
+ * 其余 light；light/dark 为用户手动固定。bg_render 据此选常驻背景槽。 */
 static int g_ui_theme = 0;
+static int g_theme_mode = 0; /* 0=auto 1=light 2=dark */
 static uint16_t g_shadow_col = 0x0000; /* 当前绘制区域阴影色 */
 static uint16_t g_theme_shadow = 0x0000; /* 全局默认阴影色，可由 SD 卡 theme.txt 配置 */
 static int g_draw_shadow = 0; /* 当前绘制区域是否加阴影（按区域配置） */
@@ -1753,6 +1755,33 @@ static void theme_reset(void)
     }
 }
 
+/* 自动主题时段：19:00–次日 07:00 暗夜，07:00–19:00 明亮（设备本地时间） */
+static int theme_auto_dark_now(void)
+{
+    time_t t = time(NULL);
+    struct tm tm;
+    localtime_r(&t, &tm);
+    return (tm.tm_hour >= 19 || tm.tm_hour < 7) ? 1 : 0;
+}
+
+/* 根据 g_theme_mode 与当前时段派生实际主题；变化时立即触发重绘 */
+static void theme_apply_effective(int old_theme)
+{
+    int want_dark = (g_theme_mode == 2) ? 1 :
+                    (g_theme_mode == 1) ? 0 : theme_auto_dark_now();
+    if (want_dark) {
+        g_ui_theme = 2; g_pal = PAL_DARK; g_line_color = 0x2A6B;
+    } else {
+        g_ui_theme = 0; g_pal = PAL_GRAPHITE; g_line_color = 0x2945;
+    }
+    if (g_ui_theme != old_theme) {
+        g_sub_dirty = 1;
+        logmsg("theme auto switched to %s (mode=%s)",
+               want_dark ? "dark" : "light",
+               g_theme_mode == 0 ? "auto" : (g_theme_mode == 2 ? "dark" : "light"));
+    }
+}
+
 static void theme_reload_if_changed(void)
 {
     char buf[1024];
@@ -1764,7 +1793,10 @@ static void theme_reload_if_changed(void)
         if (n < 0) n = 0;
     }
     buf[n] = 0;
-    if (strcmp(buf, g_theme_raw) == 0) return;
+    if (strcmp(buf, g_theme_raw) == 0) {
+        if (g_theme_mode == 0) theme_apply_effective(g_ui_theme);
+        return;
+    }
     memcpy(g_theme_raw, buf, (size_t)n + 1);
     int old_theme = g_ui_theme;
 
@@ -1776,14 +1808,13 @@ static void theme_reload_if_changed(void)
         if (nl) *nl = 0;
         if (line[0] && line[0] != '#') {
             int r, g, b, v;
-            /* 主题键：light=明亮插画(默认，兼容旧 graphite) / dark=暗夜插画 */
+            /* 主题键：auto=按时间自动(默认) / light=明亮插画(兼容旧 graphite) / dark=暗夜插画 */
             if (strncmp(line, "theme ", 6) == 0) {
-                if (strstr(line + 6, "dark")) {
-                    g_ui_theme = 2; g_pal = PAL_DARK;
-                    g_line_color = 0x2A6B;
-                } else {
-                    g_ui_theme = 0; g_pal = PAL_GRAPHITE;
-                }
+                const char *v = line + 6;
+                while (*v == ' ') v++;
+                if (strncmp(v, "auto", 4) == 0) g_theme_mode = 0;
+                else if (strstr(v, "dark")) g_theme_mode = 2;
+                else g_theme_mode = 1;
             }
             else if (parse_rgb(line, "fg ", &r, &g, &b)) g_theme_fg = rgb565(r, g, b);
             else if (parse_rgb(line, "shadow ", &r, &g, &b)) sh = rgb565(r, g, b);
@@ -1837,8 +1868,10 @@ static void theme_reload_if_changed(void)
     }
     g_theme_shadow = (uint16_t)(sh >= 0 ? sh : 0x0000);
     g_shadow_col = g_theme_shadow;
+    theme_apply_effective(old_theme);
     if (g_ui_theme != old_theme) g_sub_dirty = 1; /* 主题变化立即触发重绘，不等下一秒 */
-    logmsg("theme loaded mode=%s fg=%d sh=%d sub=%d clock=%d/%d",
+    logmsg("theme loaded mode=%s effective=%s fg=%d sh=%d sub=%d clock=%d/%d",
+           g_theme_mode == 0 ? "auto" : (g_theme_mode == 2 ? "dark" : "light"),
            g_ui_theme == 2 ? "dark" : "light",
            g_theme_fg, sh, zone_scale(Z_SUB), zone_scale(Z_CLOCK), zone_shadow(Z_CLOCK));
 }
@@ -2366,17 +2399,46 @@ static void settings_set_brightness(int v)
     logmsg("settings brightness -> %d (actual=%d)", v, g_set_bl);
 }
 
-/* 画一个 −/+ 步进按钮，返回是否命中 */
+/* 设置页抗锯齿资源前置声明（定义在文件末尾 dash 资源段） */
+static void dash_blit_rgba(const uint8_t *rgba, int w, int h, int ox, int oy);
+static void dash_blit_tint(const uint8_t *rgba, int w, int h, int ox, int oy, uint16_t color);
+static void dash_text(int x, int y, const char *s, uint16_t color, int shadow);
+static void dash_text_center(int center_x, int y, const char *s, uint16_t color, int shadow);
+static void dash_tiny_text(int x, int y, const char *s, uint16_t color);
+static int dash_tiny_width(const char *s);
+
+/* 设置页复用当前主题插画背景，叠半透明暗化层保证卡片对比度 */
+static void settings_dim_bg(void)
+{
+    if (!g_fb) return;
+    int a = (g_ui_theme == 2) ? 120 : 100; /* 0..255 变暗强度 */
+    for (int y = 0; y < UI_H; y++) {
+        int px = FB_PHYS_W - 1 - y;
+        for (int x = 0; x < UI_W; x++) {
+            int idx = x * FB_PHYS_W + px;
+            uint16_t c = g_fb[idx];
+            int r = ((c >> 11) & 31) * (255 - a) / 255;
+            int g = ((c >> 5) & 63) * (255 - a) / 255;
+            int b = (c & 31) * (255 - a) / 255;
+            g_fb[idx] = (uint16_t)((r << 11) | (g << 5) | b);
+        }
+    }
+}
+
+/* 圆角卡片（外描边 1px + 内填充） */
+static void settings_card(int x, int y, int w, int h, uint16_t fill, uint16_t edge)
+{
+    fb_round_rect(x, y, w, h, 16, edge);
+    fb_round_rect(x + 1, y + 1, w - 2, h - 2, 15, fill);
+}
+
+/* 画一个 −/+ 圆角步进按钮，热区 = 视觉框外扩（左右 +4，上下 +6） */
 static void settings_step_button(int x, int y, int w, int h, const char *label,
                                  int *hx0, int *hy0, int *hx1, int *hy1)
 {
-    ui_card(x, y, w, h, g_pal.topbar, g_pal.edge);
-    /* 热区 = 视觉框外扩（左右 +4，上下 +6），相邻按钮间隙 8px 刚好不重叠 */
+    settings_card(x, y, w, h, g_pal.topbar, g_pal.edge);
     *hx0 = x - 4; *hy0 = y - 6; *hx1 = x + w + 4; *hy1 = y + h + 6;
-    /* 用 fb_ascii 直接画 ± 号居中（fb_text_center 传的是垂直区间，不适合小按钮） */
-    int sc = 3;
-    int gw = (int)strlen(label) * 6 * sc - sc;
-    fb_ascii(x + (w - gw) / 2, y + (h - 7 * sc) / 2, sc, 0xFFFF, label);
+    dash_text_center(x + w / 2, y + (h - DASH_SMALL_H) / 2, label, 0xFFFF, 0);
 }
 
 static void settings_close(const char *why)
@@ -2440,7 +2502,7 @@ static void settings_toggle_theme(void)
     /* 逐行复制，跳过旧的 theme 行 */
     int pos = 0;
     char *line = buf;
-    int want = (g_ui_theme == 2) ? 0 : 2; /* 仅两套：light 明亮插画 <-> dark 暗夜插画 */
+    int want = (g_theme_mode + 1) % 3; /* auto -> light(手动) -> dark(手动) -> auto */
     while (line && *line) {
         char *nl = strchr(line, '\n');
         if (nl) *nl = 0;
@@ -2450,102 +2512,117 @@ static void settings_toggle_theme(void)
         }
         line = nl ? nl + 1 : NULL;
     }
-    pos += snprintf(out + pos, sizeof(out) - (size_t)pos, "theme %s\n",
-                    want == 2 ? "dark" : "light");
+    const char *mname = want == 0 ? "auto" : (want == 2 ? "dark" : "light");
+    pos += snprintf(out + pos, sizeof(out) - (size_t)pos, "theme %s\n", mname);
     fd = open(THEME_PATH, O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (fd >= 0) { write(fd, out, (size_t)pos); close(fd); }
     g_theme_raw[0] = 0; /* 强制 theme_reload_if_changed 下次重读 */
     theme_reload_if_changed();
-    logmsg("theme switched to %s", want == 2 ? "dark" : "light");
+    logmsg("theme switched to %s (effective=%s)", mname, g_ui_theme == 2 ? "dark" : "light");
 }
 
-/* 主设置页绘制（顶栏 + 分区 + 双列卡片） */
+/* 主设置页绘制（插画背景 + 暗化层 + 圆角卡片 + 抗锯齿字体与彩色圆形图标） */
 static void settings_draw(void)
 {
-    const uint16_t BG = g_ui_theme ? 0xEF7D : 0x0000, CARD = g_pal.card, EDGE = g_pal.edge;
+    const uint16_t CARD = g_pal.card, EDGE = g_pal.edge;
     const uint16_t INK = g_pal.ink, MUTED = g_pal.muted, ACCENT = g_pal.accent;
+    bg_render();
+    settings_dim_bg();
     g_draw_shadow = 0;
-    fb_fill(BG);
 
-    /* 顶栏 76px：只留标题「设置」（S5.2 精简：移除返回/电量/亮度图标，
-     * 左上角保留大尺寸隐形返回热区，避免用户卡在设置页；退出也可用 HOME 键或超时）。 */
+    /* 顶栏 76px：只留抗锯齿大标题「设置」；左上角保留隐形返回热区 */
     fb_rect(0, 0, UI_W, 76, g_pal.topbar);
     fb_rect(0, 75, UI_W, 1, EDGE);
     g_set_back_x0 = 0; g_set_back_y0 = 0; g_set_back_x1 = 140; g_set_back_y1 = 76;
-    /* 标题中文「设置」：gb2312 点阵字库，28px */
-    fb_subtitle(28, 22, 240, 1, INK, 28, "设置");
+    dash_blit_tint(g_dash_title_set, DASH_TITLE_W, DASH_TITLE_H, 28, 20, INK);
+    dash_blit_tint(g_dash_title_set + (size_t)DASH_TITLE_W * DASH_TITLE_H * 3,
+                   DASH_TITLE_W, DASH_TITLE_H, 28 + DASH_TITLE_W + 4, 20, INK);
+    {
+        const char *mt = (g_theme_mode == 0) ? (g_ui_theme == 2 ? "自动·暗夜" : "自动·明亮") :
+                         (g_theme_mode == 2 ? "手动·暗夜" : "手动·明亮");
+        dash_tiny_text(UI_W - 24 - dash_tiny_width(mt), 30, mt, MUTED);
+    }
+
+    char line[96];
+    int cw = 360, ch = 92, gx = 24, gy = 104;
+    int ox = gx + cw + 24;
 
     /* 分区：网络 */
-    fb_subtitle(28, 78, 400, 1, ACCENT, 16, "网络");
-    int cw = 360, ch = 92, gx = 24, gy = 104;
+    dash_text(28, 80, "网络", ACCENT, 0);
     /* WiFi 卡 */
     g_set_wifi_x0 = gx - 8;      g_set_wifi_y0 = gy - 8;
     g_set_wifi_x1 = gx + cw + 8; g_set_wifi_y1 = gy + ch + 8;
-    ui_card(gx, gy, cw, ch, CARD, EDGE);
-    {
-        int bars = wifi_bars();
-        fb_icon_wifi_lvl(gx + 18, gy + 20, 20, bars ? ACCENT : MUTED, bars);
-    }
-    char line[96];
+    settings_card(gx, gy, cw, ch, CARD, EDGE);
+    dash_blit_rgba(g_dash_set_icons[0], DASH_SET_ICON_SZ, DASH_SET_ICON_SZ, gx + 12, gy + 22);
     snprintf(line, sizeof(line), "WiFi  %s", g_wifi_dlg_ssid[0] ? g_wifi_dlg_ssid : "未连接");
-    fb_subtitle(gx + 44, gy + 16, cw - 64, 1, INK, 20, line);
-    snprintf(line, sizeof(line), "IP %s   2.4G", g_wifi_dlg_ip[0] ? g_wifi_dlg_ip : "--");
-    fb_subtitle(gx + 44, gy + 50, cw - 64, 1, MUTED, 16, line);
-    /* 连接状态卡（只读）：避免与底部「关于本机」重复，也不再写死版本 */
-    int ox = gx + cw + 24;
+    dash_text(gx + 70, gy + 14, line, INK, 0);
+    snprintf(line, sizeof(line), "IP %s  2.4G", g_wifi_dlg_ip[0] ? g_wifi_dlg_ip : "--");
+    dash_tiny_text(gx + 70, gy + 52, line, MUTED);
+
+    /* 连接状态卡（只读） */
     g_set_other_x0 = ox;         g_set_other_y0 = gy;
     g_set_other_x1 = ox + cw;    g_set_other_y1 = gy + ch;
-    ui_card(ox, gy, cw, ch, CARD, EDGE);
-    fb_icon_gear(ox + 18, gy + 20, MUTED);
-    fb_subtitle(ox + 44, gy + 16, cw - 64, 1, INK, 20, "连接状态");
-    fb_subtitle(ox + 44, gy + 50, cw - 64, 1, MUTED, 16,
-                g_wifi_dlg_ssid[0] ? "已连接 - 按 WiFi 卡管理" : "未连接 - 按 WiFi 卡配置");
+    settings_card(ox, gy, cw, ch, CARD, EDGE);
+    dash_blit_rgba(g_dash_set_icons[1], DASH_SET_ICON_SZ, DASH_SET_ICON_SZ, ox + 12, gy + 22);
+    dash_text(ox + 70, gy + 14, "连接状态", INK, 0);
+    dash_tiny_text(ox + 70, gy + 52,
+                   g_wifi_dlg_ssid[0] ? "已连接 · 点 WiFi 卡管理" : "未连接 · 点 WiFi 卡配置", MUTED);
 
     /* 分区：声音与显示（S3 接线：音量/亮度 −+ 步进） */
-    fb_subtitle(28, 214, 400, 1, ACCENT, 16, "声音与显示");
+    dash_text(28, 212, "声音与显示", ACCENT, 0);
     if (g_set_vol < 0) g_set_vol = settings_read_volume();
     if (g_set_bl < 0)  g_set_bl = bl_get();
-    ui_card(gx, 240, cw, ch, CARD, EDGE);
-    fb_subtitle(gx + 18, 250, cw - 36, 1, INK, 20, "系统音量");
-    if (g_set_vol < 0) snprintf(line, sizeof(line), "-- / 40");
-    else snprintf(line, sizeof(line), "%d / 40", g_set_vol);
-    fb_subtitle(gx + 18, 282, cw - 36, 1, MUTED, 16, line);
+    settings_card(gx, 240, cw, ch, CARD, EDGE);
+    dash_blit_rgba(g_dash_set_icons[2], DASH_SET_ICON_SZ, DASH_SET_ICON_SZ, gx + 12, 262);
+    dash_text(gx + 70, 250, "系统音量", INK, 0);
+    snprintf(line, sizeof(line), "%d / 40", g_set_vol < 0 ? 0 : g_set_vol);
+    dash_tiny_text(gx + 70, 284, line, MUTED);
     settings_step_button(gx + cw - 160, 248, 64, 56, "-",
                          &g_set_vol_minus_x0,&g_set_vol_minus_y0,&g_set_vol_minus_x1,&g_set_vol_minus_y1);
     settings_step_button(gx + cw - 88, 248, 64, 56, "+",
                          &g_set_vol_plus_x0,&g_set_vol_plus_y0,&g_set_vol_plus_x1,&g_set_vol_plus_y1);
-    /* 音量滑块（40 格，进度条用强调色） */
-    fb_rect(gx + 18, 316, cw - 36, 6, g_pal.track);
-    if (g_set_vol > 0) fb_rect(gx + 18, 316, (cw - 36) * g_set_vol / 40, 6, ACCENT);
+    fb_round_rect(gx + 18, 316, cw - 36, 6, 3, g_pal.track);
+    if (g_set_vol > 0) fb_round_rect(gx + 18, 316, (cw - 36) * g_set_vol / 40, 6, 3, ACCENT);
 
-    ui_card(ox, 240, cw, ch, CARD, EDGE);
-    fb_subtitle(ox + 18, 250, cw - 36, 1, INK, 20, "屏幕亮度");
-    if (g_set_bl < 0) snprintf(line, sizeof(line), "-- / 400");
-    else snprintf(line, sizeof(line), "%d / 400", g_set_bl);
-    fb_subtitle(ox + 18, 282, cw - 36, 1, MUTED, 16, line);
+    settings_card(ox, 240, cw, ch, CARD, EDGE);
+    dash_blit_rgba(g_dash_set_icons[3], DASH_SET_ICON_SZ, DASH_SET_ICON_SZ, ox + 12, 262);
+    dash_text(ox + 70, 250, "屏幕亮度", INK, 0);
+    snprintf(line, sizeof(line), "%d / 400", g_set_bl < 0 ? 0 : g_set_bl);
+    dash_tiny_text(ox + 70, 284, line, MUTED);
     settings_step_button(ox + cw - 160, 248, 64, 56, "-",
                          &g_set_bl_minus_x0,&g_set_bl_minus_y0,&g_set_bl_minus_x1,&g_set_bl_minus_y1);
     settings_step_button(ox + cw - 88, 248, 64, 56, "+",
                          &g_set_bl_plus_x0,&g_set_bl_plus_y0,&g_set_bl_plus_x1,&g_set_bl_plus_y1);
-    fb_rect(ox + 18, 316, cw - 36, 6, g_pal.track);
-    if (g_set_bl > 0) fb_rect(ox + 18, 316, (cw - 36) * g_set_bl / 400, 6, ACCENT);
+    fb_round_rect(ox + 18, 316, cw - 36, 6, 3, g_pal.track);
+    if (g_set_bl > 0) fb_round_rect(ox + 18, 316, (cw - 36) * g_set_bl / 400, 6, 3, ACCENT);
 
-    /* 分区：系统（S5 外观主题切换 + 关于本机读版本文件） */
-    fb_subtitle(28, 350, 400, 1, ACCENT, 16, "系统");
+    /* 分区：系统（主题 auto/light/dark 三态 + 关于本机读版本文件） */
+    dash_text(28, 348, "系统", ACCENT, 0);
     g_set_theme_x0 = gx - 8;      g_set_theme_y0 = 368;
     g_set_theme_x1 = gx + cw + 8; g_set_theme_y1 = 464;
-    ui_card(gx, 376, cw, 80, CARD, EDGE);
-    fb_subtitle(gx + 18, 386, cw - 36, 1, INK, 20, "外观主题");
-    fb_subtitle(gx + 18, 418, cw - 36, 1, MUTED, 16,
-                g_ui_theme == 2 ? "暗夜 - 点击切明亮插画" : "明亮插画 - 点击切暗夜");
-    ui_card(ox, 376, cw, 80, CARD, EDGE);
+    settings_card(gx, 376, cw, 80, CARD, EDGE);
+    dash_blit_rgba(g_dash_set_icons[4], DASH_SET_ICON_SZ, DASH_SET_ICON_SZ, gx + 12, 392);
+    dash_text(gx + 70, 384, "外观主题", INK, 0);
+    if (g_theme_mode == 0)
+        snprintf(line, sizeof(line), "自动 · 当前%s · 19-07点暗夜",
+                 g_ui_theme == 2 ? "暗夜" : "明亮");
+    else
+        snprintf(line, sizeof(line), "%s插画 · 点击切%s",
+                 g_theme_mode == 2 ? "暗夜" : "明亮",
+                 g_theme_mode == 2 ? "自动" : "暗夜");
+    dash_tiny_text(gx + 70, 418, line, MUTED);
+
+    settings_card(ox, 376, cw, 80, CARD, EDGE);
+    dash_blit_rgba(g_dash_set_icons[5], DASH_SET_ICON_SZ, DASH_SET_ICON_SZ, ox + 12, 392);
     {
         char vlab[32] = {0}, vv[32] = {0};
         if (read_trim("/var/upgrade/.launcher_version", vlab, sizeof(vlab)) <= 0) snprintf(vlab, sizeof(vlab), "?");
         if (read_trim("/var/upgrade/.xiaozhi_version", vv, sizeof(vv)) <= 0) snprintf(vv, sizeof(vv), "?");
-        fb_subtitle(ox + 18, 386, cw - 36, 1, INK, 20, "关于本机");
-        snprintf(line, sizeof(line), "launcher %s / sair %s", vlab, vv);
-        fb_subtitle(ox + 18, 418, cw - 36, 1, MUTED, 14, line);
+        dash_text(ox + 70, 384, "关于本机", INK, 0);
+        snprintf(line, sizeof(line), "launcher %s", vlab);
+        dash_tiny_text(ox + 70, 412, line, MUTED);
+        snprintf(line, sizeof(line), "sair %s", vv);
+        dash_tiny_text(ox + 70, 430, line, MUTED);
     }
 }
 
@@ -5251,6 +5328,31 @@ static void dash_text(int x, int y, const char *s, uint16_t color, int shadow)
 static void dash_text_center(int center_x, int y, const char *s, uint16_t color, int shadow)
 {
     dash_text(center_x - dash_text_width(s) / 2, y, s, color, shadow);
+}
+
+static int dash_tiny_width(const char *s)
+{
+    if (!s) return 0;
+    int w = 0;
+    const unsigned char *p = (const unsigned char *)s;
+    while (*p) { utf8_next(&p); w += DASH_TINY_W; }
+    return w;
+}
+
+static void dash_tiny_text(int x, int y, const char *s, uint16_t color)
+{
+    if (!g_fb || !s) return;
+    int cx = x;
+    const unsigned char *p = (const unsigned char *)s;
+    while (*p) {
+        uint32_t cp = utf8_next(&p);
+        int k = dash_glyph_idx(cp);
+        if (k >= 0) {
+            const uint8_t *g = g_dash_tiny_font + (size_t)k * DASH_TINY_W * DASH_TINY_H * 3;
+            dash_blit_tint(g, DASH_TINY_W, DASH_TINY_H, cx, y, color);
+        }
+        cx += DASH_TINY_W;
+    }
 }
 
 /* 预渲染抗锯齿大时钟：HH:MM */
