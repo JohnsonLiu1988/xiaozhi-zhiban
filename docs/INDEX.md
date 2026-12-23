@@ -1,7 +1,7 @@
 # 文档索引
 
 > 建立日期：2026-12-22　｜　用途：一页看清所有文档的分类、状态与用途，避免遗漏或重复踩坑。
-> 设备当前版本：**launcher 1.9.1 / sair 4.1.6-dev.244**（见 `LAUNCHER_REPLACE_TODO.md`）。
+> 设备当前版本：**launcher 1.9.3 / sair 4.1.6-dev.244**（见 `LAUNCHER_REPLACE_TODO.md`）。
 
 ---
 
@@ -36,7 +36,7 @@
 |---|---|---|---|
 | [DESIGN-设备端WiFi设置.md](DESIGN-设备端WiFi设置.md) | 12-22 | ✅ **已实施（1.4.1）** | 设备端自包含 WiFi 扫描/密码/切换/隐藏网络/回滚，P1–P6 全通过 |
 | [DESIGN-设置中心与Dashboard改版.md](DESIGN-设置中心与Dashboard改版.md) | 12-22 | ✅ **已实施（1.5.8）** | 长按 HOME 设置中心 + Dashboard 四卡改版 + 主题切换 + 实时图标 + 入口收敛 |
-| [DESIGN-查单词与读音应用.md](DESIGN-查单词与读音应用.md) | 12-23 | ✅ **已完成（P1–P8）** | T5.12 dashboard 查词图标 + 语音查词（sair 抑制 TTS）+ 换词键盘；有道中译英+24px IPA/字幕字库；回归 15/15（1.9.1） |
+| [DESIGN-查单词与读音应用.md](DESIGN-查单词与读音应用.md) | 12-23 | ✅ **已完成（P1–P9）** | T5.12 dashboard 查词图标 + 语音查词（查完结束会话）+ 换词键盘 + 全屏热区扩大；24px IPA/字幕字库；回归 15/15（1.9.3） |
 
 ## 四、调研资料
 
@@ -66,6 +66,7 @@
 | `T5.12-dashboard-word-icon.png` / `T5.12-subtitle-mixed-font.png` | dashboard 查单词应用图标 / 24px 中英混排字幕 |
 | `T5.12-word-card.png` / `T5.12-word-input.png` / `T5.12-settings-word-entry.png` | 查词结果卡（语音+换词+音标+释义+美英音）/ 换词软键盘输入页 / 设置中心查词入口 |
 | `T5.12-voice-word-wait.png` / `T5.12-voice-word-result.png` | 语音查词等待态 / 中文「你好」→ `hello` 结果卡 |
+| `T5.12-settings-hotspots.png` | 扩大热区后的设置中心 |
 | [`design-src/`](screenshots/design-src/) | 设计稿源文件 `.miora`（非截图，供对照） |
 
 ---
