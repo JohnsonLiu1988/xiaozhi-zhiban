@@ -37,7 +37,7 @@ extern int applib_unregister_app(const char *appname);
 #define SUBTITLE_MAX 240
 #define SUB_PX_DEFAULT 24
 #define BG_DIR "/var/upgrade/background"
-#define STUB_VERSION "1.9.4" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
+#define STUB_VERSION "1.9.5" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
 
@@ -2345,7 +2345,8 @@ static void settings_step_button(int x, int y, int w, int h, const char *label,
                                  int *hx0, int *hy0, int *hx1, int *hy1)
 {
     ui_card(x, y, w, h, g_pal.topbar, g_pal.edge);
-    *hx0 = x; *hy0 = y; *hx1 = x + w; *hy1 = y + h;
+    /* 热区 = 视觉框外扩（左右 +4，上下 +6），相邻按钮间隙 8px 刚好不重叠 */
+    *hx0 = x - 4; *hy0 = y - 6; *hx1 = x + w + 4; *hy1 = y + h + 6;
     /* 用 fb_ascii 直接画 ± 号居中（fb_text_center 传的是垂直区间，不适合小按钮） */
     int sc = 3;
     int gw = (int)strlen(label) * 6 * sc - sc;
@@ -2451,8 +2452,8 @@ static void settings_draw(void)
     fb_subtitle(28, 78, 400, 1, ACCENT, 16, "网络");
     int cw = 360, ch = 92, gx = 24, gy = 104;
     /* WiFi 卡 */
-    g_set_wifi_x0 = gx;          g_set_wifi_y0 = gy;
-    g_set_wifi_x1 = gx + cw;     g_set_wifi_y1 = gy + ch;
+    g_set_wifi_x0 = gx - 8;      g_set_wifi_y0 = gy - 8;
+    g_set_wifi_x1 = gx + cw + 8; g_set_wifi_y1 = gy + ch + 8;
     ui_card(gx, gy, cw, ch, CARD, EDGE);
     {
         int bars = wifi_bars();
@@ -2504,8 +2505,8 @@ static void settings_draw(void)
 
     /* 分区：系统（S5 外观主题切换 + 关于本机读版本文件） */
     fb_subtitle(28, 350, 400, 1, ACCENT, 16, "系统");
-    g_set_theme_x0 = gx;          g_set_theme_y0 = 376;
-    g_set_theme_x1 = gx + cw;     g_set_theme_y1 = 456;
+    g_set_theme_x0 = gx - 8;      g_set_theme_y0 = 368;
+    g_set_theme_x1 = gx + cw + 8; g_set_theme_y1 = 464;
     ui_card(gx, 376, cw, 80, CARD, EDGE);
     fb_subtitle(gx + 18, 386, cw - 36, 1, INK, 20, "外观主题");
     fb_subtitle(gx + 18, 418, cw - 36, 1, MUTED, 16,
@@ -3972,9 +3973,9 @@ static void word_input_draw(void)
     fb_rect(0, 63, UI_W, 1, edge);
     fb_subtitle(28, 18, 240, 1, ink, 28, "查单词");
     /* 右上角关闭 */
-    g_word_close_x0 = 736; g_word_close_y0 = 10;
-    g_word_close_x1 = 788; g_word_close_y1 = 52;
-    fb_text_box(g_word_close_x0, g_word_close_y0, 52, 42, muted, 18, "X");
+    g_word_close_x0 = 730; g_word_close_y0 = 4;
+    g_word_close_x1 = 794; g_word_close_y1 = 58;
+    fb_text_box(736, 10, 52, 42, muted, 18, "X");
 
     /* 输入框：ASCII scale=3 显示真实大小写 */
     ui_card(40, 84, 720, 60, card, accent);
@@ -4080,13 +4081,14 @@ static void word_voice_draw(void)
     fb_rect(X + 1, Y + 1, W - 2, 3, accent);
     fb_subtitle(X + 30, Y + 22, 240, 1, accent, 18, "查单词");
     fb_rect(X + 30, Y + 66, W - 60, 1, edge);
-    g_word_chg_x0 = X + W - 180; g_word_chg_y0 = Y + 6;
-    g_word_chg_x1 = X + W - 76;  g_word_chg_y1 = Y + 62;
-    ui_card(g_word_chg_x0, g_word_chg_y0, 104, 56, g_pal.topbar, accent);
-    fb_text_box(g_word_chg_x0, g_word_chg_y0, 104, 56, accent, 18, "换词");
-    g_word_close_x0 = X + W - 68; g_word_close_y0 = Y + 6;
-    g_word_close_x1 = X + W - 8;  g_word_close_y1 = Y + 62;
-    fb_text_box(g_word_close_x0, g_word_close_y0, 60, 56, muted, 20, "X");
+    /* 热区 = 视觉框外扩 4px（相邻框间隙 8px，热区刚好接壤不重叠） */
+    g_word_chg_x0 = X + W - 184; g_word_chg_y0 = Y + 2;
+    g_word_chg_x1 = X + W - 72;  g_word_chg_y1 = Y + 66;
+    ui_card(X + W - 180, Y + 6, 104, 56, g_pal.topbar, accent);
+    fb_text_box(X + W - 180, Y + 6, 104, 56, accent, 18, "换词");
+    g_word_close_x0 = X + W - 72; g_word_close_y0 = Y + 2;
+    g_word_close_x1 = X + W - 4;  g_word_close_y1 = Y + 66;
+    fb_text_box(X + W - 68, Y + 6, 60, 56, muted, 20, "X");
 
     fb_icon_v(UI_W / 2 - 32, Y + 92, 64, accent, IC_MIC);
     fb_text_box(X + 40, Y + 186, W - 80, 40, ink, 24, "请说出要查的内容");
@@ -4112,17 +4114,18 @@ static void word_card_draw(void)
     /* 顶栏：标题 + 分隔线 + 语音/换词/关闭 */
     fb_subtitle(X + 30, Y + 22, 240, 1, accent, 18, "查单词");
     fb_rect(X + 30, Y + 66, W - 60, 1, edge);
-    g_word_voice_x0 = X + W - 300; g_word_voice_y0 = Y + 6;
-    g_word_voice_x1 = X + W - 188; g_word_voice_y1 = Y + 62;
-    ui_card(g_word_voice_x0, g_word_voice_y0, 112, 56, g_pal.topbar, accent);
-    fb_text_box(g_word_voice_x0, g_word_voice_y0, 112, 56, accent, 18, "语音");
-    g_word_chg_x0 = X + W - 180; g_word_chg_y0 = Y + 6;
-    g_word_chg_x1 = X + W - 76;  g_word_chg_y1 = Y + 62;
-    ui_card(g_word_chg_x0, g_word_chg_y0, 104, 56, g_pal.topbar, accent);
-    fb_text_box(g_word_chg_x0, g_word_chg_y0, 104, 56, accent, 18, "换词");
-    g_word_close_x0 = X + W - 68; g_word_close_y0 = Y + 6;
-    g_word_close_x1 = X + W - 8;  g_word_close_y1 = Y + 62;
-    fb_text_box(g_word_close_x0, g_word_close_y0, 60, 56, muted, 20, "X");
+    g_word_voice_x0 = X + W - 304; g_word_voice_y0 = Y + 2;
+    g_word_voice_x1 = X + W - 184; g_word_voice_y1 = Y + 66;
+    ui_card(X + W - 300, Y + 6, 112, 56, g_pal.topbar, accent);
+    fb_text_box(X + W - 300, Y + 6, 112, 56, accent, 18, "语音");
+    /* 热区 = 视觉框外扩 4px（相邻框间隙 8px，热区刚好接壤不重叠） */
+    g_word_chg_x0 = X + W - 184; g_word_chg_y0 = Y + 2;
+    g_word_chg_x1 = X + W - 72;  g_word_chg_y1 = Y + 66;
+    ui_card(X + W - 180, Y + 6, 104, 56, g_pal.topbar, accent);
+    fb_text_box(X + W - 180, Y + 6, 104, 56, accent, 18, "换词");
+    g_word_close_x0 = X + W - 72; g_word_close_y0 = Y + 2;
+    g_word_close_x1 = X + W - 4;  g_word_close_y1 = Y + 66;
+    fb_text_box(X + W - 68, Y + 6, 60, 56, muted, 20, "X");
 
     /* 单词大字（ASCII scale=5 居中，长词自动缩到 3） */
     int sc = 5;
@@ -4160,19 +4163,20 @@ static void word_card_draw(void)
         fb_text_box(X + 40, Y + 186, W - 80, 60, muted, 18, "未查到音标");
     }
 
-    /* 两个发音按钮：矢量喇叭图标 + 标签，点击重复播放 */
-    const int BW = 300, BH = 68, BY = Y + 296;
-    g_word_us_x0 = X + 50;            g_word_us_y0 = BY;
-    g_word_us_x1 = g_word_us_x0 + BW; g_word_us_y1 = BY + BH;
-    ui_card(g_word_us_x0, BY, BW, BH, g_pal.topbar, accent);
-    fb_icon_v(g_word_us_x0 + 34, BY + 18, 32, accent, IC_SPEAKER);
-    fb_subtitle(g_word_us_x0 + 78, BY + 22, BW - 90, 1, accent, 20, "美音");
+    /* 两个发音按钮：热区覆盖整个框并向外扩 10px（两框间隙 20px，刚好不重叠） */
+    const int BW = 300, BH = 68, BY = Y + 296, PAD = 10;
+    int us_x = X + 50, uk_x = X + W - 50 - BW;
+    g_word_us_x0 = us_x - PAD;        g_word_us_y0 = BY - PAD;
+    g_word_us_x1 = us_x + BW + PAD;   g_word_us_y1 = BY + BH + PAD;
+    ui_card(us_x, BY, BW, BH, g_pal.topbar, accent);
+    fb_icon_v(us_x + 34, BY + 18, 32, accent, IC_SPEAKER);
+    fb_subtitle(us_x + 78, BY + 22, BW - 90, 1, accent, 20, "美音");
 
-    g_word_uk_x0 = X + W - 50 - BW;   g_word_uk_y0 = BY;
-    g_word_uk_x1 = g_word_uk_x0 + BW; g_word_uk_y1 = BY + BH;
-    ui_card(g_word_uk_x0, BY, BW, BH, g_pal.topbar, accent);
-    fb_icon_v(g_word_uk_x0 + 34, BY + 18, 32, accent, IC_SPEAKER);
-    fb_subtitle(g_word_uk_x0 + 78, BY + 22, BW - 90, 1, accent, 20, "英音");
+    g_word_uk_x0 = uk_x - PAD;        g_word_uk_y0 = BY - PAD;
+    g_word_uk_x1 = uk_x + BW + PAD;   g_word_uk_y1 = BY + BH + PAD;
+    ui_card(uk_x, BY, BW, BH, g_pal.topbar, accent);
+    fb_icon_v(uk_x + 34, BY + 18, 32, accent, IC_SPEAKER);
+    fb_subtitle(uk_x + 78, BY + 22, BW - 90, 1, accent, 20, "英音");
     /* 底部提示：独立应用入口用法 */
     fb_subtitle(X + 40, Y + H - 30, W - 80, 1, muted, 14, "点换词 输入任意英文单词 查看音标与发音");
 }
