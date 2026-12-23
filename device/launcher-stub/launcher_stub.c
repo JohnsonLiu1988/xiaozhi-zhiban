@@ -35,7 +35,7 @@ extern int applib_unregister_app(const char *appname);
 #define FB_PAN_DISPLAY_IOCTL 0x4606
 #define FB_LCD_ENABLE_IOCTL 0x4611 /* 厂商 swc_enable_lcd(1) 用的开屏 ioctl，参数 0=enable */
 #define SUBTITLE_MAX 240
-#define STUB_VERSION "1.7.0" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
+#define STUB_VERSION "1.7.1" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
 
@@ -3652,6 +3652,8 @@ static int json_str(const char *j, const char *key, char *out, int n)
     if (!p) return 0;
     p += strlen(pat);
     while (*p == ' ' || *p == ':' || *p == '\t') p++;
+    if (*p == '[') p++; /* 兼容 "i":["..."] 数组首元素 */
+    while (*p == ' ' || *p == '\t') p++;
     if (*p != '"') return 0;
     p++;
     int k = 0;
@@ -3830,7 +3832,7 @@ static void word_card_draw(void)
     fb_icon_v(g_word_uk_x0 + 34, BY + 18, 32, accent, IC_SPEAKER);
     fb_subtitle(g_word_uk_x0 + 78, BY + 22, BW - 90, 1, accent, 20, "英音");
     /* 底部语音提示：说明主入口用法 */
-    fb_subtitle(X + 40, Y + H - 30, W - 80, 1, muted, 14, "语音问词：唤醒说「XX 怎么发音」");
+    fb_subtitle(X + 40, Y + H - 30, W - 80, 1, muted, 14, "语音问词: 唤醒后说单词加怎么发音");
 }
 
 /* ---- 发音播放：设备原生 libmusic_player_api（§2.4 已验证可播有道 MP3） ----
