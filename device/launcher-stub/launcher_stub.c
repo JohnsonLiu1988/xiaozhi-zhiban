@@ -38,7 +38,7 @@ extern int applib_unregister_app(const char *appname);
 #define SUBTITLE_MAX 240
 #define SUB_PX_DEFAULT 24
 #define BG_DIR "/var/upgrade/background"
-#define STUB_VERSION "2.2.6"
+#define STUB_VERSION "2.2.7"
 #define DASH_SHOW_SUBTITLE 0 /* 卡片式 dashboard 暂隐藏语音助手播报字幕；改 1 恢复居中字幕胶囊 */ /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
@@ -5284,13 +5284,10 @@ static void dash_clock_draw(int x, int y, const char *s)
         int adv = (*s == ':') ? 22 : DASH_DIGIT_CW;
         int gx = cx - (DASH_DIGIT_CW - adv) / 2;
         const uint8_t *g = g_dash_digit_atlas + (size_t)k * DASH_DIGIT_CW * DASH_DIGIT_CH * 3;
-        if (g_ui_theme == 1) {
-            /* 纸白主题：深墨描边保证白色时钟在浅底清晰 */
-            static const int off[8][2] = {{-1,0},{1,0},{0,-1},{0,1},{-1,-1},{1,-1},{-1,1},{1,1}};
-            for (int i = 0; i < 8; i++)
-                dash_blit_tint(g, DASH_DIGIT_CW, DASH_DIGIT_CH, gx + off[i][0], y + off[i][1], 0x1905);
-        }
-        dash_blit_rgba(g, DASH_DIGIT_CW, DASH_DIGIT_CH, gx, y);
+        if (g_ui_theme == 1)
+            dash_blit_tint(g, DASH_DIGIT_CW, DASH_DIGIT_CH, gx, y, 0x1905); /* 纸白主题：深墨时钟 */
+        else
+            dash_blit_rgba(g, DASH_DIGIT_CW, DASH_DIGIT_CH, gx, y);
         cx += adv;
     }
 }
