@@ -37,7 +37,7 @@ extern int applib_unregister_app(const char *appname);
 #define SUBTITLE_MAX 240
 #define SUB_PX_DEFAULT 24
 #define BG_DIR "/var/upgrade/background"
-#define STUB_VERSION "2.0.1" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
+#define STUB_VERSION "2.1.0" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
 
@@ -4584,19 +4584,41 @@ static void countdown_compute(const struct tm *now, struct cd_item *spring, stru
     }
 }
 
-/* ---- T5.5 识字应用：复用设备 CTIL 字形数据（303 汉字 + 拼音位图）----
- * /var/upgrade/data/glyphs.bin：20B 头 + 303×24B 索引 + 每字 200×200 1bit 字形
- * + 紧跟其后的 pw×ph 1bit 拼音位图（含声调）。stub 自绘，不依赖失效的 applib。 */
-#define LIT_DATA_PATH "/var/upgrade/data/glyphs.bin"
+/* ---- T5.5 识字应用：CTIL 字形 + CTIS 笔顺 + CTIA 拼音自然拼读 ----
+ * glyphs.bin : 20B 头 + 303×24B 索引 + 每字 200×200 1bit 楷体 + pw×ph 拼音位图
+ * strokes.bin: 24B 头 + 303×12B 索引 + 逐笔中心线点列 + 303×24B 拼音拆分表
+ * lit_audio.bin: 16B 头 + N×24B 索引 + 声母/带调韵母/整字 MP3（离线 TTS）
+ * 解码由 scripts/gen_lit_strokes.py + gen_lit_audio.py 生成，stub 只读 mmap。 */
+#define LIT_DATA_PATH   "/var/upgrade/data/glyphs.bin"
+#define LIT_STROKES_PATH "/var/upgrade/data/strokes.bin"
+#define LIT_AUDIO_PATH  "/var/upgrade/data/lit_audio.bin"
+#define LIT_TMP_MP3     "/tmp/lit_seg.mp3"
 #define LIT_COUNT_MAX 303
 #define LIT_MS 300000
+#define LIT_RED 0xF800                 /* RGB565 纯红笔顺 */
+#define LIT_AUTO_STEP_MS 280           /* 动态模式每笔时长 */
+#define LIT_MANUAL_STEP_MS 220         /* 单步模式当前笔动画时长 */
 static uint8_t *g_lit_map = NULL;
 static size_t g_lit_map_size = 0;
 static uint32_t g_lit_count = 0;
 static uint64_t g_lit_until_ms = 0;
+static uint8_t *g_stroke_map = NULL;
+static size_t g_stroke_map_size = 0;
+static uint32_t g_stroke_count = 0, g_stroke_data_off = 0, g_stroke_pinyin_off = 0;
+static uint8_t *g_audio_map = NULL;
+static size_t g_audio_map_size = 0;
+static uint32_t g_audio_count = 0, g_audio_data_off = 0;
+static volatile int g_lit_dirty = 0;   /* 笔顺动画需要重绘 */
+static volatile int g_lit_auto = 0;    /* 动态连续播放中 */
+static volatile int g_lit_step_anim = 0; /* 单步当前笔渐进中 */
+static volatile int g_lit_playing = 0; /* 音频播放中 */
+static volatile int g_lit_abort_play = 0;
+static uint64_t g_lit_stroke_start_ms = 0;
+static int g_lit_done = 0;             /* 已完整画出的笔画数 */
+static int g_lit_frac = 0;             /* 当前第 g_lit_done 笔的进度 0..100 */
+static int g_lit_total = 0;
 static int g_lit_close_x0=0, g_lit_close_y0=0, g_lit_close_x1=0, g_lit_close_y1=0;
-static int g_lit_prev_x0=0, g_lit_prev_y0=0, g_lit_prev_x1=0, g_lit_prev_y1=0;
-static int g_lit_next_x0=0, g_lit_next_y0=0, g_lit_next_x1=0, g_lit_next_y1=0;
+static int g_lit_btn[6][4];            /* 6 个底部按钮热区（整框外扩 4px） */
 
 struct lit_entry {
     uint32_t glyph_off, end_off, next_off;
@@ -4628,6 +4650,59 @@ static int lit_load(void)
     return 1;
 }
 
+static int lit_stroke_load(void)
+{
+    if (g_stroke_map) return 1;
+    int fd = open(LIT_STROKES_PATH, O_RDONLY);
+    if (fd < 0) { logmsg("lit strokes unavailable"); return 0; }
+    struct stat st;
+    if (fstat(fd, &st) != 0 || st.st_size < 64) { close(fd); return 0; }
+    void *m = mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
+    close(fd);
+    if (m == MAP_FAILED) return 0;
+    uint8_t *p = (uint8_t *)m;
+    uint32_t ver = 0, count = 0, data_off = 0, py_off = 0, py_cnt = 0;
+    memcpy(&ver, p + 4, 4); memcpy(&count, p + 8, 4);
+    memcpy(&data_off, p + 12, 4); memcpy(&py_off, p + 16, 4);
+    memcpy(&py_cnt, p + 20, 4);
+    if (memcmp(p, "CTIS", 4) != 0 || ver != 1 || count != g_lit_count ||
+        data_off != 24 + count * 12 || py_cnt != count ||
+        py_off + (size_t)count * 24 > (size_t)st.st_size || py_off < data_off) {
+        munmap(m, (size_t)st.st_size);
+        logmsg("lit strokes bad header");
+        return 0;
+    }
+    g_stroke_map = p; g_stroke_map_size = (size_t)st.st_size;
+    g_stroke_count = count; g_stroke_data_off = data_off; g_stroke_pinyin_off = py_off;
+    logmsg("lit strokes loaded chars=%u size=%u", (unsigned)count, (unsigned)g_stroke_map_size);
+    return 1;
+}
+
+static int lit_audio_load(void)
+{
+    if (g_audio_map) return 1;
+    int fd = open(LIT_AUDIO_PATH, O_RDONLY);
+    if (fd < 0) { logmsg("lit audio unavailable"); return 0; }
+    struct stat st;
+    if (fstat(fd, &st) != 0 || st.st_size < 64) { close(fd); return 0; }
+    void *m = mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
+    close(fd);
+    if (m == MAP_FAILED) return 0;
+    uint8_t *p = (uint8_t *)m;
+    uint32_t ver = 0, count = 0, data_off = 0;
+    memcpy(&ver, p + 4, 4); memcpy(&count, p + 8, 4); memcpy(&data_off, p + 12, 4);
+    if (memcmp(p, "CTIA", 4) != 0 || ver != 1 || count == 0 || count > 2048 ||
+        data_off != 16 + count * 24 || data_off > (size_t)st.st_size) {
+        munmap(m, (size_t)st.st_size);
+        logmsg("lit audio bad header");
+        return 0;
+    }
+    g_audio_map = p; g_audio_map_size = (size_t)st.st_size;
+    g_audio_count = count; g_audio_data_off = data_off;
+    logmsg("lit audio loaded entries=%u size=%u", (unsigned)count, (unsigned)g_audio_map_size);
+    return 1;
+}
+
 static int lit_entry_get(int idx, struct lit_entry *e)
 {
     if (!g_lit_map || idx < 0 || (uint32_t)idx >= g_lit_count) return 0;
@@ -4647,6 +4722,40 @@ static int lit_entry_get(int idx, struct lit_entry *e)
             e->next_off <= g_lit_map_size && e->pw <= 200 && e->ph <= 100);
 }
 
+static int lit_stroke_info(int idx, uint32_t *off, int *nstrokes)
+{
+    if (!g_stroke_map || idx < 0 || (uint32_t)idx >= g_stroke_count) return 0;
+    const uint8_t *p = g_stroke_map + 24 + (size_t)idx * 12;
+    memcpy(off, p, 4);
+    *nstrokes = p[4];
+    return (*off >= (int)g_stroke_data_off && *off < g_stroke_map_size);
+}
+
+static void lit_pinyin_get(int idx, char *ini, char *fin)
+{
+    ini[0] = fin[0] = 0;
+    if (!g_stroke_map || idx < 0 || (uint32_t)idx >= g_stroke_count) return;
+    const uint8_t *p = g_stroke_map + g_stroke_pinyin_off + (size_t)idx * 24;
+    memcpy(ini, p + 8, 8);  ini[7] = 0;
+    memcpy(fin, p + 16, 8); fin[7] = 0;
+}
+
+static int lit_audio_find(const char *key, uint32_t *off, uint32_t *len)
+{
+    if (!g_audio_map || !key || !key[0] || strlen(key) > 15) return 0;
+    for (uint32_t i = 0; i < g_audio_count; i++) {
+        const uint8_t *p = g_audio_map + 16 + (size_t)i * 24;
+        const char *k = (const char *)(p + 8);
+        if (strncmp(k, key, 16) == 0) {
+            memcpy(off, p, 4);
+            memcpy(len, p + 4, 4);
+            return (*off >= g_audio_data_off &&
+                    (uint64_t)*off + *len <= g_audio_map_size && *len > 256);
+        }
+    }
+    return 0;
+}
+
 /* 1bit MSB-first 位图绘制（汉字 200x200，拼音 pw×ph） */
 static void lit_bitmap_draw(const uint8_t *b, int bw, int ph, int ox, int oy, uint16_t color)
 {
@@ -4658,9 +4767,159 @@ static void lit_bitmap_draw(const uint8_t *b, int bw, int ph, int ox, int oy, ui
     }
 }
 
+/* 红色笔顺粗线：5x5 方刷沿中心线插值，端点圆润 */
+static void lit_thick_line(int x0, int y0, int x1, int y1, uint16_t color)
+{
+    int dx = x1 - x0, dy = y1 - y0;
+    int n = (abs(dx) > abs(dy) ? abs(dx) : abs(dy));
+    if (n < 1) n = 1;
+    for (int i = 0; i <= n; i++) {
+        int x = x0 + dx * i / n;
+        int y = y0 + dy * i / n;
+        fb_rect(x - 2, y - 2, 5, 5, color);
+    }
+}
+
+/* 从 CTIS 点列绘制前 done 笔 + 第 done 笔的 frac% 进度 */
+static void lit_stroke_draw(int idx, int ox, int oy, int done, int frac)
+{
+    if (!g_stroke_map) return;
+    uint32_t off = 0;
+    int nstrokes = 0;
+    if (!lit_stroke_info(idx, &off, &nstrokes)) return;
+    if (done > nstrokes) done = nstrokes;
+    int limit = done + (frac > 0 && done < nstrokes ? 1 : 0);
+    const uint8_t *p = g_stroke_map + off;
+    for (int s = 0; s < limit; s++) {
+        int npts = p[0]; p++;
+        if (npts < 2 || (size_t)(p - g_stroke_map) + 1 + (size_t)npts * 2 > g_stroke_map_size) break;
+        int pct = (s < done) ? 100 : frac;
+        /* 折线总长按点数折算，最后一段内按比例插值终点 */
+        int segs = (npts - 1) * pct / 100;
+        if (segs < 1) segs = 1;
+        if (segs > npts - 1) segs = npts - 1;
+        int rem = (npts - 1) * pct - segs * 100;
+        int last_x = ox + p[0] * 200 / 255;
+        int last_y = oy + p[1] * 200 / 255;
+        for (int k = 1; k <= segs; k++) {
+            int nx = ox + p[k * 2] * 200 / 255;
+            int ny = oy + p[k * 2 + 1] * 200 / 255;
+            if (k == segs && rem > 0 && k < npts - 1) {
+                int tx = ox + p[(k + 1) * 2] * 200 / 255;
+                int ty = oy + p[(k + 1) * 2 + 1] * 200 / 255;
+                nx = nx + (tx - nx) * rem / 100;
+                ny = ny + (ty - ny) * rem / 100;
+            }
+            lit_thick_line(last_x, last_y, nx, ny, LIT_RED);
+            last_x = nx; last_y = ny;
+        }
+        p += (size_t)npts * 2;
+    }
+}
+
+/* 顺序播放 key 列表（'|' 分隔）：声母呼读音 → 带调韵母 → 整字标准读音 */
+static void *lit_play_thread(void *arg)
+{
+    char *seq = (char *)arg;
+    void *lib = dlopen("libmusic_player_api.so", RTLD_NOW);
+    if (!lib) {
+        logmsg("lit audio dlopen failed: %s", dlerror());
+        free(seq); g_lit_playing = 0; return NULL;
+    }
+    mp_open_fn f_open = (mp_open_fn)dlsym(lib, "mp_open");
+    mp_set_file_fn f_set = (mp_set_file_fn)dlsym(lib, "mp_set_file");
+    mp_handle_fn f_play = (mp_handle_fn)dlsym(lib, "mp_play");
+    mp_handle_fn f_stop = (mp_handle_fn)dlsym(lib, "mp_stop");
+    mp_handle_fn f_close = (mp_handle_fn)dlsym(lib, "mp_close");
+    mp_time_fn f_cur = (mp_time_fn)dlsym(lib, "mp_get_cur_time");
+    if (!f_open || !f_set || !f_play || !f_stop || !f_close || !lit_audio_load()) {
+        logmsg("lit audio symbols/data missing");
+        dlclose(lib); free(seq); g_lit_playing = 0; return NULL;
+    }
+    void *mp = f_open();
+    if (!mp) {
+        logmsg("lit audio mp_open failed");
+        dlclose(lib); free(seq); g_lit_playing = 0; return NULL;
+    }
+    char *save = NULL;
+    for (char *key = strtok_r(seq, "|", &save); key && !g_lit_abort_play;
+         key = strtok_r(NULL, "|", &save)) {
+        uint32_t off = 0, len = 0;
+        if (!lit_audio_find(key, &off, &len)) {
+            logmsg("lit audio key missing: %s", key);
+            continue;
+        }
+        int fd = open(LIT_TMP_MP3, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (fd < 0) break;
+        ssize_t wr = write(fd, g_audio_map + off, len);
+        close(fd);
+        if (wr != (ssize_t)len) break;
+        if (f_set(mp, "file://" LIT_TMP_MP3) <= 0 || f_play(mp) < 0) {
+            logmsg("lit audio set/play failed: %s", key);
+            break;
+        }
+        logmsg("lit play seg=%s len=%u", key, (unsigned)len);
+        int prev = -1, stagnant = 0;
+        for (int i = 0; i < 40 && !g_lit_abort_play; i++) {
+            usleep(500 * 1000);
+            int cur = f_cur ? f_cur(mp) : -1;
+            stagnant = (cur == prev) ? stagnant + 1 : 0;
+            prev = cur;
+            if (stagnant >= 3 && (cur > 0 || i >= 6)) break;
+        }
+        f_stop(mp);
+        usleep(120 * 1000);
+    }
+    f_close(mp);
+    dlclose(lib);
+    unlink(LIT_TMP_MP3);
+    logmsg("lit play done");
+    free(seq);
+    g_lit_playing = 0;
+    g_lit_dirty = 1;
+    return NULL;
+}
+
+static void lit_play_keys(const char *seq)
+{
+    if (!seq || !seq[0] || g_lit_playing) return;
+    if (!lit_audio_load()) return;
+    char *copy = strdup(seq);
+    if (!copy) return;
+    g_lit_abort_play = 0;
+    g_lit_playing = 1;
+    pthread_t tid;
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    if (pthread_create(&tid, &attr, lit_play_thread, copy) != 0) {
+        free(copy); g_lit_playing = 0;
+        logmsg("lit play thread create failed");
+    }
+    pthread_attr_destroy(&attr);
+}
+
+static void lit_reset_strokes(void)
+{
+    uint32_t off = 0;
+    g_lit_total = 0;
+    g_lit_done = 0;
+    g_lit_frac = 0;
+    g_lit_auto = 0;
+    g_lit_step_anim = 0;
+    if (lit_stroke_info(g_lit_idx, &off, &g_lit_total)) {
+        /* 数据正常 */
+    } else {
+        g_lit_total = 0;
+    }
+    g_lit_dirty = 1;
+}
+
 static void lit_open(void)
 {
     if (!lit_load()) { logmsg("lit data unavailable"); return; }
+    lit_stroke_load();
+    lit_audio_load();
     g_lit_active = 1;
     g_native_dialog_active = 1; /* 与其它覆盖层一致，避免长按 HOME/WiFi 弹窗并发 */
     g_lit_idx = 0;
@@ -4669,7 +4928,9 @@ static void lit_open(void)
     g_word_input_active = 0;
     g_word_voice_wait = 0;
     word_mode_file(0);
-    logmsg("lit app opened count=%u", (unsigned)g_lit_count);
+    lit_reset_strokes();
+    logmsg("lit app opened count=%u strokes=%u audio=%u",
+           (unsigned)g_lit_count, (unsigned)g_stroke_count, (unsigned)g_audio_count);
 }
 
 static void lit_close(const char *why)
@@ -4678,12 +4939,39 @@ static void lit_close(const char *why)
     g_lit_active = 0;
     g_native_dialog_active = 0;
     g_lit_until_ms = 0;
+    g_lit_auto = 0;
+    g_lit_step_anim = 0;
+    g_lit_abort_play = 1;
+    g_lit_dirty = 0;
     logmsg("lit app close (%s)", why);
 }
 
 static void lit_card_tick(void)
 {
-    if (g_lit_active && mono_ms() >= g_lit_until_ms) lit_close("timeout");
+    if (!g_lit_active) return;
+    if (mono_ms() >= g_lit_until_ms) { lit_close("timeout"); return; }
+    if (!g_lit_auto && !g_lit_step_anim) return;
+    uint64_t el = mono_ms() - g_lit_stroke_start_ms;
+    if (g_lit_auto) {
+        int step = (int)(el / LIT_AUTO_STEP_MS);
+        if (step >= g_lit_total) {
+            g_lit_done = g_lit_total; g_lit_frac = 0;
+            g_lit_auto = 0; g_lit_dirty = 1;
+            logmsg("lit stroke auto done idx=%d", g_lit_idx);
+        } else {
+            g_lit_done = step;
+            g_lit_frac = (int)((el % LIT_AUTO_STEP_MS) * 100 / LIT_AUTO_STEP_MS);
+            g_lit_dirty = 1;
+        }
+    } else {
+        if (el >= LIT_MANUAL_STEP_MS) {
+            g_lit_done++; g_lit_frac = 0;
+            g_lit_step_anim = 0; g_lit_dirty = 1;
+        } else {
+            g_lit_frac = (int)(el * 100 / LIT_MANUAL_STEP_MS);
+            g_lit_dirty = 1;
+        }
+    }
 }
 
 static void lit_card_draw(void)
@@ -4702,34 +4990,68 @@ static void lit_card_draw(void)
     g_lit_close_x1 = 794; g_lit_close_y1 = 58;
     fb_text_box(736, 10, 52, 42, muted, 18, "X");
 
-    /* 中央大字卡 */
-    const int CX = 160, CY = 90, CW = 480, CH = 268;
+    /* 中央大字卡：左侧田字格 200×200（灰色楷体底稿 + 红色笔顺），右侧拼音拆分 */
+    const int CX = 60, CY = 84, CW = 680, CH = 270;
+    const int OX = 110, OY = 100;
     ui_card(CX, CY, CW, CH, card, accent);
     struct lit_entry e;
     if (lit_entry_get(g_lit_idx, &e)) {
         char seq[40];
         snprintf(seq, sizeof(seq), "%d / %u   %s", g_lit_idx + 1, (unsigned)g_lit_count, e.hanzi);
-        fb_subtitle(CX + 20, CY + 8, CW - 40, 1, muted, 14, seq);
-        /* 200x200 汉字字形居中（深墨色） */
-        lit_bitmap_draw(g_lit_map + e.glyph_off, 200, 200, (UI_W - 200) / 2, CY + 30, ink);
-        /* 拼音位图居中（青色强调） */
+        fb_subtitle(CX + 16, CY + 4, CW - 32, 1, muted, 13, seq);
+        /* 田字格边框 + 虚线十字 */
+        fb_rect(OX - 2, OY - 2, 204, 2, edge);
+        fb_rect(OX - 2, OY + 200, 204, 2, edge);
+        fb_rect(OX - 2, OY - 2, 2, 204, edge);
+        fb_rect(OX + 200, OY - 2, 2, 204, edge);
+        for (int k = 0; k < 200; k += 10) {
+            fb_rect(OX + k, OY + 99, 5, 2, edge);
+            fb_rect(OX + 99, OY + k, 2, 5, edge);
+        }
+        /* 灰色楷体底稿（与红色笔顺同坐标系） */
+        lit_bitmap_draw(g_lit_map + e.glyph_off, 200, 200, OX, OY, muted);
+        /* 红色笔顺：已完成 + 当前进度 */
+        lit_stroke_draw(g_lit_idx, OX, OY, g_lit_done, g_lit_frac);
+        /* 带声调拼音位图居中于田字格下方 */
         lit_bitmap_draw(g_lit_map + e.end_off, e.pw, e.ph,
-                        (UI_W - e.pw) / 2, CY + 232, accent);
+                        OX + (200 - e.pw) / 2, OY + 206, accent);
+
+        char ini[8], fin[8];
+        lit_pinyin_get(g_lit_idx, ini, fin);
+        if (ini[0] || fin[0]) {
+            char split[32];
+            snprintf(split, sizeof(split), "%s + %s", ini, fin);
+            fb_ascii(360, 136, 4, accent, split);
+        } else {
+            fb_subtitle(360, 136, 340, 1, accent, 20, "整体认读");
+        }
+        char pinfo[48];
+        snprintf(pinfo, sizeof(pinfo), "笔画 %d / %d",
+                 g_lit_done < g_lit_total ? g_lit_done + 1 : g_lit_total, g_lit_total);
+        fb_subtitle(360, 186, 340, 1, ink, 16, pinfo);
+        const char *st = g_lit_auto ? "动态笔顺中" :
+                         (g_lit_step_anim ? "单步书写中" :
+                          (g_lit_playing ? "拼读发音中" : "红色为笔顺"));
+        fb_subtitle(360, 224, 340, 1, g_lit_auto || g_lit_step_anim ? LIT_RED : muted, 16, st);
+        fb_subtitle(360, 264, 340, 1, muted, 14, "点拼读听声母+韵母+整字");
     } else {
         fb_text_box(CX, CY + 100, CW, 60, muted, 20, "字形数据不可用");
     }
 
-    /* 底部翻页按钮：热区整框外扩 8px */
-    const int BY = 382, BH = 68, BW = 220;
-    g_lit_prev_x0 = 32;  g_lit_prev_y0 = BY - 8;
-    g_lit_prev_x1 = 40 + BW + 8; g_lit_prev_y1 = BY + BH + 8;
-    ui_card(40, BY, BW, BH, card, edge);
-    fb_text_box(40, BY, BW, BH, ink, 22, "上一个");
-
-    g_lit_next_x0 = UI_W - 40 - BW - 8; g_lit_next_y0 = BY - 8;
-    g_lit_next_x1 = UI_W - 32;          g_lit_next_y1 = BY + BH + 8;
-    ui_card(UI_W - 40 - BW, BY, BW, BH, card, accent);
-    fb_text_box(UI_W - 40 - BW, BY, BW, BH, accent, 22, "下一个");
+    /* 底部两行 6 按钮：热区整框外扩 4px（行间 8px 不重叠） */
+    const int BX[3] = { 40, 290, 540 }, BW = 220, BH = 46;
+    const int BY[2] = { 362, 416 };
+    const char *labels[6] = { "上一个", "下一个", "动态笔顺", "单步", "拼读", "整字" };
+    for (int i = 0; i < 6; i++) {
+        int c = i % 3, r = i / 3;
+        int x = BX[c], y = BY[r];
+        uint16_t ec = (i == 2 || i == 4 || i == 5) ? accent : edge;
+        uint16_t tc = (i == 2 || i == 4 || i == 5) ? accent : ink;
+        g_lit_btn[i][0] = x - 4; g_lit_btn[i][1] = y - 4;
+        g_lit_btn[i][2] = x + BW + 4; g_lit_btn[i][3] = y + BH + 4;
+        ui_card(x, y, BW, BH, card, ec);
+        fb_text_box(x, y, BW, BH, tc, 18, labels[i]);
+    }
 }
 
 static void lit_card_tap(int x, int y)
@@ -4739,14 +5061,42 @@ static void lit_card_tap(int x, int y)
         y >= g_lit_close_y0 && y <= g_lit_close_y1) {
         lit_close("close"); return;
     }
-    if (x >= g_lit_prev_x0 && x <= g_lit_prev_x1 &&
-        y >= g_lit_prev_y0 && y <= g_lit_prev_y1) {
-        if (g_lit_idx > 0) g_lit_idx--;
-        return;
-    }
-    if (x >= g_lit_next_x0 && x <= g_lit_next_x1 &&
-        y >= g_lit_next_y0 && y <= g_lit_next_y1) {
-        if (g_lit_idx + 1 < (int)g_lit_count) g_lit_idx++;
+    for (int i = 0; i < 6; i++) {
+        if (x < g_lit_btn[i][0] || x > g_lit_btn[i][2] ||
+            y < g_lit_btn[i][1] || y > g_lit_btn[i][3]) continue;
+        struct lit_entry e;
+        if (!lit_entry_get(g_lit_idx, &e)) return;
+        if (i == 0) { /* 上一个 */
+            if (g_lit_idx > 0) { g_lit_idx--; lit_reset_strokes(); }
+        } else if (i == 1) { /* 下一个 */
+            if (g_lit_idx + 1 < (int)g_lit_count) { g_lit_idx++; lit_reset_strokes(); }
+        } else if (i == 2) { /* 动态笔顺（每次点从头播放） */
+            g_lit_done = 0; g_lit_frac = 0;
+            g_lit_step_anim = 0; g_lit_auto = (g_lit_total > 0);
+            g_lit_stroke_start_ms = mono_ms();
+            g_lit_dirty = 1;
+            logmsg("lit stroke auto start idx=%d total=%d", g_lit_idx, g_lit_total);
+        } else if (i == 3) { /* 单步（下一笔渐进动画） */
+            g_lit_auto = 0;
+            if (g_lit_done < g_lit_total) {
+                g_lit_frac = 0; g_lit_step_anim = 1;
+                g_lit_stroke_start_ms = mono_ms();
+                g_lit_dirty = 1;
+                logmsg("lit stroke step idx=%d stroke=%d/%d",
+                       g_lit_idx, g_lit_done + 1, g_lit_total);
+            }
+        } else if (i == 4 || i == 5) { /* 拼读 / 整字 */
+            char ini[8], fin[8], seq[64] = "";
+            lit_pinyin_get(g_lit_idx, ini, fin);
+            if (i == 4) {
+                if (ini[0]) { strcat(seq, ini); strcat(seq, "|"); }
+                if (fin[0]) { strcat(seq, fin); strcat(seq, "|"); }
+            }
+            strcat(seq, e.hanzi);
+            lit_play_keys(seq);
+            g_lit_dirty = 1;
+            logmsg("lit speak mode=%s seq=%s", i == 4 ? "phonics" : "word", seq);
+        }
         return;
     }
 }
@@ -5181,11 +5531,12 @@ static void *ui_thread(void *arg)
             logmsg("saver next idx=%d/%d order=%s", g_saver_idx, g_saver_count, g_saver_rand ? "rand" : "seq");
             need = 1;
         }
-        if (now != last_sec || g_sub_dirty || need) {
+        if (now != last_sec || g_sub_dirty || need || g_lit_dirty) {
             last_sec = now;
+            g_lit_dirty = 0;
             draw_ui(); /* 弹窗期间 draw_ui 内部走 wifi_dlg_draw 分支 */
         }
-        usleep(200000);
+        usleep(g_lit_active ? 80000 : 200000); /* 识字页笔顺动画 12.5fps */
     }
     return NULL;
 }
