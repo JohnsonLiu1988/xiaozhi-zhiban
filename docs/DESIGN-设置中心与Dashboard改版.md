@@ -554,3 +554,23 @@ S1 绘制原语 ──▶ S2 设置中心 ──▶ S3 设置项接线 ──▶
 - 识字页重绘 **471–566ms → 123–137ms（约 4×）**，dashboard 重绘 30–53ms；端到端短按（含 ADB 注入约 150ms）386–477ms → 339–398ms，真机手指点击约 130–180ms，达到竞品 ≤200ms 响应水平。
 - 冻结抓帧确认识字页暖杏田字格背景、灰底稿、拼音与按钮视觉无回归。
 - CI 51295907789 / 51296926627 / 51297665707，静态验证 17 PASS / 0 FAIL；crash 0、`.b_boot_crash_count=0`，空间 97%（326KB 可用）。
+
+---
+
+## §T5.21 触摸抬起丢失导致按下态与起点粘滞（2.3.26–2.3.29）
+
+**现象**：点「识字」→ HOME 回 dashboard → 点「查单词」时，识字图标显示加深（按下态残留），且查单词应用无法弹出。确认为**所有页面共有的触摸状态机问题**，与具体应用无关。
+
+**根因**：`top_touch_poll()` 原用 `if (val >= 0 && !g_tp_down)` 守卫按下，只有收到抬起才清 `g_tp_down` / `g_tp_pressed`。一旦 goodix-ts 在应用切换或 HOME 退出瞬间丢失抬起事件，`g_tp_down=1`、`g_tp_press_x/y=识字坐标` 永久粘滞；后续点击的 DOWN 被 `!g_tp_down` 忽略，起点仍是识字坐标，抬起时位移 >24px 被判成滑动而不触发 `wifi_hot_tap()`，同时旧坐标让识字图标一直显示按下高亮。
+
+**修复**：
+1. `tp_press_begin()` 改为**无条件开始新一次按下**（去掉 `!g_tp_down` 守卫），立即重置起点、按下坐标与按下时间戳。
+2. 兼容 goodix-ts 先报 `ABS_MT_TRACKING_ID` 后报坐标的顺序：新增 `g_tp_start_valid`，ABS 坐标到达时若 `g_tp_down && !g_tp_start_valid` 则补记起点并置 `g_tap_dirty=1`；只有 `g_tp_start_valid` 的抬起才触发 TAP，避免无坐标残留事件把起点污染成 (0,0)。
+3. `key_activity_poll()` 收到 HOME 活动时清 `g_tp_down / g_tp_pressed / g_tp_start_valid` 并置重绘；`top_touch_poll()` 增加 2s 按下超时强制释放兜底。
+4. `tp_press_end()` 保留 `tp end (...) valid=... off=...` 诊断日志。
+
+**验收（设备 2.3.29）**：
+- 日志 `tp end (249,289) start=(249,289) d2=0 valid=1 off=0` → `lit app opened by dashboard icon (249,289)`；`word query ok`、`settings opened`、`lit/word app close (home)` 全链路正常。
+- HOME 退出后 dashboard 无残留按下高亮（`T5.21-dash-clean.png`）。
+- CI 51301708271 / 51302544981 / 51303987121，静态验证 17 PASS / 0 FAIL；crash 0、`.b_boot_crash_count=0`，空间 96%（357KB 可用）。
+- 注：ADB 注入 `EV_ABS` 坐标受 goodix-ts absbit 过滤偶发丢 Y 坐标，真机手指走硬件上报不受影响；最终以用户手指复测「识字→HOME→查单词」为准。
