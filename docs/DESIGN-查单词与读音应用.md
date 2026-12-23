@@ -229,7 +229,7 @@
 
 ## 4. 交付状态
 
-T5.12 全部完成（P1–P9），设备 1.9.4 / sair 4.1.6-dev.244。截图归档于 `docs/screenshots/T5.12-*.png`：
+T5.12 全部完成（P1–P9），设备 1.9.5 / sair 4.1.6-dev.244。截图归档于 `docs/screenshots/T5.12-*.png`：
 - `T5.12-dashboard-word-icon.png`：dashboard 独立查词应用图标
 - `T5.12-subtitle-mixed-font.png`：24px 中英混排字幕
 - `T5.12-word-card.png`：查词结果卡（单词/释义/音标/换词/美英音按钮）

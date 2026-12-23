@@ -1,7 +1,7 @@
 # 文档索引
 
 > 建立日期：2026-12-22　｜　用途：一页看清所有文档的分类、状态与用途，避免遗漏或重复踩坑。
-> 设备当前版本：**launcher 1.9.4 / sair 4.1.6-dev.244**（见 `LAUNCHER_REPLACE_TODO.md`）。
+> 设备当前版本：**launcher 1.9.5 / sair 4.1.6-dev.244**（见 `LAUNCHER_REPLACE_TODO.md`）。
 
 ---
 
