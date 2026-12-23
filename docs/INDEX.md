@@ -1,7 +1,7 @@
 # 文档索引
 
 > 建立日期：2026-12-22　｜　用途：一页看清所有文档的分类、状态与用途，避免遗漏或重复踩坑。
-> 设备当前版本：**launcher 1.9.3 / sair 4.1.6-dev.244**（见 `LAUNCHER_REPLACE_TODO.md`）。
+> 设备当前版本：**launcher 1.9.4 / sair 4.1.6-dev.244**（见 `LAUNCHER_REPLACE_TODO.md`）。
 
 ---
 
@@ -64,9 +64,9 @@
 | `S5-dynamic-icons-dashboard.png` / `S5-settings-clean-topbar.png` | S5.1 实时图标 / 精简顶栏 |
 | `S5-wifi-subpage-graphite.png` | S5 WiFi 子页 |
 | `T5.12-dashboard-word-icon.png` / `T5.12-subtitle-mixed-font.png` | dashboard 查单词应用图标 / 24px 中英混排字幕 |
-| `T5.12-word-card.png` / `T5.12-word-input.png` / `T5.12-settings-word-entry.png` | 查词结果卡（语音+换词+音标+释义+美英音）/ 换词软键盘输入页 / 设置中心查词入口 |
+| `T5.12-word-card.png` / `T5.12-word-input.png` | 查词结果卡（语音+换词+音标+释义+美英音）/ 换词软键盘输入页 |
 | `T5.12-voice-word-wait.png` / `T5.12-voice-word-result.png` | 语音查词等待态 / 中文「你好」→ `hello` 结果卡 |
-| `T5.12-settings-hotspots.png` | 扩大热区后的设置中心 |
+| `T5.12-settings-hotspots.png` | 扩大热区后的设置中心（无查词入口） |
 | [`design-src/`](screenshots/design-src/) | 设计稿源文件 `.miora`（非截图，供对照） |
 
 ---
