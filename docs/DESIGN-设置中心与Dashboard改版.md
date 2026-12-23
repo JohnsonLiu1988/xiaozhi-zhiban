@@ -616,3 +616,25 @@ S1 绘制原语 ──▶ S2 设置中心 ──▶ S3 设置项接线 ──▶
 2. `overlay_topbar()` 增加 `icon_id==8` 分支；`settings_draw()` 改为 `overlay_topbar("设置", 8)`；月亮(4)仅保留给「外观主题」卡。
 
 **验收（设备 2.3.31）**：抓帧 `docs/screenshots/T5.23-settings-gear-light.png` 确认设置页顶栏为蓝色圆形齿轮、下方「外观主题」卡仍为月亮；CI 51310135017，静态验证 17 PASS / 0 FAIL；crash 0，空间 97%（310KB 可用）。
+
+---
+
+## §T5.26 音量 OSD 覆盖全页与休眠界面升级（2.3.34）
+
+**用户反馈**：物理音量键操作时，dashboard 有音量动画，识字/查单词页不显示，无线设置页直接退出；休眠界面只有时钟和英文提示，希望引入动画或背景图案。
+
+**根因**：
+1. `draw_ui()` 中 `g_lit_active / g_word_active / g_settings_active / g_native_dialog_active` 四个覆盖层分支以及开机/关机动画分支均 `goto present;`，直接跳过末尾的音量 OSD 绘制块，故只有 dashboard 显示。
+2. 主循环 `wifi_dlg_tick(vol_evt || key_evt)` 把音量事件 `vol_evt` 当作 `user_activity`，而 `wifi_dlg_tick()` 在信息页（`g_wifi_page == 0`）收到 `user_activity` 即 `wifi_dlg_close("touch")`，导致按音量键直接关闭无线设置页。`settings_tick(key_evt)` 早已只传 `key_evt`（音量同步靠回读），故设置页本身不误退。
+
+**改动**：
+1. 将音量 OSD 绘制块抽为 `vol_osd_draw()`，`draw_ui()` 新增 `present_osd:` 标签（调用 `vol_osd_draw()` 后 fallthrough 到 `present:`），所有覆盖层分支改 `goto present_osd;`；休眠屏保分支仍 `goto present;` 不显示 OSD。
+2. `wifi_dlg_tick(key_evt)`：音量键仍计入 `active = vol_evt || key_evt || g_native_dialog_active` 防熄屏，但不再触发关闭手势。
+3. `draw_saver()` 空 `saver/*.bmp` 分支全面升级（零新增磁盘资源）：复用常驻 `g_slot_light / g_slot_dark` 插画背景并按主题暗化 → `overlay_panel()` 半透明圆角卡片 + `saver_border()` 呼吸描边 → `saver_clock_draw()` 用 `dash_assets.h` 48x68 抗锯齿数字 2x 放大替代 5x7 点阵 ×12 → 7 柱对称呼吸声波（250ms 相位）→ `fb_subtitle()` 中文提示「轻触屏幕或说「智伴智伴」唤醒」。`ui_thread` 在 `g_stby_state==1 && g_saver_count==0` 时每 8 tick（~240ms）触发一次重绘；熄屏态（`g_stby_state==2`）不重绘。
+
+**验收（设备 2.3.34）**：
+- 查词/设置/WiFi 三页注入 `/tmp/volume_osd` 后均清晰显示 `VOLUME / 30 / 进度条`（`T5.26-word-volume-osd.png` / `T5.26-settings-volume-osd.png` / `T5.26-wifi-volume-osd.png`）；识字页走同一 `goto present_osd` 路径，由共享代码保证。
+- WiFi 信息页音量事件前后 `wifi dialog close` 计数 4→4 不变，`settings close` 0→0 不变。
+- 休眠界面抓帧 `T5.26-saver-animation.png`：暗化插画 + 呼吸圆角卡片 + 抗锯齿大时钟 + 呼吸声波 + 中文提示全部到位；有 `saver/*.bmp` 时仍保持照片轮播。
+- CI 51327504798，静态验证 17 PASS / 0 FAIL；crash 0，空间 98%（211.5KB 可用）。
+- 插曲：验收期间设备出现一次异常重启且后台服务未完全拉起（`.b_boot_crash_count=0`、日志无崩溃行），`adb reboot` 后恢复正常（launcher pid 162、sair pid 205、self_rss=720），列为长稳观察项。
