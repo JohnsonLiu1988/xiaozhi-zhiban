@@ -488,4 +488,19 @@ S1 绘制原语 ──▶ S2 设置中心 ──▶ S3 设置项接线 ──▶
 - 日志确认：`lit stroke step idx=0 stroke=0/4` → 写完第一笔计数 1；`lit app close (home)`、`word card close (home)` 均正常。
 - CI 51276324589 / 51277791511，静态验证 17 PASS / 0 FAIL；crash 0、`.b_boot_crash_count=0`，空间 95%（518KB 可用）。
 
+## §T5.16 light / dark 覆盖层配色统一（2.3.17）
+
+**问题**：`theme auto` 判为 light 时，只有 dashboard 是明亮插画，设置 / WiFi / 识字 / 查词四页仍呈深色——根因是 ①`PAL_GRAPHITE` 本身就是深卡片白字；②`bg_settings.bmp` / `bg_wifi.bmp` 为深青灰 / 深青蓝底；③顶栏固定 `settings_dim_region(...,205)` 强暗化；④WiFi 子页硬编码 `0xBDF7`/`0xFFFF`/`0x0820` 等浅色字与深色底。
+
+**改动**（零新增空间，四张专属背景文件数不变）：
+1. **浅色专属背景**：`scripts/gen_overlay_bg.py` 将 `bg_settings.bmp` 改为浅青灰科技点阵、`bg_wifi.bmp` 改为浅天蓝信号波纹；与原本浅色的 `bg_lit.bmp`（暖杏田字格）、`bg_word.bmp`（浅青蓝音波）统一为浅色系。
+2. **主题化调色板**：`PAL_GRAPHITE` 改为浅白卡片 `0xFFFF` / 浅灰蓝描边 `0xB5F8` / 深墨字 `0x1905` / 深青强调 `0x03D0` / 浅青白顶栏 `0xEFFA`；`PAL_DARK` 保持深蓝卡片白字。
+3. **覆盖层按主题取色**：新增 `ov_dark()` / `ov_title()` / `ov_sub()` / `ov_field()` / `ov_field_edge()` / `ov_white()` / `ov_err()`，替换设置 / WiFi / 查词 / 识字页 31 处硬编码颜色；顶栏与查词输入页暗化强度 light 改为 24、dark 保持 205；`overlay_panel` light 用 175 alpha 浅色混合 + 浅描边；识字灰底稿 light 改 `0xC618` 浅灰，衬托红笔顺。
+4. **dark 档冷色暗化**：`overlay_bg_init()` 在 dark 档对浅色专属背景做程序化冷蓝缩放（`r*0.28, g*0.34, b*0.48+5`），一套浅色资产同时覆盖 light/dark 两档，无需额外 616KB 背景文件。
+
+### 验收（设备 2.3.17）
+- 冻结双缓冲抓帧确认：light 档 dashboard、设置、无线设置、查单词、识字五页**全部浅底深字、风格一致**；dark 档自动切换后设置页为深蓝夜色 + 深蓝卡片 + 白字。
+- 截图：`T5.16-dash-light.png`、`T5.16-settings-light.png`、`T5.16-wifi-light.png`、`T5.16-word-light.png`、`T5.16-lit-light.png`、`T5.16-settings-dark.png`。
+- CI 51279891421，静态验证 17 PASS / 0 FAIL；crash 0、`.b_boot_crash_count=0`，空间 95%（461KB 可用）。
+
 **已知限制**：重启瞬间 `wlan0/operstate` 未 up 时 SSID 胶囊短时显示 `DOWN`，连上后自动恢复；字幕当前隐藏（`DASH_SHOW_SUBTITLE 0`），恢复时需重新评估与卡片文案的字库一致性。
