@@ -38,7 +38,7 @@ extern int applib_unregister_app(const char *appname);
 #define SUBTITLE_MAX 240
 #define SUB_PX_DEFAULT 24
 #define BG_DIR "/var/upgrade/background"
-#define STUB_VERSION "2.3.33"
+#define STUB_VERSION "2.3.34"
 #define DASH_SHOW_SUBTITLE 0 /* 卡片式 dashboard 暂隐藏语音助手播报字幕；改 1 恢复居中字幕胶囊 */ /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
@@ -2214,35 +2214,109 @@ static void standby_reload_if_changed(void)
     logmsg("standby loaded mode=%d min=%d off=%d saver_sec=%d saver_order=%s", g_stby_mode, g_stby_min, g_soff_min, g_saver_sec, g_saver_rand ? "rand" : "seq");
 }
 
-/* 屏保：黑底大时钟 + 日期 + 底部唤醒提示（横屏居中） */
+/* T5.26: 休眠界面复用既有函数的前向声明 */
+static void settings_dim_region(int y0, int y1, int a);
+static void overlay_panel(int x, int y, int w, int h);
+static void dash_blend_px(int x, int y, uint16_t c, int a);
+
+/* 抗锯齿大时钟（复用 dash_assets.h 48x68 预渲染数字，2x 放大，零新增资源） */
+static void saver_clock_draw(int cx, int y, const char *s)
+{
+    static const char keys[] = "0123456789:";
+    int adv[16], total = 0, n = 0;
+    for (; s[n] && n < 16; n++) { adv[n] = (s[n] == ':') ? 44 : 96; total += adv[n]; }
+    int x = cx - total / 2;
+    for (int i = 0; i < n; i++) {
+        const char *p = strchr(keys, s[i]);
+        int k = p ? (int)(p - keys) : 0;
+        const uint8_t *g = g_dash_digit_atlas + (size_t)k * DASH_DIGIT_CW * DASH_DIGIT_CH * 3;
+        for (int dy = 0; dy < DASH_DIGIT_CH * 2; dy++) {
+            int sy = dy >> 1;
+            for (int dx = 0; dx < DASH_DIGIT_CW * 2; dx++) {
+                const uint8_t *q = g + ((size_t)sy * DASH_DIGIT_CW + (dx >> 1)) * 3;
+                if (q[2]) dash_blend_px(x + dx, y + dy, (uint16_t)(q[0] | (q[1] << 8)), q[2]);
+            }
+        }
+        x += adv[i];
+    }
+}
+
+static int saver_text_width(const char *s, int px)
+{
+    int sa = (px + 3) / 7, w = 0;
+    const unsigned char *p = (const unsigned char *)s;
+    while (*p) w += utf8_next(&p) < 0x80 ? 6 * sa : px;
+    return w;
+}
+
+/* 呼吸圆角描边（2px 顶底 + 1px 左右，透出插画背景） */
+static void saver_border(int x, int y, int w, int h, int r, uint16_t c)
+{
+    int r2 = r * r;
+    for (int yy = 0; yy < h; yy++) {
+        int inset = 0;
+        if (yy < r || yy >= h - r) {
+            int dy = (yy < r) ? (r - yy) : (yy - (h - r - 1));
+            int s = 0;
+            while (s < r && (s + 1) * (s + 1) <= r2 - dy * dy) s++;
+            inset = r - s;
+        }
+        for (int xx = 0; xx < w; xx++) {
+            int edge = (xx < inset || xx >= w - inset || yy < 2 || yy >= h - 2);
+            if (edge) fb_px(x + xx, y + yy, c);
+        }
+    }
+}
+
+/* 屏保：主题插画暗化背景 + 呼吸圆角卡片 + 抗锯齿大时钟 + 呼吸声波 + 中文唤醒提示
+ * 有 saver/*.bmp 照片时仍保持全屏照片轮播；空目录时走此增强版，零新增磁盘资源。 */
 static void draw_saver(void)
 {
     if (!g_fb) return;
-    /* 有屏保照片时直接全屏显示照片（由 bg_reload/ bg_render 负责）；否则退回黑底大时钟。
-     * 注意：主背景 bg.bmp 在屏保态也会被 bg_reload 加载，需用 g_saver_count 区分，
-     * 否则空目录时屏保会显示无时钟的主背景图。 */
     if (g_saver_count > 0 && g_bg == &g_slot_saver && g_bg->map && g_bg->px) {
         bg_render();
         return;
     }
-    memset(g_fb, 0, FB_BYTES);
+    gb_ensure(16);
+    g_bg = (g_ui_theme == 2) ? &g_slot_dark : &g_slot_light;
+    if (g_bg && g_bg->map && g_bg->px) {
+        bg_render();
+        settings_dim_region(0, UI_H, g_ui_theme == 2 ? 140 : 195);
+    } else {
+        memset(g_fb, 0, FB_BYTES);
+    }
+    g_draw_shadow = 0;
+    int phase = (int)((mono_ms() / 250) % 12);       /* 250ms 一帧 */
+    int breath = (phase < 6) ? phase : (11 - phase); /* 0..5 缓慢呼吸 */
+    uint16_t glow = (g_ui_theme == 2)
+        ? rgb565(35 + breath * 7, 115 + breath * 13, 155 + breath * 15)
+        : rgb565(60 + breath * 8, 130 + breath * 10, 175 + breath * 10);
+    uint16_t hint_col = g_ui_theme == 2 ? 0x8DAB : 0x4A69;
+
+    /* 半透明圆角卡片 + 呼吸描边，透出暗化后的原创插画 */
+    overlay_panel(130, 92, 540, 306);
+    saver_border(130, 92, 540, 306, 24, glow);
+
     time_t now = time(NULL);
     struct tm tmv;
     localtime_r(&now, &tmv);
     char hm[16], dt[32];
     snprintf(hm, sizeof(hm), "%02d:%02d", tmv.tm_hour, tmv.tm_min);
-    int sc = 12;
-    int w = (int)strlen(hm) * 6 * sc - sc;
-    g_draw_shadow = 0;
-    fb_ascii((UI_W - w) / 2, 172, sc, 0x8C71, hm);
+    saver_clock_draw(UI_W / 2, 132, hm);
     snprintf(dt, sizeof(dt), "%04d-%02d-%02d", tmv.tm_year + 1900, tmv.tm_mon + 1, tmv.tm_mday);
-    int ds = 2;
-    int dw = (int)strlen(dt) * 6 * ds - ds;
-    fb_ascii((UI_W - dw) / 2, 300, ds, 0x630C, dt);
-    const char *hint = "TOUCH OR VOICE TO WAKE";
-    int hs = 1;
-    int hw = (int)strlen(hint) * 6 * hs - hs;
-    fb_ascii((UI_W - hw) / 2, 420, hs, 0x4208, hint);
+    int dw = saver_text_width(dt, 16);
+    fb_subtitle((UI_W - dw) / 2, 294, dw + 4, 1, hint_col, 16, dt);
+
+    /* 7 柱对称呼吸声波（幅度 4..14px，缓慢起伏） */
+    int amp = 4 + breath * 2;
+    for (int i = 0; i < 7; i++) {
+        int k = (i <= 3) ? i : (6 - i);
+        int h = amp * (3 - k) / 3 + 3;
+        fb_rect(UI_W / 2 - 48 + i * 14, 346 - h, 8, h * 2, glow);
+    }
+    const char *hint = "轻触屏幕或说「智伴智伴」唤醒";
+    int hw = saver_text_width(hint, 16);
+    fb_subtitle((UI_W - hw) / 2, 424, hw + 4, 1, hint_col, 16, hint);
 }
 
 /* 双页清黑（熄屏用） */
@@ -5914,6 +5988,40 @@ static void dash_clock_draw(int x, int y, const char *s)
     }
 }
 
+/* T5.26: 音量 OSD 独立绘制，dashboard 与所有覆盖层（识字/查词/设置/WiFi）统一叠加，
+ * 避免各覆盖层 goto present 时跳过 OSD 造成「按音量键没反应」的错觉。 */
+static void vol_osd_draw(void)
+{
+    if (!g_fb || !g_osd_active || g_osd_vol < 0) return;
+    char line[32];
+    int bx = 300, by = 152, bw = 200, bh = 132;
+    fb_rect(bx, by, bw, bh, 0x10A2);
+    fb_rect(bx, by, bw, 2, 0x5AEB);
+    fb_rect(bx, by + bh - 2, bw, 2, 0x5AEB);
+    fb_rect(bx, by, 2, bh, 0x5AEB);
+    fb_rect(bx + bw - 2, by, 2, bh, 0x5AEB);
+
+    int os = zone_scale(Z_OSD);
+    uint16_t oc = zone_color(Z_OSD);
+    int ls = os / 3;
+    if (ls < 1) ls = 1;
+    if (ls > 2) ls = 2;
+    zone_apply(Z_OSD);
+    const char *vl = "VOLUME";
+    int vlw = (int)strlen(vl) * 6 * ls - ls;
+    fb_ascii(bx + (bw - vlw) / 2, by + 8, ls, oc, vl);
+
+    snprintf(line, sizeof(line), "%d", g_osd_vol);
+    int vw = (int)strlen(line) * 6 * os - os;
+    int ny = by + 28 + (56 - 7 * os) / 2;
+    fb_ascii(bx + (bw - vw) / 2, ny, os, oc, line);
+
+    int bar_x = bx + 24, bar_w = bw - 48, bar_y = by + 102, bar_h = 8;
+    fb_rect(bar_x, bar_y, bar_w, bar_h, 0x2945);
+    int fill_w = g_osd_vol * bar_w / 40;
+    if (fill_w > 0) fb_rect(bar_x, bar_y, fill_w, bar_h, 0x07FF);
+}
+
 static void draw_ui(void)
 {
     static int lcd_on = 0;
@@ -5979,35 +6087,36 @@ static void draw_ui(void)
     pthread_mutex_unlock(&g_sub_lock);
     theme_reload_if_changed();
 
-    /* 覆盖层：识字页 / 查词结果卡 / 设置中心 / WiFi 子页 */
+    /* 覆盖层：识字页 / 查词结果卡 / 设置中心 / WiFi 子页
+     * T5.26: 统一走 present_osd，保证音量 OSD 在覆盖层之上可见 */
     if (g_lit_active) {
         gb_ensure(16);
         lit_card_draw();
-        goto present;
+        goto present_osd;
     }
     if (g_word_active) {
         gb_ensure(16);
         word_card_draw();
-        goto present;
+        goto present_osd;
     }
     if (g_settings_active) {
         gb_ensure(16);
         settings_draw();
-        goto present;
+        goto present_osd;
     }
     if (g_native_dialog_active) {
         gb_ensure(16);
         wifi_dlg_draw();
-        goto present;
+        goto present_osd;
     }
     uint64_t fx_now = mono_ms();
     if (g_poweroff_at_ms || (g_shutdown_until_ms && fx_now < g_shutdown_until_ms)) {
         fx_draw_overlay(1);
-        goto present;
+        goto present_osd;
     }
     if (g_boot_until_ms && fx_now < g_boot_until_ms) {
         fx_draw_overlay(0);
-        goto present;
+        goto present_osd;
     }
 
 #if DASH_SHOW_SUBTITLE
@@ -6129,35 +6238,9 @@ static void draw_ui(void)
     }
 #endif /* DASH_SHOW_SUBTITLE */
 
+present_osd:
     /* 音量 OSD（物理音量键/面板/语音调音量后显示约 2 秒） */
-    if (g_osd_active && g_osd_vol >= 0) {
-        int bx = 300, by = 152, bw = 200, bh = 132;
-        fb_rect(bx, by, bw, bh, 0x10A2);
-        fb_rect(bx, by, bw, 2, 0x5AEB);
-        fb_rect(bx, by + bh - 2, bw, 2, 0x5AEB);
-        fb_rect(bx, by, 2, bh, 0x5AEB);
-        fb_rect(bx + bw - 2, by, 2, bh, 0x5AEB);
-
-        int os = zone_scale(Z_OSD);
-        uint16_t oc = zone_color(Z_OSD);
-        int ls = os / 3;
-        if (ls < 1) ls = 1;
-        if (ls > 2) ls = 2;
-        zone_apply(Z_OSD);
-        const char *vl = "VOLUME";
-        int vlw = (int)strlen(vl) * 6 * ls - ls;
-        fb_ascii(bx + (bw - vlw) / 2, by + 8, ls, oc, vl);
-
-        snprintf(line, sizeof(line), "%d", g_osd_vol);
-        int vw = (int)strlen(line) * 6 * os - os;
-        int ny = by + 28 + (56 - 7 * os) / 2;
-        fb_ascii(bx + (bw - vw) / 2, ny, os, oc, line);
-
-        int bar_x = bx + 24, bar_w = bw - 48, bar_y = by + 102, bar_h = 8;
-        fb_rect(bar_x, bar_y, bar_w, bar_h, 0x2945);
-        int fill_w = g_osd_vol * bar_w / 40;
-        if (fill_w > 0) fb_rect(bar_x, bar_y, fill_w, bar_h, 0x07FF);
-    }
+    vol_osd_draw();
 
 present:
     munmap(m, FB_BYTES * 2);
@@ -6246,7 +6329,8 @@ static void *ui_thread(void *arg)
         /* 原生设置弹窗期间视为活动：setting.so 的触摸/输入 stub 感知不到，
          * 否则 60s 后 stub 会自作主张熄屏把弹窗盖掉 */
         int active = vol_evt || key_evt || g_native_dialog_active;
-        wifi_dlg_tick(vol_evt || key_evt); /* 只认真实用户输入，避免自身活动标志秒关弹窗 */
+        /* T5.26: 音量键只算活动（防熄屏），不当关闭手势，否则 WiFi 页按音量键直接退出 */
+        wifi_dlg_tick(key_evt);
         word_card_tick();           /* T5.12 查词卡：无自动超时，仅笔顺/状态维护 */
         lit_card_tick();            /* T5.5 识字页笔顺动画（无自动超时） */
         /* 识字/查词页：短按 HOME 直接返回 dashboard（去掉 X 按钮，与 HOME 不重叠） */
@@ -6327,6 +6411,8 @@ static void *ui_thread(void *arg)
             logmsg("saver next idx=%d/%d order=%s", g_saver_idx, g_saver_count, g_saver_rand ? "rand" : "seq");
             need = 1;
         }
+        /* T5.26: 空 saver 目录时休眠界面呼吸动画（~240ms 一帧，仅亮屏待机态重绘） */
+        if (g_stby_state == 1 && g_saver_count == 0 && (ticks % 8) == 0) need = 1;
         int tapped = g_tap_dirty;
         if (now != last_sec || g_sub_dirty || g_tap_dirty || need || g_lit_dirty) {
             uint64_t t_draw = mono_ms();
