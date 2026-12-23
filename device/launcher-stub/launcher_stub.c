@@ -38,7 +38,7 @@ extern int applib_unregister_app(const char *appname);
 #define SUBTITLE_MAX 240
 #define SUB_PX_DEFAULT 24
 #define BG_DIR "/var/upgrade/background"
-#define STUB_VERSION "2.3.4"
+#define STUB_VERSION "2.3.5"
 #define DASH_SHOW_SUBTITLE 0 /* 卡片式 dashboard 暂隐藏语音助手播报字幕；改 1 恢复居中字幕胶囊 */ /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
@@ -5442,6 +5442,12 @@ static void draw_ui(void)
     int next_page = 1 - cur_page;
     g_fb = (uint16_t *)((char *)m + next_page * FB_BYTES);
 
+    /* 先清字幕脏标记，再检查主题：覆盖层期间也按时间自动切换，且不吞掉主题触发的重绘标记 */
+    pthread_mutex_lock(&g_sub_lock);
+    g_sub_dirty = 0;
+    pthread_mutex_unlock(&g_sub_lock);
+    theme_reload_if_changed();
+
     /* 覆盖层：识字页 / 查词结果卡 / 设置中心 / WiFi 子页 */
     if (g_lit_active) {
         gb_ensure(16);
@@ -5482,10 +5488,8 @@ static void draw_ui(void)
     memcpy(sub_lines, g_sub_lines, sizeof(sub_lines));
     sub_n = g_sub_n;
 #endif
-    g_sub_dirty = 0;
     pthread_mutex_unlock(&g_sub_lock);
 
-    theme_reload_if_changed();
     const char *saver_path = NULL;
     if (g_stby_state == 1 && g_saver_count > 0) {
         snprintf(g_saver_path, sizeof(g_saver_path), "%s/%s", SAVER_DIR, g_saver_names[g_saver_idx]);
