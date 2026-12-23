@@ -669,3 +669,16 @@ S1 绘制原语 ──▶ S2 设置中心 ──▶ S3 设置项接线 ──▶
 2. `wifi_hot_tap()` 开头增加 `if (g_stby_state != 0) { g_key_evt = 1; g_tap_dirty = 1; return; }`：屏保/熄屏态触摸只唤醒回主屏，不分发任何应用入口；唤醒后下次点击恢复正常工作。
 
 **验收（设备 2.3.38）**：抓帧 `docs/screenshots/T5.28-saver-compact-clock.png` 确认 `21:18` 紧凑连贯、不压小熊、单边框；屏保态注入识字图标坐标 (238,318) 日志仅 `standby wake (activity)`、无 `lit app opened`，唤醒后再点同坐标正常 `lit app opened by dashboard icon (238,318)`。CI 51340921623 / 51342842041，静态 17 PASS / 0 FAIL，crash 0；最终抓帧 `docs/screenshots/T5.28-saver-clock-centered.png`。
+
+
+---
+
+## §T5.29 dashboard 顶栏新增 WiFi 与电池图标（2.3.40）
+
+**需求**：用户要求在 dashboard 添加 WiFi 图标和电池图标，并注意整体对齐。
+
+**改动**：
+1. `scripts/gen_dash_assets.py` 新增 `make_set_icon("battery")`（绿色渐变圆底 + 白色电池轮廓/四格填充，4x 超采样 + LANCZOS，48×48 RGBA），与既有蓝色 WiFi 圆图标同风格；全部内嵌 `dash_assets.h`，不占设备空间。
+2. `draw_ui()` dashboard 顶栏在 `dash_clock_draw(104,52,line)` 之后叠加两枚 48px 图标：`g_dash_set_icons[0]` (WiFi) 于 (340,62)、`g_dash_set_icon_battery` 于 (398,62)。与时钟 (y=52..120，中心 86) 垂直居中对齐，间距 22/10px，右缘 446 与胶囊区协调，不侵入右侧小熊插画；日期/胶囊/应用入口坐标不变。
+
+**验收（设备 2.3.40）**：抓帧 `docs/screenshots/T5.29-dash-wifi-battery.png` 确认两图标与时钟同高、左栏整体对齐、与插画无重叠；CI 51344915722，静态 17 PASS / 0 FAIL，crash 0。注：电池图标为满格样式，实时电量数字仍在「电量XX%」胶囊中。
