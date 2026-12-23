@@ -38,7 +38,7 @@ extern int applib_unregister_app(const char *appname);
 #define SUBTITLE_MAX 240
 #define SUB_PX_DEFAULT 24
 #define BG_DIR "/var/upgrade/background"
-#define STUB_VERSION "2.3.24"
+#define STUB_VERSION "2.3.25"
 #define DASH_SHOW_SUBTITLE 0 /* 卡片式 dashboard 暂隐藏语音助手播报字幕；改 1 恢复居中字幕胶囊 */ /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
@@ -1637,6 +1637,31 @@ static void bg_reload_if_changed(const char *saver_path)
     }
 }
 
+/* 专属背景双线性缩放查表：避免每像素 64 位除法（ARMv7 无硬件除法，500ms→数十 ms） */
+static int g_scale_w = 0, g_scale_h = 0;
+static uint16_t g_sx[UI_W], g_sx1[UI_W], g_sy[UI_H], g_sy1[UI_H];
+static uint8_t g_fx[UI_W], g_fy[UI_H];
+
+static void bg_scale_tables(int w, int h)
+{
+    if (g_scale_w == w && g_scale_h == h) return;
+    g_scale_w = w; g_scale_h = h;
+    for (int x = 0; x < UI_W; x++) {
+        long long num = (long long)x * w;
+        int sx = (int)(num / UI_W);
+        g_sx[x] = (uint16_t)sx;
+        g_sx1[x] = (uint16_t)(sx + 1 < w ? sx + 1 : sx);
+        g_fx[x] = (uint8_t)((num % UI_W) * 256 / UI_W);
+    }
+    for (int y = 0; y < UI_H; y++) {
+        long long num = (long long)y * h;
+        int sy = (int)(num / UI_H);
+        g_sy[y] = (uint16_t)sy;
+        g_sy1[y] = (uint16_t)(sy + 1 < h ? sy + 1 : sy);
+        g_fy[y] = (uint8_t)((num % UI_H) * 256 / UI_H);
+    }
+}
+
 /* 整屏绘制背景(横屏逻辑 800x480 -> 物理 fb 旋转)：light=bg.bmp，dark=bg_dark.bmp */
 static void bg_render(void)
 {
@@ -1653,22 +1678,23 @@ static void bg_render(void)
     if (!g_bg || !g_bg->map || !g_bg->px) { fb_fill(0x0841); return; }
     int bytes = g_bg->bpp / 8;
     int fast = (g_bg->w == UI_W && g_bg->h == UI_H);
+    if (!fast) bg_scale_tables(g_bg->w, g_bg->h);
 #define BG_READ(qq) ((g_bg->bpp == 16) ? (uint16_t)((qq)[0] | ((qq)[1] << 8)) : \
                      (uint16_t)((((qq)[2] & 0xF8) << 8) | (((qq)[1] & 0xFC) << 3) | ((qq)[0] >> 3)))
     for (int y = 0; y < UI_H; y++) {
-        int sy = fast ? y : (int)((long long)y * g_bg->h / UI_H);
-        int sy1 = sy + 1 < g_bg->h ? sy + 1 : sy;
-        int fy = fast ? 0 : (int)(((long long)y * g_bg->h % UI_H) * 256 / UI_H);
+        int sy = fast ? y : g_sy[y];
+        int sy1 = fast ? y : g_sy1[y];
+        int fy = fast ? 0 : g_fy[y];
         const uint8_t *row0 = g_bg->px + (off_t)(g_bg->topdown ? sy : (g_bg->h - 1 - sy)) * g_bg->stride;
         const uint8_t *row1 = g_bg->px + (off_t)(g_bg->topdown ? sy1 : (g_bg->h - 1 - sy1)) * g_bg->stride;
         int px = FB_PHYS_W - 1 - y;
         for (int x = 0; x < UI_W; x++) {
-            int sx = fast ? x : (int)((long long)x * g_bg->w / UI_W);
-            int sx1 = sx + 1 < g_bg->w ? sx + 1 : sx;
+            int sx = fast ? x : g_sx[x];
+            int sx1 = fast ? x : g_sx1[x];
             uint16_t c = BG_READ(row0 + sx * bytes);
             if (!fast) {
-                /* 400x240 专属背景双线性插值放大到 800x480，平滑无阶梯 */
-                int fx = (int)(((long long)x * g_bg->w % UI_W) * 256 / UI_W);
+                /* 专属背景双线性插值放大到 800x480，缩放表预计算，视觉等价 */
+                int fx = g_fx[x];
                 uint16_t c1 = BG_READ(row0 + sx1 * bytes);
                 uint16_t c2 = BG_READ(row1 + sx * bytes);
                 uint16_t c3 = BG_READ(row1 + sx1 * bytes);
