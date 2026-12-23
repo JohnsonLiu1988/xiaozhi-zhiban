@@ -1,7 +1,7 @@
 # 文档索引
 
 > 建立日期：2026-12-22　｜　用途：一页看清所有文档的分类、状态与用途，避免遗漏或重复踩坑。
-> 设备当前版本：**launcher 1.5.10 / sair 4.1.6-dev.244**（见 `LAUNCHER_REPLACE_TODO.md`）。
+> 设备当前版本：**launcher 1.6.2 / sair 4.1.6-dev.244**（见 `LAUNCHER_REPLACE_TODO.md`）。
 
 ---
 
@@ -36,7 +36,7 @@
 |---|---|---|---|
 | [DESIGN-设备端WiFi设置.md](DESIGN-设备端WiFi设置.md) | 12-22 | ✅ **已实施（1.4.1）** | 设备端自包含 WiFi 扫描/密码/切换/隐藏网络/回滚，P1–P6 全通过 |
 | [DESIGN-设置中心与Dashboard改版.md](DESIGN-设置中心与Dashboard改版.md) | 12-22 | ✅ **已实施（1.5.8）** | 长按 HOME 设置中心 + Dashboard 四卡改版 + 主题切换 + 实时图标 + 入口收敛 |
-| [DESIGN-查单词与读音应用.md](DESIGN-查单词与读音应用.md) | 12-22 | 🔨 **P2 ASR 通道已实施** | T5.12 语音问词→音标+美英音按钮→触摸重复播放；ASR 通道已打通（1.5.10），P3–P5 待做 |
+| [DESIGN-查单词与读音应用.md](DESIGN-查单词与读音应用.md) | 12-23 | ✅ **P2–P4 已验收** | T5.12 语音问词→单词+矢量 IPA 音标→美/英音按钮→触摸重复播放（1.6.2），P5 回归待做 |
 
 ## 四、调研资料
 
@@ -63,6 +63,7 @@
 | `S5-theme-graphite-dashboard.png` / `S5-theme-paper-dashboard.png` | S5 石墨 / 纸白主题四卡 |
 | `S5-dynamic-icons-dashboard.png` / `S5-settings-clean-topbar.png` | S5.1 实时图标 / 精简顶栏 |
 | `S5-wifi-subpage-graphite.png` | S5 WiFi 子页 |
+| `T5.12-word-card.png` | T5.12 查词结果卡（单词+IPA 音标+美英音按钮） |
 | [`design-src/`](screenshots/design-src/) | 设计稿源文件 `.miora`（非截图，供对照） |
 
 ---

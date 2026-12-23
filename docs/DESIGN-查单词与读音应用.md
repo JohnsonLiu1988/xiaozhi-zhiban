@@ -1,7 +1,7 @@
 # 查单词 + 读音应用：竞品分析与落地设计
 
 > 日期：2026-12-22　｜　触发：用户「打算添加一个查单词，以及读音的应用，看到其他竞品已经有了」→ 21:37 明确需求：**语音问词 → 显示单词+音标 → 美音/英音按钮 → 触摸重复播放**
-> 状态：**🔨 P2 已实施（1.5.10 / sair 4.1.6-dev.244）**——ASR 查词通道已打通，待用户口播端到端验证；P3–P5 待实施
+> 状态：**✅ P2–P4 已实施并真机验收（1.6.2 / sair 4.1.6-dev.244）**——语音问词→单词+矢量 IPA 音标→美/英音按钮→触摸重复播放全链路闭环；P5 回归待做
 
 > 🎯 **最终需求（用户 21:37 原话提炼）**：唤醒语音助手说「XX 怎么发音」→ 拿到结果后屏幕显示**该单词 + 音标** → 提供**美音 / 英音**两个发音 → 各有**触摸按键**，点击可**重复播放**对应发音。键盘输入查词作为**备选**入口保留（非主路径）。
 
@@ -165,10 +165,10 @@
 
 ### 3.8 分阶段 TODO
 - [x] **T5.12-P1（调研完成）**：设备播放器 + 有道数据接口验证 —— 结论：原生 `libmusic_player_api` 可播有道美/英音 MP3；jsonapi 返回音标+发音参数（§2.4/3.3）
-- [x] **T5.12-P2（已实施，1.5.10）**：sair 侧 `extract_pronounce_word()`（main.c）+ `fx_event_notify_word()`（api_server.c）写 `word <ts> <word>`；stub 侧 `fx_event_poll()` `word` 分支解析并写 `/var/upgrade/.word_req`。意图识别单元测试 10/10，stub 侧事件解析真机验证通过；**待用户口播「hello 怎么发音」做端到端确认**
-- [ ] **T5.12-P3**：有道 jsonapi 查询（异步线程）+ 结果卡 UI（单词/音标/美英按钮）
-- [ ] **T5.12-P4**：IPA 音标显示（矢量字形）+ 发音播放（stub dlopen 或 sair 中转）+ 缓存 + 重复播放
-- [ ] **T5.12-P5**：回归（语音/字幕/WiFi 子页/长稳）+ 键盘查词备选入口（可选）
+- [x] **T5.12-P2（已实施，1.5.10）**：sair 侧 `extract_pronounce_word()`（main.c）+ `fx_event_notify_word()`（api_server.c）写 `word <ts> <word>`；stub 侧 `fx_event_poll()` `word` 分支解析。意图识别单测 10/10；**用户口播「hello 怎么发音」真机端到端验证通过**（sair `查词意图命中: word='hello' (stt='hello,怎么发音？')` → stub `word lookup requested` 同秒到达）
+- [x] **T5.12-P3（已实施，1.6.0）**：有道 jsonapi 异步查询（detached pthread + `wget`，解析 usphone/ukphone/usspeech/ukspeech，状态文件 `.word_state`）+ 结果卡 UI（单词大字/美英音标/两按钮/关闭/30s 超时）
+- [x] **T5.12-P4（已实施，1.6.1/1.6.2）**：方案 A 矢量 IPA 字形（24 个 5×7 字形，UTF-8 解码，复用 `fb_ascii_glyph`）；stub 内 dlopen `libmusic_player_api.so` 播放美/英音 MP3，缓存 `/var/upgrade/tts_cache/`（限 20 个），停滞判定播完。**真机验证**：`hello` 查询得 `us=həˈloʊ / uk=həˈləʊ`；点美音/英音各播 3s 完成；重复点美音再次起播；截图 `screenshots/T5.12-word-card.png`
+- [ ] **T5.12-P5**：回归（语音/字幕/WiFi 子页/长稳 20 次切页）+ 更多词验证（含不存在词/网络失败降级）+ 键盘查词备选入口（可选）
 
 ---
 
