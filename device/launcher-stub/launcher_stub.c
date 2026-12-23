@@ -38,7 +38,7 @@ extern int applib_unregister_app(const char *appname);
 #define SUBTITLE_MAX 240
 #define SUB_PX_DEFAULT 24
 #define BG_DIR "/var/upgrade/background"
-#define STUB_VERSION "2.3.35"
+#define STUB_VERSION "2.3.36"
 #define DASH_SHOW_SUBTITLE 0 /* 卡片式 dashboard 暂隐藏语音助手播报字幕；改 1 恢复居中字幕胶囊 */ /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
@@ -2312,9 +2312,9 @@ static void draw_saver(void)
         ? rgb565(24 + breath * 3, 80 + breath * 5, 115 + breath * 6)
         : rgb565(55 + breath * 3, 115 + breath * 5, 150 + breath * 6);
 
-    /* 半透明圆角卡片 + 呼吸描边，透出暗化后的原创插画 */
-    overlay_panel(64, 76, 672, 324);
-    saver_border(64, 76, 672, 324, 24, glow);
+    /* 半透明圆角卡片 + 呼吸描边，与插画自带卡片边框 (40,40,720,400,r16) 完全重合，避免双框 */
+    overlay_panel(40, 40, 720, 400);
+    saver_border(40, 40, 720, 400, 16, glow);
 
     /* 左栏：时钟 + 日期 + 低亮度呼吸声波（不侵入右侧小熊插画） */
     const int LX = 250;
@@ -2323,16 +2323,16 @@ static void draw_saver(void)
     localtime_r(&now, &tmv);
     char hm[16], dt[32];
     snprintf(hm, sizeof(hm), "%02d:%02d", tmv.tm_hour, tmv.tm_min);
-    saver_clock_draw(LX, 132, hm);
+    saver_clock_draw(LX, 148, hm);
     snprintf(dt, sizeof(dt), "%02d月%02d日  %s", tmv.tm_mon + 1, tmv.tm_mday,
              (const char *[]){"星期日","星期一","星期二","星期三","星期四","星期五","星期六"}[tmv.tm_wday & 7]);
-    dash_text_center(LX, 250, dt, hint_col, 0);
+    dash_text_center(LX, 266, dt, hint_col, 0);
 
     int amp = 3 + breath; /* 3..10 */
     for (int i = 0; i < 7; i++) {
         int k = (i <= 3) ? i : (6 - i);
         int h = amp * (3 - k) / 3 + 2;
-        fb_rect(LX - 48 + i * 14, 314 - h, 8, h * 2, wave_col);
+        fb_rect(LX - 48 + i * 14, 330 - h, 8, h * 2, wave_col);
     }
 
     /* 右栏：星点/萤火虫缓动，衬托小熊插画，不遮挡主体 */
