@@ -38,7 +38,7 @@ extern int applib_unregister_app(const char *appname);
 #define SUBTITLE_MAX 240
 #define SUB_PX_DEFAULT 24
 #define BG_DIR "/var/upgrade/background"
-#define STUB_VERSION "2.3.34"
+#define STUB_VERSION "2.3.35"
 #define DASH_SHOW_SUBTITLE 0 /* 卡片式 dashboard 暂隐藏语音助手播报字幕；改 1 恢复居中字幕胶囊 */ /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
@@ -2218,23 +2218,39 @@ static void standby_reload_if_changed(void)
 static void settings_dim_region(int y0, int y1, int a);
 static void overlay_panel(int x, int y, int w, int h);
 static void dash_blend_px(int x, int y, uint16_t c, int a);
+static void dash_text_center(int center_x, int y, const char *s, uint16_t color, int shadow);
 
-/* 抗锯齿大时钟（复用 dash_assets.h 48x68 预渲染数字，2x 放大，零新增资源） */
+/* 抗锯齿时钟（复用 dash_assets.h 48x68 预渲染数字，1.5x 双线性放大，零新增资源）
+ * 1.5x 让时钟放进左半栏，不再压住右侧小熊插画。 */
 static void saver_clock_draw(int cx, int y, const char *s)
 {
     static const char keys[] = "0123456789:";
+    const int DW15 = DASH_DIGIT_CW * 3 / 2; /* 72 */
+    const int DH15 = DASH_DIGIT_CH * 3 / 2; /* 102 */
     int adv[16], total = 0, n = 0;
-    for (; s[n] && n < 16; n++) { adv[n] = (s[n] == ':') ? 44 : 96; total += adv[n]; }
+    for (; s[n] && n < 16; n++) { adv[n] = (s[n] == ':') ? 33 : DW15; total += adv[n]; }
     int x = cx - total / 2;
     for (int i = 0; i < n; i++) {
         const char *p = strchr(keys, s[i]);
         int k = p ? (int)(p - keys) : 0;
         const uint8_t *g = g_dash_digit_atlas + (size_t)k * DASH_DIGIT_CW * DASH_DIGIT_CH * 3;
-        for (int dy = 0; dy < DASH_DIGIT_CH * 2; dy++) {
-            int sy = dy >> 1;
-            for (int dx = 0; dx < DASH_DIGIT_CW * 2; dx++) {
-                const uint8_t *q = g + ((size_t)sy * DASH_DIGIT_CW + (dx >> 1)) * 3;
-                if (q[2]) dash_blend_px(x + dx, y + dy, (uint16_t)(q[0] | (q[1] << 8)), q[2]);
+        for (int dy = 0; dy < DH15; dy++) {
+            int sy = dy * 2 / 3, fy = (dy * 2) % 3;
+            int sy1 = sy + 1 < DASH_DIGIT_CH ? sy + 1 : sy;
+            for (int dx = 0; dx < DW15; dx++) {
+                int sx = dx * 2 / 3, fx = (dx * 2) % 3;
+                int sx1 = sx + 1 < DASH_DIGIT_CW ? sx + 1 : sx;
+                const uint8_t *q00 = g + ((size_t)sy  * DASH_DIGIT_CW + sx ) * 3;
+                const uint8_t *q10 = g + ((size_t)sy  * DASH_DIGIT_CW + sx1) * 3;
+                const uint8_t *q01 = g + ((size_t)sy1 * DASH_DIGIT_CW + sx ) * 3;
+                const uint8_t *q11 = g + ((size_t)sy1 * DASH_DIGIT_CW + sx1) * 3;
+                int w00 = (3 - fx) * (3 - fy), w10 = fx * (3 - fy);
+                int w01 = (3 - fx) * fy,       w11 = fx * fy;
+                int a = (q00[2] * w00 + q10[2] * w10 + q01[2] * w01 + q11[2] * w11) / 9;
+                if (!a) continue;
+                int r = (q00[0] * w00 + q10[0] * w10 + q01[0] * w01 + q11[0] * w11) / 9;
+                int gg = (q00[1] * w00 + q10[1] * w10 + q01[1] * w01 + q11[1] * w11) / 9;
+                dash_blend_px(x + dx, y + dy, (uint16_t)(r | (gg << 8)), a);
             }
         }
         x += adv[i];
@@ -2268,7 +2284,7 @@ static void saver_border(int x, int y, int w, int h, int r, uint16_t c)
     }
 }
 
-/* 屏保：主题插画暗化背景 + 呼吸圆角卡片 + 抗锯齿大时钟 + 呼吸声波 + 中文唤醒提示
+/* 屏保：主题插画暗化背景 + 呼吸圆角卡片 + 左时钟右插画分栏 + 星点/萤火虫环境动效
  * 有 saver/*.bmp 照片时仍保持全屏照片轮播；空目录时走此增强版，零新增磁盘资源。 */
 static void draw_saver(void)
 {
@@ -2281,39 +2297,60 @@ static void draw_saver(void)
     g_bg = (g_ui_theme == 2) ? &g_slot_dark : &g_slot_light;
     if (g_bg && g_bg->map && g_bg->px) {
         bg_render();
-        settings_dim_region(0, UI_H, g_ui_theme == 2 ? 140 : 195);
+        settings_dim_region(0, UI_H, g_ui_theme == 2 ? 110 : 175);
     } else {
         memset(g_fb, 0, FB_BYTES);
     }
     g_draw_shadow = 0;
-    int phase = (int)((mono_ms() / 250) % 12);       /* 250ms 一帧 */
-    int breath = (phase < 6) ? phase : (11 - phase); /* 0..5 缓慢呼吸 */
+    int phase = (int)((mono_ms() / 250) % 16);       /* 250ms 相位，4s 一个呼吸周期 */
+    int breath = (phase < 8) ? phase : (15 - phase); /* 0..7 缓慢呼吸 */
     uint16_t glow = (g_ui_theme == 2)
-        ? rgb565(35 + breath * 7, 115 + breath * 13, 155 + breath * 15)
-        : rgb565(60 + breath * 8, 130 + breath * 10, 175 + breath * 10);
+        ? rgb565(30 + breath * 5, 95 + breath * 8, 135 + breath * 10)
+        : rgb565(55 + breath * 6, 125 + breath * 8, 170 + breath * 9);
     uint16_t hint_col = g_ui_theme == 2 ? 0x8DAB : 0x4A69;
+    uint16_t wave_col = (g_ui_theme == 2)
+        ? rgb565(24 + breath * 3, 80 + breath * 5, 115 + breath * 6)
+        : rgb565(55 + breath * 3, 115 + breath * 5, 150 + breath * 6);
 
     /* 半透明圆角卡片 + 呼吸描边，透出暗化后的原创插画 */
-    overlay_panel(130, 92, 540, 306);
-    saver_border(130, 92, 540, 306, 24, glow);
+    overlay_panel(64, 76, 672, 324);
+    saver_border(64, 76, 672, 324, 24, glow);
 
+    /* 左栏：时钟 + 日期 + 低亮度呼吸声波（不侵入右侧小熊插画） */
+    const int LX = 250;
     time_t now = time(NULL);
     struct tm tmv;
     localtime_r(&now, &tmv);
     char hm[16], dt[32];
     snprintf(hm, sizeof(hm), "%02d:%02d", tmv.tm_hour, tmv.tm_min);
-    saver_clock_draw(UI_W / 2, 132, hm);
-    snprintf(dt, sizeof(dt), "%04d-%02d-%02d", tmv.tm_year + 1900, tmv.tm_mon + 1, tmv.tm_mday);
-    int dw = saver_text_width(dt, 16);
-    fb_subtitle((UI_W - dw) / 2, 294, dw + 4, 1, hint_col, 16, dt);
+    saver_clock_draw(LX, 132, hm);
+    snprintf(dt, sizeof(dt), "%02d月%02d日  %s", tmv.tm_mon + 1, tmv.tm_mday,
+             (const char *[]){"星期日","星期一","星期二","星期三","星期四","星期五","星期六"}[tmv.tm_wday & 7]);
+    dash_text_center(LX, 250, dt, hint_col, 0);
 
-    /* 7 柱对称呼吸声波（幅度 4..14px，缓慢起伏） */
-    int amp = 4 + breath * 2;
+    int amp = 3 + breath; /* 3..10 */
     for (int i = 0; i < 7; i++) {
         int k = (i <= 3) ? i : (6 - i);
-        int h = amp * (3 - k) / 3 + 3;
-        fb_rect(UI_W / 2 - 48 + i * 14, 346 - h, 8, h * 2, glow);
+        int h = amp * (3 - k) / 3 + 2;
+        fb_rect(LX - 48 + i * 14, 314 - h, 8, h * 2, wave_col);
     }
+
+    /* 右栏：星点/萤火虫缓动，衬托小熊插画，不遮挡主体 */
+    static const int star_x[8] = { 446, 492, 536, 582, 626, 666, 472, 612 };
+    static const int star_y[8] = { 118, 152, 132, 186, 146, 202, 282, 326 };
+    for (int k = 0; k < 8; k++) {
+        int lp = (phase * 2 + k * 3) % 16;
+        int lum = (lp < 8) ? lp : (15 - lp); /* 0..7 */
+        if (lum < 2) continue;
+        int dx = ((phase + k) % 4) - 1;
+        int dy = ((phase * 2 + k) % 5) - 2;
+        uint16_t sc = (g_ui_theme == 2)
+            ? rgb565(30 + lum * 8, 95 + lum * 13, 135 + lum * 15)
+            : rgb565(65 + lum * 8, 130 + lum * 10, 175 + lum * 10);
+        int sz = (lum >= 6) ? 3 : 2;
+        fb_rect(star_x[k] + dx, star_y[k] + dy, sz, sz, sc);
+    }
+
     const char *hint = "轻触屏幕或说「智伴智伴」唤醒";
     int hw = saver_text_width(hint, 16);
     fb_subtitle((UI_W - hw) / 2, 424, hw + 4, 1, hint_col, 16, hint);
@@ -6411,8 +6448,8 @@ static void *ui_thread(void *arg)
             logmsg("saver next idx=%d/%d order=%s", g_saver_idx, g_saver_count, g_saver_rand ? "rand" : "seq");
             need = 1;
         }
-        /* T5.26: 空 saver 目录时休眠界面呼吸动画（~240ms 一帧，仅亮屏待机态重绘） */
-        if (g_stby_state == 1 && g_saver_count == 0 && (ticks % 8) == 0) need = 1;
+        /* T5.27: 空 saver 目录时休眠界面环境动效（~450ms 一帧，仅亮屏待机态重绘） */
+        if (g_stby_state == 1 && g_saver_count == 0 && (ticks % 15) == 0) need = 1;
         int tapped = g_tap_dirty;
         if (now != last_sec || g_sub_dirty || g_tap_dirty || need || g_lit_dirty) {
             uint64_t t_draw = mono_ms();
