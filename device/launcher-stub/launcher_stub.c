@@ -38,7 +38,7 @@ extern int applib_unregister_app(const char *appname);
 #define SUBTITLE_MAX 240
 #define SUB_PX_DEFAULT 24
 #define BG_DIR "/var/upgrade/background"
-#define STUB_VERSION "2.2.1" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
+#define STUB_VERSION "2.2.2" /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
 
@@ -890,25 +890,43 @@ static void sub_draw_cp(int x, int y, uint16_t color, int px, int s_ascii, uint3
 
 /* 按 max_w 自动折行绘制一条字幕。base=该条字幕首视觉行的全局行号,
  * top_row=仅绘制全局行号 >= top_row 的行(超出屏幕上限不画)。返回该条占用的视觉行数。 */
-static int sub_flow(int x0, int y0, int max_w, int y_limit, int lh, uint16_t color, int px,
-                    int s_ascii, const char *s, int base, int top_row)
+static int sub_flow_ex(int x0, int y0, int max_w, int y_limit, int lh, uint16_t color, int px,
+                       int s_ascii, const char *s, int base, int top_row, int center)
 {
-    int row = 0, x = 0, gx = x0;
+    int row = 0, x = 0, line_x0 = x0;
     const unsigned char *p = (const unsigned char *)s;
     while (*p) {
         uint32_t cp = utf8_next(&p);
-        if (cp == '\n') { row++; x = 0; gx = x0; continue; }
+        if (cp == '\n') { row++; x = 0; line_x0 = x0; continue; }
         int w = sub_char_w(cp, px, s_ascii);
-        if (x + w > max_w && x > 0) { row++; x = 0; gx = x0; }
+        if (x + w > max_w && x > 0) { row++; x = 0; line_x0 = x0; }
+        if (center && x == 0) {
+            /* 预扫描当前行宽度以水平居中 */
+            const unsigned char *q = p;
+            int lw = w;
+            while (*q && *q != '\n') {
+                uint32_t c2 = utf8_next(&q);
+                int w2 = sub_char_w(c2, px, s_ascii);
+                if (lw + w2 > max_w) break;
+                lw += w2;
+            }
+            line_x0 = x0 + (max_w - lw) / 2;
+            if (line_x0 < x0) line_x0 = x0;
+        }
         int g = base + row;
         if (g >= top_row) {
             int y = y0 + (g - top_row) * lh;
-            if (y + lh <= y_limit) sub_draw_cp(gx, y, color, px, s_ascii, cp);
+            if (y + lh <= y_limit) sub_draw_cp(line_x0 + x, y, color, px, s_ascii, cp);
         }
         x += w;
-        gx += w;
     }
     return row + 1;
+}
+
+static int sub_flow(int x0, int y0, int max_w, int y_limit, int lh, uint16_t color, int px,
+                    int s_ascii, const char *s, int base, int top_row)
+{
+    return sub_flow_ex(x0, y0, max_w, y_limit, lh, color, px, s_ascii, s, base, top_row, 0);
 }
 
 /* 居中单行中文提示：水平/垂直居中于 [y0,y1) 区域 */
@@ -5159,32 +5177,86 @@ static void lit_card_tap(int x, int y)
     }
 }
 
+/* 单像素 alpha 混合到物理旋转 framebuffer */
+static void dash_blend_px(int x, int y, uint16_t c, int a)
+{
+    if (!g_fb || a <= 0 || x < 0 || x >= UI_W || y < 0 || y >= UI_H) return;
+    int idx = x * FB_PHYS_W + (FB_PHYS_W - 1 - y);
+    if (a >= 255) { g_fb[idx] = c; return; }
+    uint16_t dst = g_fb[idx];
+    int dr = (dst >> 11) & 31, dg = (dst >> 5) & 63, db = dst & 31;
+    int sr = (c >> 11) & 31, sg = (c >> 5) & 63, sb = c & 31;
+    int nr = (sr * a + dr * (255 - a)) / 255;
+    int ng = (sg * a + dg * (255 - a)) / 255;
+    int nb = (sb * a + db * (255 - a)) / 255;
+    g_fb[idx] = (uint16_t)((nr << 11) | (ng << 5) | nb);
+}
+
 /* 抗锯齿 RGBA 位图混合：每像素 3B = [RGB565 LE][alpha]，贴合任意插画背景 */
 static void dash_blit_rgba(const uint8_t *rgba, int w, int h, int ox, int oy)
 {
     if (!g_fb) return;
     for (int yy = 0; yy < h; yy++) {
-        int y = oy + yy;
-        if (y < 0 || y >= UI_H) continue;
-        int pbase = FB_PHYS_W - 1 - y;
         for (int xx = 0; xx < w; xx++) {
-            int x = ox + xx;
-            if (x < 0 || x >= UI_W) continue;
             const uint8_t *q = rgba + ((size_t)yy * w + xx) * 3;
             int a = q[2];
-            if (a == 0) continue;
-            uint16_t c = (uint16_t)(q[0] | (q[1] << 8));
-            int idx = x * FB_PHYS_W + pbase;
-            if (a == 255) { g_fb[idx] = c; continue; }
-            uint16_t dst = g_fb[idx];
-            int dr = (dst >> 11) & 31, dg = (dst >> 5) & 63, db = dst & 31;
-            int sr = (c >> 11) & 31, sg = (c >> 5) & 63, sb = c & 31;
-            int nr = (sr * a + dr * (255 - a)) / 255;
-            int ng = (sg * a + dg * (255 - a)) / 255;
-            int nb = (sb * a + db * (255 - a)) / 255;
-            g_fb[idx] = (uint16_t)((nr << 11) | (ng << 5) | nb);
+            if (a) dash_blend_px(ox + xx, oy + yy, (uint16_t)(q[0] | (q[1] << 8)), a);
         }
     }
+}
+
+/* 按单色着色小字形（rgba 仅取 alpha） */
+static void dash_blit_tint(const uint8_t *rgba, int w, int h, int ox, int oy, uint16_t color)
+{
+    if (!g_fb) return;
+    for (int yy = 0; yy < h; yy++) {
+        for (int xx = 0; xx < w; xx++) {
+            int a = rgba[((size_t)yy * w + xx) * 3 + 2];
+            if (a) dash_blend_px(ox + xx, oy + yy, color, a);
+        }
+    }
+}
+
+static int dash_glyph_idx(uint32_t cp)
+{
+    for (int i = 0; i < DASH_SMALL_N; i++)
+        if (g_dash_small_cp[i] == cp) return i;
+    return -1;
+}
+
+static int dash_text_width(const char *s)
+{
+    if (!s) return 0;
+    int w = 0;
+    const unsigned char *p = (const unsigned char *)s;
+    while (*p) {
+        uint32_t cp = utf8_next(&p);
+        (void)cp;
+        w += DASH_SMALL_W;
+    }
+    return w;
+}
+
+static void dash_text(int x, int y, const char *s, uint16_t color, int shadow)
+{
+    if (!g_fb || !s) return;
+    int cx = x;
+    const unsigned char *p = (const unsigned char *)s;
+    while (*p) {
+        uint32_t cp = utf8_next(&p);
+        int k = dash_glyph_idx(cp);
+        if (k >= 0) {
+            const uint8_t *g = g_dash_small_font + (size_t)k * DASH_SMALL_W * DASH_SMALL_H * 3;
+            if (shadow) dash_blit_tint(g, DASH_SMALL_W, DASH_SMALL_H, cx + 1, y + 1, 0x014A);
+            dash_blit_tint(g, DASH_SMALL_W, DASH_SMALL_H, cx, y, color);
+        }
+        cx += DASH_SMALL_W;
+    }
+}
+
+static void dash_text_center(int center_x, int y, const char *s, uint16_t color, int shadow)
+{
+    dash_text(center_x - dash_text_width(s) / 2, y, s, color, shadow);
 }
 
 /* 预渲染抗锯齿大时钟：HH:MM */
@@ -5321,7 +5393,6 @@ static void draw_ui(void)
     char line[128];
     /* ---- B 方案卡片式 dashboard：bg.bmp 提供圆角插画卡片，此处只叠加文字/胶囊/入口 ---- */
     uint16_t txt = (g_ui_theme == 1) ? 0x0000 : 0xFFFF;
-    uint16_t shd = (g_ui_theme == 1) ? 0xEF7D : 0x014A;
     const uint16_t pill_bg = 0xF7FF, pill_ink = 0x1227;
 
     snprintf(line, sizeof(line), "%02d:%02d", tmv.tm_hour, tmv.tm_min);
@@ -5330,8 +5401,7 @@ static void draw_ui(void)
     static const char *wk[7] = {"星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"};
     char date[48];
     snprintf(date, sizeof(date), "%02d月%02d日  %s", tmv.tm_mon + 1, tmv.tm_mday, wk[tmv.tm_wday & 7]);
-    fb_subtitle(106, 132, 300, 1, shd, 18, date);
-    fb_subtitle(104, 130, 300, 1, txt, 18, date);
+    dash_text(104, 128, date, txt, 1);
 
     char wifi[32], bat[24], vlab[16], st[36];
     status_wifi(wifi, sizeof(wifi));
@@ -5343,16 +5413,16 @@ static void draw_ui(void)
     char cap[3][64];
     const char *wlabel = wifi + 5; /* 去 "WIFI:" */
     snprintf(cap[0], sizeof(cap[0]), "%s", wlabel[0] ? wlabel : "未连接");
-    snprintf(cap[1], sizeof(cap[1]), "电量 %s", bat + 4);
-    snprintf(cap[2], sizeof(cap[2]), "%s %s", school.label, school.value);
-    int cw[3] = { (int)strlen(cap[0]) * 12 + 24, 104, 158 };
+    snprintf(cap[1], sizeof(cap[1]), "电量%s", bat + 4);
+    snprintf(cap[2], sizeof(cap[2]), "%s%s", school.label, school.value);
+    int cw[3];
+    for (int k = 0; k < 3; k++) cw[k] = dash_text_width(cap[k]) + 22;
     int px = 104;
     for (int k = 0; k < 3; k++) {
-        if (cw[k] < 84) cw[k] = 84;
         if (px + cw[k] > 700) break;
         fb_round_rect(px, 166, cw[k], 28, 14, 0xFFFF);
         fb_round_rect(px + 1, 167, cw[k] - 2, 26, 13, pill_bg);
-        fb_text_box(px + 2, 166, cw[k] - 4, 28, pill_ink, 14, cap[k]);
+        dash_text_center(px + cw[k] / 2, 170, cap[k], pill_ink, 0);
         px += cw[k] + 8;
     }
 
@@ -5366,11 +5436,11 @@ static void draw_ui(void)
         for (int k = 0; k < 2; k++) {
             dash_blit_rgba(icon[k], DASH_ICON_SZ, DASH_ICON_SZ,
                            cx[k] - DASH_ICON_SZ / 2, IY - DASH_ICON_SZ / 2);
-            fb_round_rect(cx[k] - 52, IY + 40, 104, 24, 12, 0xFFFF);
-            fb_round_rect(cx[k] - 51, IY + 41, 102, 22, 11, pill_bg);
-            fb_text_box(cx[k] - 52, IY + 40, 104, 24, pill_ink, 14, lab[k]);
-            fb_subtitle(cx[k] - 62 + 1, IY + 68 + 1, 124, 1, shd, 12, sub[k]);
-            fb_subtitle(cx[k] - 62, IY + 68, 124, 1, txt, 12, sub[k]);
+            int lw = dash_text_width(lab[k]) + 22;
+            fb_round_rect(cx[k] - lw / 2, IY + 40, lw, 24, 12, 0xFFFF);
+            fb_round_rect(cx[k] - lw / 2 + 1, IY + 41, lw - 2, 22, 11, pill_bg);
+            dash_text_center(cx[k], IY + 42, lab[k], pill_ink, 0);
+            dash_text_center(cx[k], IY + 68, sub[k], txt, 1);
         }
         g_dash_lit_x0 = cx[0] - 70;  g_dash_lit_y0 = IY - 44;
         g_dash_lit_x1 = cx[0] + 70;  g_dash_lit_y1 = IY + 88;
@@ -5378,24 +5448,26 @@ static void draw_ui(void)
         g_dash_word_x1 = cx[1] + 70; g_dash_word_y1 = IY + 88;
     }
 
-    /* 字幕区：应用图标下方 y=408..470；24px 独立中英混排字库，无字幕时留白 */
+    /* 字幕区：卡片下方黑底 y=424..474 居中圆角胶囊；24px 独立中英混排字库 */
     if (sub_n > 0) {
         int px = zone_scale(Z_SUB);
         int s_ascii = (px + 3) / 7;
         if (s_ascii < 1) s_ascii = 1;
         int lh = sub_line_h(px);
-        int top = 408, bottom = 470;
+        int top = 428, bottom = 472;
         int max_lines = (bottom - top) / lh;
         if (max_lines < 1) max_lines = 1;
         zone_apply(Z_SUB);
         uint16_t c = zone_color(Z_SUB);
+        fb_round_rect(140, 424, 520, 50, 16, 0x3CBB);
+        fb_round_rect(142, 426, 516, 46, 14, 0x1148);
         int total = 0;
         for (int i = 0; i < sub_n; i++)
-            total += sub_flow(40, top, UI_W - 80, bottom, lh, c, px, s_ascii, sub_lines[i], 0, 1 << 30);
+            total += sub_flow_ex(160, top, UI_W - 320, bottom, lh, c, px, s_ascii, sub_lines[i], 0, 1 << 30, 1);
         int skip = total > max_lines ? total - max_lines : 0;
         int base = 0;
         for (int i = 0; i < sub_n; i++)
-            base += sub_flow(40, top, UI_W - 80, bottom, lh, c, px, s_ascii, sub_lines[i], base, skip);
+            base += sub_flow_ex(160, top, UI_W - 320, bottom, lh, c, px, s_ascii, sub_lines[i], base, skip, 1);
     }
 
     /* 音量 OSD（物理音量键/面板/语音调音量后显示约 2 秒） */
