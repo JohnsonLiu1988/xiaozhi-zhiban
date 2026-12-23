@@ -1,1 +1,1 @@
-#define XWEBD_VERSION "1.6.0-dev.520+8802a7c.dirty"
+#define XWEBD_VERSION "1.6.0-dev.522+0b6d287.dirty"
