@@ -38,7 +38,7 @@ extern int applib_unregister_app(const char *appname);
 #define SUBTITLE_MAX 240
 #define SUB_PX_DEFAULT 24
 #define BG_DIR "/var/upgrade/background"
-#define STUB_VERSION "2.3.3"
+#define STUB_VERSION "2.3.4"
 #define DASH_SHOW_SUBTITLE 0 /* 卡片式 dashboard 暂隐藏语音助手播报字幕；改 1 恢复居中字幕胶囊 */ /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
@@ -1689,7 +1689,7 @@ static const struct ui_palette PAL_GRAPHITE = {
 };
 /* 暗夜（深蓝卡片 / 青描边 / 白字 / 青强调） */
 static const struct ui_palette PAL_DARK = {
-    0x0A2E, 0x2A6B, 0xFFFF, 0x8C71, 0x45FE, 0x0520, 0x1030, 0x0000
+    0x0A2E, 0x2A6B, 0xFFFF, 0x8C71, 0x46FF, 0x08A5, 0x198A, 0x0000
 };
 static struct ui_palette g_pal = {0x10A2, 0x2945, 0xFFFF, 0x8C71, 0x07FF, 0x0841, 0x2945, 0x0000};
 
