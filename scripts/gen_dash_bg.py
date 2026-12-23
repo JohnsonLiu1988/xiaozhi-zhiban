@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """把设计插画转为设备 bg.bmp / bg_dark.bmp。
 
-- docs/design/dash_card_art.png      -> device/launcher-stub/dash_card_bg.bmp      (800x480 24bit, 1152054B)
+- docs/design/dash_card_art.png      -> device/launcher-stub/dash_card_bg.bmp      (800x480 16bit RGB565, 768054B)
 - docs/design/dash_card_art_dark.png -> device/launcher-stub/dash_card_bg_dark.bmp (800x480 16bit RGB565, 768054B)
 
-暗夜版用 16bit 以适配 /var/upgrade 剩余空间；4x4 Bayer 抖动抑制深色渐变色带。
+两套均用 16bit RGB565（设备 framebuffer 本就是 RGB565，视觉无损，比 24bit 省 384KB/张）；
+暗夜版另加 4x4 Bayer 抖动抑制深色渐变色带。
 部署：bg.bmp -> /var/upgrade/background/bg.bmp，bg_dark.bmp -> /var/upgrade/background/bg_dark.bmp。
 """
 import os
@@ -15,7 +16,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BAYER = ((0, 8, 2, 10), (12, 4, 14, 6), (3, 11, 1, 9), (15, 7, 13, 5))
 
 
-def write_bmp(src, dst, bpp):
+def write_bmp(src, dst, bpp, dither=False):
     im = Image.open(src).convert("RGB")
     if im.size != (800, 480):
         im = im.resize((800, 480), Image.Resampling.LANCZOS)
@@ -29,7 +30,7 @@ def write_bmp(src, dst, bpp):
         for x in range(w):
             r, g, b = px[x, y]
             if bpp == 16:
-                d = BAYER[y & 3][x & 3] - 8
+                d = (BAYER[y & 3][x & 3] - 8) if dither else 0
                 r = max(0, min(255, r + d))
                 g = max(0, min(255, g + d))
                 b = max(0, min(255, b + d))
@@ -48,7 +49,7 @@ def write_bmp(src, dst, bpp):
 
 def main():
     write_bmp(os.path.join(ROOT, "docs", "design", "dash_card_art.png"),
-              os.path.join(ROOT, "device", "launcher-stub", "dash_card_bg.bmp"), 24)
+              os.path.join(ROOT, "device", "launcher-stub", "dash_card_bg.bmp"), 16)
     write_bmp(os.path.join(ROOT, "docs", "design", "dash_card_art_dark.png"),
               os.path.join(ROOT, "device", "launcher-stub", "dash_card_bg_dark.bmp"), 16)
 

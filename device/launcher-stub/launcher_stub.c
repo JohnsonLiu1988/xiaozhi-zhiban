@@ -38,7 +38,7 @@ extern int applib_unregister_app(const char *appname);
 #define SUBTITLE_MAX 240
 #define SUB_PX_DEFAULT 24
 #define BG_DIR "/var/upgrade/background"
-#define STUB_VERSION "2.2.4"
+#define STUB_VERSION "2.2.5"
 #define DASH_SHOW_SUBTITLE 0 /* 卡片式 dashboard 暂隐藏语音助手播报字幕；改 1 恢复居中字幕胶囊 */ /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
@@ -1857,7 +1857,9 @@ static void theme_reload_if_changed(void)
     }
     g_theme_shadow = (uint16_t)(sh >= 0 ? sh : 0x0000);
     g_shadow_col = g_theme_shadow;
-    logmsg("theme loaded mode=%s fg=%d sh=%d sub=%d clock=%d/%d", g_ui_theme ? "paper" : "graphite", g_theme_fg, sh, zone_scale(Z_SUB), zone_scale(Z_CLOCK), zone_shadow(Z_CLOCK));
+    logmsg("theme loaded mode=%s fg=%d sh=%d sub=%d clock=%d/%d",
+           g_ui_theme == 2 ? "dark" : (g_ui_theme == 1 ? "paper" : "graphite"),
+           g_theme_fg, sh, zone_scale(Z_SUB), zone_scale(Z_CLOCK), zone_shadow(Z_CLOCK));
 }
 
 /* ---- 待机配置 /var/upgrade/background/standby.txt ----
