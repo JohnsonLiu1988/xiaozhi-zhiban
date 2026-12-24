@@ -46,6 +46,11 @@ jobs:
           cd arm-buildroot-linux-uclibcgnueabi_sdk-buildroot
           bash ./relocate-sdk.sh
 
+      # T5.40: 固件与离线单测共用的唤醒动画纯逻辑回归，每次迭代必跑，
+      # 防止默认 ERROR 级别等改动再次悄悄吞掉唤醒动画
+      - name: 唤醒动画 HUD 离线单元测试
+        run: python3 scripts/test_wake_hud.py --unit
+
       - name: 编译 assistant (sair)
         run: bash device/assistant/build.sh
 
@@ -115,7 +120,7 @@ jobs:
           cp device/launcher-stub/bg_lit.bmp device/launcher-stub/build/
           cp device/launcher-stub/bg_word.bmp device/launcher-stub/build/
           # manifest 记录源码 md5，便于本地核对
-          (cd device/launcher-stub && md5sum launcher_stub.c sound_fx.c sound_fx.h dash_assets.h manager.wrapper.sh launcher_entry.sh resp build.sh gb2312_16.bin ipa_24.bin strokes.bin lit_audio.bin bg_settings.bmp bg_wifi.bmp bg_lit.bmp bg_word.bmp) \
+          (cd device/launcher-stub && md5sum launcher_stub.c wake_hud_logic.h sound_fx.c sound_fx.h dash_assets.h manager.wrapper.sh launcher_entry.sh resp build.sh gb2312_16.bin ipa_24.bin strokes.bin lit_audio.bin bg_settings.bmp bg_wifi.bmp bg_lit.bmp bg_word.bmp) \
             > device/launcher-stub/build/SOURCE_MD5
 
       - name: 上传 launcher stub 产物

@@ -28,6 +28,7 @@
 #include "dash_assets.h"
 #include "zb_log_paths.h"
 #include "zb_log_level.h"
+#include "wake_hud_logic.h"
 #include "version.h" /* LAUNCHER_VERSION: 由 .version + git 元数据生成，与 assistant/xwebd 一致 */
 
 extern int applib_register_app(const char *appname);
@@ -1387,6 +1388,10 @@ static int wifi_bars(void)
 
 static void status_sair(char *out, int n)
 {
+    /* T5.40: 主状态源为 /tmp/sair_status.json（sair 每次状态变化原子写，
+     * 与日志级别完全解耦）；仅当状态文件缺失/不可解析时回退到 xiaozhi.log 倒扫。 */
+    if (zb_sair_state_from_file("/tmp/sair_status.json", out, n)) return;
+
     char log_path[256];
     zb_log_read_path("xiaozhi.log", log_path, sizeof(log_path));
     int fd = open(log_path, O_RDONLY);
@@ -1394,43 +1399,18 @@ static void status_sair(char *out, int n)
     if (fd < 0) { snprintf(out, n, "STATE:-"); return; }
     off_t end = lseek(fd, 0, SEEK_END);
     static char buf[4096];
-    char st[24]; st[0] = 0;
     off_t pos = end;
-    for (int iter = 0; iter < 64 && pos > 0 && !st[0]; iter++) {
+    for (int iter = 0; iter < 64 && pos > 0 && !out[0]; iter++) {
         off_t start = pos > (off_t)sizeof(buf) - 1 ? pos - ((off_t)sizeof(buf) - 1) : 0;
         lseek(fd, start, SEEK_SET);
         int len = read(fd, buf, (size_t)(pos - start));
         if (len <= 0) break;
-        /* 日志里偶发 NUL 字节(sair 写 ws_token 行时截断), strstr 会在 NUL 处停下,
-         * 导致漏掉比 NUL 更新的 [STATE] 行而卡在旧状态(如 ACTIVATING)。先清理为换行。 */
-        for (int i = 0; i < len; i++) if (buf[i] == '\0') buf[i] = '\n';
-        buf[len] = 0;
-        char *q = buf;
-        while ((q = strstr(q, "[STATE]")) != NULL) {
-            char *s = q + 7;
-            q += 7;
-            while (*s == ' ' || *s == ']') s++;
-            char cand[24]; int k = 0, ascii = 1;
-            while (*s && *s != ':' && *s != '\r' && *s != '\n' && k < (int)sizeof(cand) - 1) {
-                unsigned char c = (unsigned char)*s++;
-                if (c < 32 || c >= 127 || !((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'))) { ascii = 0; break; }
-                cand[k++] = (char)toupper(c);
-            }
-            if (!ascii || k == 0 || *s != ':') continue;
-            cand[k] = 0;
-            /* 只接受状态机状态名，跳过 [STATE] DEBUG: 等诊断行 */
-            if (strcmp(cand, "STARTING") && strcmp(cand, "ACTIVATING") &&
-                strcmp(cand, "IDLE") && strcmp(cand, "CONNECTING") &&
-                strcmp(cand, "LISTENING") && strcmp(cand, "SPEAKING") &&
-                strcmp(cand, "CLEANING")) continue;
-            strcpy(st, cand);
-        }
+        if (zb_sair_state_from_log(buf, len, out, n)) break;
         if (start == 0) break;
         pos = start + 64; /* 重叠 64 字节，防行被块边界截断 */
     }
     close(fd);
-    if (!st[0]) snprintf(out, n, "STATE:-");
-    else snprintf(out, n, "STATE:%s", st);
+    if (!out[0]) snprintf(out, n, "STATE:-");
 }
 
 /* ---- subtitle buffer ----
@@ -2601,46 +2581,20 @@ static void fb_black_all(int fd)
  * 声波画在 STATE 标签左右两侧（y=184 行），处于分隔线 y=164 与字幕 y=216
  * 之间，完全不遮挡字幕；会话结束以 2s 渐隐收尾。 */
 static char g_hud_state[36] = "";
-static int g_wave_phase = 0;
-static uint64_t g_hud_anim_ms = 0;
-static uint64_t g_hud_hold_until_ms = 0;
-static int g_hud_active = 0;
+static zb_hud_state_t g_hud;
 
-static int hud_state_animated(const char *st)
-{
-    return strcmp(st, "STATE:CONNECTING") == 0 ||
-           strcmp(st, "STATE:LISTENING") == 0 ||
-           strcmp(st, "STATE:SPEAKING") == 0;
-}
-
-/* 每 tick(200ms) 调用：状态切换/收尾/相位推进，返回 1 表示需要重绘 */
+/* 每 tick(30ms) 调用：状态切换/收尾/相位推进，返回 1 表示需要重绘 */
 static int hud_tick(uint64_t now_ms)
 {
-    int redraw = 0;
-    int want = hud_state_animated(g_hud_state);
-    if (want) {
-        if (!g_hud_active) {
-            g_hud_active = 1;
-            LOG_I("voice hud start state=%s", g_hud_state);
-            redraw = 1;
-        }
-        g_hud_hold_until_ms = 0; /* 活跃态持续，无收尾计时 */
-    } else if (g_hud_active) {
-        if (!g_hud_hold_until_ms) {
-            g_hud_hold_until_ms = now_ms + 2000;
-            LOG_I("voice hud hold 2000ms state=%s", g_hud_state);
-        } else if (now_ms >= g_hud_hold_until_ms) {
-            g_hud_active = 0;
-            g_hud_hold_until_ms = 0;
-            LOG_I("voice hud stop");
-            redraw = 1;
-        }
-    }
-    if (g_hud_active && now_ms - g_hud_anim_ms >= 160) {
-        g_hud_anim_ms = now_ms;
-        g_wave_phase = (g_wave_phase + 1) % 10;
-        redraw = 1;
-    }
+    int prev_active = g_hud.active;
+    uint64_t prev_hold = g_hud.hold_until_ms;
+    int redraw = zb_hud_tick(&g_hud, g_hud_state, now_ms);
+    if (!prev_active && g_hud.active)
+        LOG_I("voice hud start state=%s", g_hud_state);
+    else if (prev_active && g_hud.active && !prev_hold && g_hud.hold_until_ms)
+        LOG_I("voice hud hold %dms state=%s", ZB_HUD_HOLD_MS, g_hud_state);
+    else if (prev_active && !g_hud.active)
+        LOG_I("voice hud stop");
     return redraw;
 }
 
@@ -6628,11 +6582,11 @@ static void vol_osd_draw(void)
 static void dash_card_panel(int x, int y, int w, int h, int r,
                             uint16_t tint, int a, uint16_t edge);
 
-/* T5.32: 语音唤醒动画 HUD —— 最小代价复用 hud_tick() 状态机与 g_wave_phase，
+/* T5.32: 语音唤醒动画 HUD —— 最小代价复用 hud_tick() 状态机与 g_hud.wave_phase，
  * 零新增磁盘资源；在 present_osd 处统一叠加到 dashboard 与全部覆盖层页面。 */
 static void wake_hud_draw(void)
 {
-    if (!g_fb || !g_hud_active) return;
+    if (!g_fb || !g_hud.active) return;
     uint16_t col;
     const char *tip;
     if (strcmp(g_hud_state, "STATE:LISTENING") == 0) {
@@ -6646,9 +6600,9 @@ static void wake_hud_draw(void)
     }
 
     int fade = 100;
-    if (g_hud_hold_until_ms) {
+    if (g_hud.hold_until_ms) {
         uint64_t now = mono_ms();
-        fade = now < g_hud_hold_until_ms ? (int)((g_hud_hold_until_ms - now) * 100 / 2000) : 0;
+        fade = now < g_hud.hold_until_ms ? (int)((g_hud.hold_until_ms - now) * 100 / ZB_HUD_HOLD_MS) : 0;
         if (fade < 0) fade = 0;
     }
 
@@ -6662,7 +6616,7 @@ static void wake_hud_draw(void)
     int step = 22, bw = 14, wave_w = 7 * step - (step - bw);
     int wx = X + (W - wave_w) / 2, cy = Y + 132;
     for (int i = 0; i < 7; i++) {
-        int p = (g_wave_phase + i * 2) % 10;
+        int p = (g_hud.wave_phase + i * 2) % ZB_HUD_PHASE_MAX;
         int amp = 6 + (p < 5 ? p * 3 : (9 - p) * 3); /* 6..18 */
         if (fade < 100) amp = 3 + (amp - 3) * fade / 100;
         fb_rect(wx + i * step, cy - amp, bw, amp * 2, col);

@@ -2239,15 +2239,15 @@ static void on_state_changed(xiaozhi_state_t from, xiaozhi_state_t to, void *use
     switch (to)
     {
     case kStateStarting:
-        PLOG_I("STATE", "Starting: 初始化中");
+        PLOG_STATE("STATE", "Starting: 初始化中");
         watchdog_set_timeout(&app->watchdog, WD_TIMEOUT_ACTIVE);
         break;
     case kStateActivating:
-        PLOG_I("STATE", "Activating: 检查设备激活状态");
+        PLOG_STATE("STATE", "Activating: 检查设备激活状态");
         watchdog_set_timeout(&app->watchdog, WD_TIMEOUT_ACTIVE);
         break;
     case kStateIdle:
-        PLOG_I("STATE", "Idle: 等待唤醒");
+        PLOG_STATE("STATE", "Idle: 等待唤醒");
         watchdog_set_timeout(&app->watchdog, WD_TIMEOUT_IDLE);
         display_ctrl_set_session(0);          /* 会话域息屏: 会话结束恢复亮屏 */
         if (from == kStateCleaning)
@@ -2267,7 +2267,7 @@ static void on_state_changed(xiaozhi_state_t from, xiaozhi_state_t to, void *use
         }
         break;
     case kStateConnecting:
-        PLOG_I("STATE", "Connecting: 建立云端连接");
+        PLOG_STATE("STATE", "Connecting: 建立云端连接");
         watchdog_set_timeout(&app->watchdog, WD_TIMEOUT_ACTIVE);
         /* 连接时暂停唤醒词检测 */
         if (app->wakeup.started)
@@ -2295,7 +2295,7 @@ static void on_state_changed(xiaozhi_state_t from, xiaozhi_state_t to, void *use
         }
         break;
     case kStateListening:
-        PLOG_I("STATE", "Listening: 等待用户语音 (唤醒后+%llums)",
+        PLOG_STATE("STATE", "Listening: 等待用户语音 (唤醒后+%llums)",
                (unsigned long long)(get_time_ms() - app->session_start_ms));
         watchdog_set_timeout(&app->watchdog, WD_TIMEOUT_ACTIVE);
         display_ctrl_set_session(1);          /* 会话域息屏管理开始计时 */
@@ -2338,7 +2338,7 @@ static void on_state_changed(xiaozhi_state_t from, xiaozhi_state_t to, void *use
         }
         break;
     case kStateSpeaking:
-        PLOG_I("STATE", "Speaking: 播放TTS语音 (模式=%s)",
+        PLOG_STATE("STATE", "Speaking: 播放TTS语音 (模式=%s)",
                app->listening_mode == LISTENING_MODE_REALTIME ? "realtime" : "autostop");
         watchdog_set_timeout(&app->watchdog, WD_TIMEOUT_ACTIVE);
         if (app->listening_mode == LISTENING_MODE_REALTIME)
@@ -2361,7 +2361,7 @@ static void on_state_changed(xiaozhi_state_t from, xiaozhi_state_t to, void *use
         }
         break;
     case kStateCleaning:
-        PLOG_I("STATE", "Cleaning: 释放会话资源");
+        PLOG_STATE("STATE", "Cleaning: 释放会话资源");
         watchdog_set_timeout(&app->watchdog, WD_TIMEOUT_ACTIVE);
         app->connecting = 0;
         app->ignore_tts_audio = 0;
