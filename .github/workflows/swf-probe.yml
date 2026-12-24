@@ -78,7 +78,8 @@ jobs:
               void *mf = dlopen("/usr/lib/libmmmfp.so", RTLD_NOW);
               void *(*disp_lock)(void) = mf ? (void *(*)(void))dlsym(mf, "swfdec_disp_buffer_lock") : NULL;
               void (*disp_unlock)(void) = mf ? (void (*)(void))dlsym(mf, "swfdec_disp_buffer_unlock") : NULL;
-              printf("mmmfp=%p disp_lock=%p disp_unlock=%p\n", mf, (void*)disp_lock, (void*)disp_unlock);
+              void (*save_disp)(void) = mf ? (void (*)(void))dlsym(mf, "swfdec_save_dispbuf") : NULL;
+              printf("mmmfp=%p disp_lock=%p disp_unlock=%p save_disp=%p\n", mf, (void*)disp_lock, (void*)disp_unlock, (void*)save_disp);
               fflush(stdout);
               int r = easy_swf_play(ctx, (void *)path);
               printf("easy_swf_play(%s) = %d\n", path, r);
@@ -97,6 +98,7 @@ jobs:
                   }
                   if (disp_lock) {
                       void *bp = disp_lock();
+                      if (i < 2) printf("disp_lock(%d)=%p\n", i, bp);
                       if (bp && (uintptr_t)bp > 0x1000) {
                           char dn[128];
                           snprintf(dn, sizeof(dn), "/tmp/swf_frames/disp_%03d.raw", i);
@@ -105,6 +107,7 @@ jobs:
                       }
                       if (disp_unlock) disp_unlock();
                   }
+                  if (i == 2 && save_disp) { printf("call swfdec_save_dispbuf\n"); fflush(stdout); save_disp(); }
                   if (i % 3 == 0) { printf("frame %d\n", i); fflush(stdout); }
               }
               easy_swf_stop(ctx);
