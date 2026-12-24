@@ -37,7 +37,7 @@ jobs:
         run: |
           printf '%s%s%s%s' "$SWF_WIKI_1" "$SWF_WIKI_2" "$SWF_WIKI_3" "$SWF_WIKI_4" | base64 -d > /tmp/wiki.so
           OBJ="toolchain/arm-buildroot-linux-uclibcgnueabi_sdk-buildroot/bin/arm-buildroot-linux-uclibcgnueabi-objdump"
-          $OBJ -d /tmp/wiki.so | grep -B30 -A14 'easy_swf_open\|easy_swf_play\|easy_swf_stop\|easy_swf_close' | head -180
+          $OBJ -d /tmp/wiki.so | grep -B24 -A10 'bl.*easy_swf_' | head -160
 
       - name: Build swf_probe
         run: |
@@ -93,7 +93,7 @@ jobs:
           }
           EOF
           CC="toolchain/arm-buildroot-linux-uclibcgnueabi_sdk-buildroot/bin/arm-buildroot-linux-uclibcgnueabi-gcc"
-          $CC -Os -march=armv5te -mfloat-abi=soft -o /tmp/swf_probe /tmp/swf_probe.c -ldl
+          $CC -Os -march=armv5te -mfloat-abi=soft -Wl,--no-as-needed -o /tmp/swf_probe /tmp/swf_probe.c -ldl
           file /tmp/swf_probe
           mkdir -p /tmp/probe_out && cp /tmp/swf_probe /tmp/probe_out/
 
