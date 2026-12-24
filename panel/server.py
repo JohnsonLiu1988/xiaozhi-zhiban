@@ -731,6 +731,8 @@ def _api_config_put(handler, xwebd, body, query):
                 assistant_fields[k] = body[k]
         if "log_level" in body:
             xwebd_fields["log_level"] = body["log_level"]
+        if "launcher_log_level" in body:
+            xwebd_fields["launcher_log_level"] = body["launcher_log_level"]
         if "upload_max_mb" in body:
             v, err = _validate_int_range(body["upload_max_mb"], "upload_max_mb", 1, 100)
             if err:

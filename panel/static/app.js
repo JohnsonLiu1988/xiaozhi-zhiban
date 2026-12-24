@@ -47,6 +47,7 @@ var PLUGIN_META = {
 var LOG = {
     xwebd: { clearLine: -1, lastCount: 0 },
     assistant: { clearLine: -1, lastCount: 0 },
+    launcher: { clearLine: -1, lastCount: 0 },
     panel: { clearLine: -1, lastCount: 0 }
 };
 
@@ -1330,12 +1331,14 @@ function resetWirelessUI() {
     $('cfgSessionTimeout').value = '';
     $('cfgWakeupCooldown').value = '';
     $('cfgWsPingInterval').value = '';
-    $('cfgLogLevel').value = '';
+    $('cfgLogLevel').value = 'WARN';
+    $('cfgLauncherLogLevel').value = 'WARN';
     $('cfgUploadMax').value = '10';
     $('diagContainer').innerHTML = '<div class="empty-state">点击「运行自检」检测设备是否满足语音助手运行环境</div>';
     $('fileContainer').innerHTML = '<div class="empty-state">等待连接设备...</div>';
     $('logXwebd').innerHTML = '<div class="empty-state">等待连接设备...</div>';
     $('logAssistant').innerHTML = '<div class="empty-state">等待连接设备...</div>';
+    $('logLauncher').innerHTML = '<div class="empty-state">等待连接设备...</div>';
     $('logPanel').innerHTML = '<div class="empty-state">暂无日志</div>';
     $('xwebdSvcList').innerHTML = '<div class="empty-state">等待连接设备...</div>';
     $('cfgPrecache').checked = false;
@@ -1424,12 +1427,14 @@ function startPolling() {
     S.timers.status = setInterval(refreshStatus, 5000);
     connectDeviceSSE('xwebd');
     connectDeviceSSE('assistant');
+    connectDeviceSSE('launcher');
 }
 
 function stopPolling() {
     if (S.timers.status) { clearInterval(S.timers.status); S.timers.status = null; }
     disconnectDeviceSSE('xwebd');
     disconnectDeviceSSE('assistant');
+    disconnectDeviceSSE('launcher');
 }
 
 function refreshAll() {
@@ -1446,6 +1451,7 @@ function refreshAll() {
     refreshLogPanel('panel', false);
     refreshLogPanel('xwebd', false);
     refreshLogPanel('assistant', false);
+    refreshLogPanel('launcher', false);
     refreshConfig();
 }
 
@@ -2196,6 +2202,7 @@ async function refreshConfig() {
     var r2 = await api('/api/xwebd/config');
     if (!r2.error) {
         if (r2.log_level) $('cfgLogLevel').value = r2.log_level;
+        if (r2.launcher_log_level) $('cfgLauncherLogLevel').value = r2.launcher_log_level;
         $('cfgUploadMax').value = r2.upload_max_mb != null ? r2.upload_max_mb : 10;
     }
     var r3 = await api('/api/services');
@@ -2477,6 +2484,7 @@ async function saveXwebdConfig() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
             log_level: $('cfgLogLevel').value,
+            launcher_log_level: $('cfgLauncherLogLevel').value,
             upload_max_mb: parseInt($('cfgUploadMax').value) || 10,
         }),
     });
@@ -2487,7 +2495,7 @@ async function saveXwebdConfig() {
 async function restoreAssistantDefaults() {
     if (!await showConfirm('确定恢复助手配置为默认值？（使用时长限制一并重置）', {icon: '🔄'})) return;
     $('cfgMcpEndpoint').value = '';
-    $('cfgSairLogLevel').value = 'INFO';
+    $('cfgSairLogLevel').value = 'WARN';
     $('cfgListeningMode').value = 'autostop';
     $('cfgAecMode').value = 'local';
     updateAecVisibility();
@@ -2510,7 +2518,7 @@ async function restoreAssistantDefaults() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
             mcp_endpoint: '',
-            log_level: 'INFO',
+            log_level: 'WARN',
             listening_mode: 'autostop',
             aec_mode: 'local',
             listen_timeout: 120000,
@@ -2538,7 +2546,8 @@ async function restoreAssistantDefaults() {
 
 async function restoreXwebdDefaults() {
     if (!await showConfirm('确定恢复面板内核配置为默认值？', {icon: '🔄'})) return;
-    $('cfgLogLevel').value = 'DEBUG';
+    $('cfgLogLevel').value = 'WARN';
+    $('cfgLauncherLogLevel').value = 'WARN';
     $('cfgUploadMax').value = '10';
     await saveXwebdConfig();
 }
@@ -3048,7 +3057,26 @@ function wirelessWaitForReconnect() {
 function getLogContainerId(source) {
     if (source === 'xwebd') return 'logXwebd';
     if (source === 'assistant') return 'logAssistant';
+    if (source === 'launcher') return 'logLauncher';
     return S.mode === 'wired' ? 'logPanelWired' : 'logPanel';
+}
+
+function getDeviceLogSourceNum(source) {
+    if (source === 'xwebd') return '2';
+    if (source === 'launcher') return '3';
+    return '1';
+}
+
+function getDeviceLogLevelId(source) {
+    if (source === 'xwebd') return 'logLevelXwebd';
+    if (source === 'launcher') return 'logLevelLauncher';
+    return 'logLevelAssistant';
+}
+
+function getDeviceLogAutoRefreshId(source) {
+    if (source === 'xwebd') return 'autoRefreshXwebd';
+    if (source === 'launcher') return 'autoRefreshLauncher';
+    return 'autoRefreshAssistant';
 }
 
 async function refreshLogPanel(source, flash) {
@@ -3062,9 +3090,9 @@ async function refreshLogPanel(source, flash) {
         renderLogPanel(containerId, r, source);
     } else {
         if (!S.wl.connected) return;
-        var levelId = source === 'xwebd' ? 'logLevelXwebd' : 'logLevelAssistant';
-        var level = $(levelId) ? $(levelId).value : '';
-        var sourceNum = source === 'xwebd' ? '2' : '1';
+        var levelEl = $(getDeviceLogLevelId(source));
+        var level = levelEl ? levelEl.value : '';
+        var sourceNum = getDeviceLogSourceNum(source);
         var url = '/api/logs?lines=80&source=' + sourceNum;
         if (level) url += '&level=' + level;
         var r = await api(url);
@@ -3138,14 +3166,15 @@ async function cleanLogPanel(source) {
         } else toast('清理失败', 'error');
     } else {
         if (!S.wl.connected) { toast('请先连接设备', 'error'); return; }
-        var sourceNum = source === 'xwebd' ? '2' : '1';
+        var sourceNum = getDeviceLogSourceNum(source);
         var r = await api('/api/logs/clean?source=' + sourceNum, { method: 'POST' });
         if (r.ok) {
             LOG[source].clearLine = -1;
             LOG[source].lastCount = 0;
             var container = $(getLogContainerId(source));
             if (container) container.innerHTML = '<div class="empty-state">日志已清理</div>';
-            toast((source === 'xwebd' ? '面板内核' : '语音助手') + '日志已清理', 'success');
+            var srcName = source === 'xwebd' ? '面板内核' : (source === 'launcher' ? '启动器' : '语音助手');
+            toast(srcName + '日志已清理', 'success');
         } else toast('清理失败', 'error');
     }
 }
@@ -3201,12 +3230,12 @@ function disconnectPanelSSE() {
 
 function connectDeviceSSE(source) {
     if (S.deviceSSE[source]) return;
-    var sourceNum = source === 'xwebd' ? '2' : '1';
+    var sourceNum = getDeviceLogSourceNum(source);
     try {
         var es = new EventSource('/api/device/logs/stream?source=' + sourceNum);
         S.deviceSSE[source] = es;
         es.onmessage = function(e) {
-            var autoEl = source === 'xwebd' ? $('autoRefreshXwebd') : $('autoRefreshAssistant');
+            var autoEl = $(getDeviceLogAutoRefreshId(source));
             if (!autoEl || !autoEl.checked) return;
             try {
                 var data = JSON.parse(e.data);
