@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <ctype.h>
@@ -15,6 +16,10 @@
 #include <sys/mman.h>
 #include <sys/mount.h>
 #include <sys/ioctl.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <netinet/in.h>
+#include <netdb.h>
 #include <linux/input.h>
 #include <pthread.h>
 #include <dlfcn.h>
@@ -38,7 +43,7 @@ extern int applib_unregister_app(const char *appname);
 #define SUBTITLE_MAX 240
 #define SUB_PX_DEFAULT 24
 #define BG_DIR "/var/upgrade/background"
-#define STUB_VERSION "2.3.47"
+#define STUB_VERSION "2.3.48"
 #define DASH_SHOW_SUBTITLE 0 /* 卡片式 dashboard 暂隐藏语音助手播报字幕；改 1 恢复居中字幕胶囊 */ /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
@@ -2425,6 +2430,13 @@ static int g_set_bl_minus_x0=0, g_set_bl_minus_y0=0, g_set_bl_minus_x1=0, g_set_
 static int g_set_bl_plus_x0=0,  g_set_bl_plus_y0=0,  g_set_bl_plus_x1=0,  g_set_bl_plus_y1=0;
 static int g_set_vol = -1;  /* 当前系统音量 0..40，从 sair_config.json 读 */
 static int g_set_bl = -1;   /* 当前亮度，从 bl_get() 读 */
+
+/* T5.34 日期与时间子页热区 */
+static int g_tp_plus_x0[5], g_tp_plus_y0[5], g_tp_plus_x1[5], g_tp_plus_y1[5];
+static int g_tp_minus_x0[5], g_tp_minus_y0[5], g_tp_minus_x1[5], g_tp_minus_y1[5];
+static int g_tp_sync_x0=0, g_tp_sync_y0=0, g_tp_sync_x1=0, g_tp_sync_y1=0;
+static int g_tp_save_x0=0, g_tp_save_y0=0, g_tp_save_x1=0, g_tp_save_y1=0;
+static int g_tp_back_x0=0, g_tp_back_y0=0, g_tp_back_x1=0, g_tp_back_y1=0;
 static uint64_t g_vol_cmd_ms = 0;      /* 最近一次音量命令时刻：落地保护窗口用 */
 static uint64_t g_vol_last_poll_ms = 0; /* 上次回读权威源时刻 */
 
@@ -2485,6 +2497,170 @@ static int g_kb_key_n = 0;
 #define KB_FN_OK    0x86
 #define KB_FN_BACK  0x87
 #define KB_FN_EYE   0x88
+
+/* ---- T5.34 日期与时间：HTTP Date 对时 + 写回 RTC ----
+ * 参照 zhiban-ui/src/main.c time_sync_worker（同硬件真机验证）：
+ *   1) 内核 RTC 以「北京时间」语义存储，全局 TZ=UTC0，避免 libc 再做 +8h 双重偏移；
+ *   2) 向 www.baidu.com / cn.bing.com 发 HTTP HEAD，取 Date 头解析 UTC epoch；
+ *   3) clock_settime(CLOCK_REALTIME, t_utc + 28800) 后 hwclock -w 写回 RTC，
+ *      否则拆机/断电后 RTC 复位，重启又回到 2018-01-01。
+ * 手动设置与 MCP 接口写入同一套语义，保证设备各处时间显示一致。 */
+#define TIME_BJ_OFFSET 28800
+#define TIME_UNSET_EPOCH 1577836800LL  /* 2020-01-01 UTC：低于此视为 RTC 未对时 */
+static volatile int g_time_sync_busy = 0;
+static int g_time_sync_delay = 0;
+static char g_time_sync_result[64] = "";
+static uint64_t g_time_sync_done_ms = 0;
+static int g_time_edit_active = 0;
+static struct tm g_time_edit_tm;
+static char g_time_edit_msg[64] = "";
+
+static int time_parse_http_date(const char *hdr, time_t *out_utc)
+{
+    const char *p = strstr(hdr, "Date:");
+    if (!p) p = strstr(hdr, "date:");
+    if (!p) return -1;
+    int day = 0, year = 0, hh = 0, mm = 0, ss = 0;
+    char mstr[8] = {0};
+    if (sscanf(p, "%*[^,], %d %7s %d %d:%d:%d", &day, mstr, &year, &hh, &mm, &ss) != 6)
+        return -1;
+    static const char *mons[12] = {
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+        "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"
+    };
+    int mon = 0;
+    for (int i = 0; i < 12; i++) {
+        if (strcasecmp(mstr, mons[i]) == 0) { mon = i + 1; break; }
+    }
+    if (mon < 1 || mon > 12 || day < 1 || day > 31 || year < 2020) return -1;
+    int y = year - (mon <= 2);
+    int era = (y >= 0 ? y : y - 399) / 400;
+    int yoe = y - era * 400;
+    int doy = (153 * (mon + (mon > 2 ? -3 : 9)) + 2) / 5 + day - 1;
+    int doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    long long days = (long long)era * 146097LL + (long long)doe - 719468LL;
+    *out_utc = (time_t)(days * 86400LL + hh * 3600LL + mm * 60LL + ss);
+    return 0;
+}
+
+static int time_probe_http_date(const char *host, time_t *out_utc)
+{
+    struct hostent *he = gethostbyname(host);
+    if (!he || !he->h_addr_list || !he->h_addr_list[0]) return -1;
+    int sock = socket(AF_INET, SOCK_STREAM, 0);
+    if (sock < 0) return -1;
+    struct sockaddr_in sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sin_family = AF_INET;
+    sa.sin_port = htons(80);
+    memcpy(&sa.sin_addr, he->h_addr_list[0], sizeof(sa.sin_addr));
+    struct timeval tv = {2, 0};
+    setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+    if (connect(sock, (struct sockaddr *)&sa, sizeof(sa)) != 0) { close(sock); return -1; }
+    char req[160];
+    int rl = snprintf(req, sizeof(req),
+                      "HEAD / HTTP/1.0\r\nHost: %s\r\nConnection: close\r\n\r\n", host);
+    if (send(sock, req, (size_t)rl, 0) < 0) { close(sock); return -1; }
+    char hdr[1024];
+    int n = 0;
+    while (n < (int)sizeof(hdr) - 1) {
+        ssize_t r = recv(sock, hdr + n, (size_t)(sizeof(hdr) - 1 - n), 0);
+        if (r <= 0) break;
+        n += (int)r;
+        hdr[n] = '\0';
+        if (strstr(hdr, "\r\n\r\n")) break;
+    }
+    close(sock);
+    return (n > 0) ? time_parse_http_date(hdr, out_utc) : -1;
+}
+
+/* 写入内核时间（北京时间语义 epoch）并同步到硬件 RTC */
+static int time_apply_beijing(time_t t_bj)
+{
+    struct timespec ts;
+    ts.tv_sec = t_bj;
+    ts.tv_nsec = 0;
+    if (clock_settime(CLOCK_REALTIME, &ts) != 0) {
+        logmsg("time clock_settime failed errno=%d", errno);
+        return -1;
+    }
+    int r = system("hwclock -w >/dev/null 2>&1");
+    logmsg("time applied epoch=%lld hwclock_rc=%d", (long long)t_bj, r);
+    return 0;
+}
+
+/* 手动设置：输入北京时间各字段，按 TZ=UTC0 语义换算为内核 epoch */
+static int time_manual_apply(int y, int mon, int d, int h, int mi)
+{
+    if (y < 2020 || y > 2099 || mon < 1 || mon > 12 || d < 1 || d > 31 ||
+        h < 0 || h > 23 || mi < 0 || mi > 59) return -1;
+    struct tm tmv;
+    memset(&tmv, 0, sizeof(tmv));
+    tmv.tm_year = y - 1900; tmv.tm_mon = mon - 1; tmv.tm_mday = d;
+    tmv.tm_hour = h; tmv.tm_min = mi; tmv.tm_sec = 0;
+    tmv.tm_isdst = 0;
+    time_t t_bj = mktime(&tmv);
+    if (t_bj < 0) return -1;
+    return time_apply_beijing(t_bj);
+}
+
+static void *time_sync_worker(void *arg)
+{
+    (void)arg;
+    if (g_time_sync_delay > 0) { sleep(g_time_sync_delay); g_time_sync_delay = 0; }
+    time_t t_utc = 0;
+    if (time_probe_http_date("www.baidu.com", &t_utc) != 0 &&
+        time_probe_http_date("cn.bing.com", &t_utc) != 0) {
+        snprintf(g_time_sync_result, sizeof(g_time_sync_result), "同步失败 网络不可用");
+        logmsg("time sync fail: no http date");
+        g_time_sync_busy = 0;
+        g_time_sync_done_ms = mono_ms();
+        return NULL;
+    }
+    time_t t_bj = t_utc + TIME_BJ_OFFSET;
+    if (time_apply_beijing(t_bj) != 0) {
+        snprintf(g_time_sync_result, sizeof(g_time_sync_result), "同步失败 设置出错");
+    } else {
+        struct tm bj;
+        gmtime_r(&t_bj, &bj);
+        snprintf(g_time_sync_result, sizeof(g_time_sync_result),
+                 "同步成功 %02d-%02d %02d:%02d",
+                 bj.tm_mon + 1, bj.tm_mday, bj.tm_hour, bj.tm_min);
+        logmsg("time sync ok utc=%lld bj=%lld", (long long)t_utc, (long long)t_bj);
+    }
+    g_time_sync_busy = 0;
+    g_time_sync_done_ms = mono_ms();
+    snprintf(g_time_edit_msg, sizeof(g_time_edit_msg), "%s", g_time_sync_result);
+    if (g_time_edit_active) {
+        time_t now = time(NULL);
+        localtime_r(&now, &g_time_edit_tm);
+    }
+    g_tap_dirty = 1;
+    return NULL;
+}
+
+static void time_sync_start_ex(int delay_sec)
+{
+    if (g_time_sync_busy) return;
+    g_time_sync_delay = delay_sec > 0 ? delay_sec : 0;
+    g_time_sync_busy = 1;
+    snprintf(g_time_sync_result, sizeof(g_time_sync_result), "正在同步...");
+    pthread_t th;
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    if (pthread_create(&th, &attr, time_sync_worker, NULL) != 0) {
+        g_time_sync_busy = 0;
+        snprintf(g_time_sync_result, sizeof(g_time_sync_result), "同步失败 请重试");
+    }
+    pthread_attr_destroy(&attr);
+}
+
+static void time_sync_start(void)
+{
+    time_sync_start_ex(0);
+}
 
 /* 读 sair_config.json 的 "volume":N（stub 已有 status_volume，这里单独取整数值） */
 static int settings_read_volume(void)
@@ -2719,6 +2895,10 @@ static void settings_step_button(int x, int y, int w, int h, const char *label,
     dash_text_center(x + w / 2, y + (h - DASH_SMALL_H) / 2, label, ov_title(), 0);
 }
 
+static void time_page_open(void);
+static void time_page_draw(void);
+static void time_page_tap(int x, int y);
+
 static void settings_close(const char *why)
 {
     if (!g_settings_active) return;
@@ -2746,6 +2926,13 @@ static void settings_open(void)
 
 static void settings_tick(int key_activity)
 {
+    if (g_time_edit_active) {
+        if (key_activity) {
+            g_time_edit_active = 0;
+            settings_close("key-time");
+        }
+        return;
+    }
     if (!g_settings_active) return;
     /* 不设自动超时退出：仅短按 HOME / 返回触发关闭，避免停留阅读时被踢回 dashboard。
      * 音量权威源回读：sair 执行 set_config 后回写 sair_config.json 有延迟，
@@ -2831,14 +3018,21 @@ static void settings_draw(void)
     snprintf(line, sizeof(line), "IP %s  2.4G", g_wifi_dlg_ip[0] ? g_wifi_dlg_ip : "--");
     dash_tiny_text(gx + 70, gy + 52, line, MUTED);
 
-    /* 连接状态卡（只读） */
+    /* 日期与时间卡（T5.34：点击进入，支持手动设置与同步互联网时间） */
     g_set_other_x0 = ox;         g_set_other_y0 = gy;
     g_set_other_x1 = ox + cw;    g_set_other_y1 = gy + ch;
     settings_card(ox, gy, cw, ch, CARD, EDGE);
     dash_blit_rgba(g_dash_set_icons[1], DASH_SET_ICON_SZ, DASH_SET_ICON_SZ, ox + 12, gy + 22);
-    dash_text(ox + 70, gy + 14, "连接状态", INK, 0);
-    dash_tiny_text(ox + 70, gy + 52,
-                   g_wifi_dlg_ssid[0] ? "已连接 · 点 WiFi 卡管理" : "未连接 · 点 WiFi 卡配置", MUTED);
+    {
+        time_t tnow = time(NULL);
+        struct tm tmv;
+        localtime_r(&tnow, &tmv);
+        dash_text(ox + 70, gy + 14, "日期与时间", INK, 0);
+        snprintf(line, sizeof(line), "%04d-%02d-%02d %02d:%02d 同步/手动",
+                 tmv.tm_year + 1900, tmv.tm_mon + 1, tmv.tm_mday,
+                 tmv.tm_hour, tmv.tm_min);
+        dash_tiny_text(ox + 70, gy + 52, line, MUTED);
+    }
 
     /* 分区：声音与显示（S3 接线：音量/亮度 −+ 步进） */
     settings_section(212, "声音与显示");
@@ -2914,6 +3108,13 @@ static void settings_tap(int x, int y)
         logmsg("settings -> wifi subpage");
         return;
     }
+    /* T5.34：日期与时间卡 → 手动设置 / 同步互联网时间 */
+    if (x >= g_set_other_x0 && x <= g_set_other_x1 &&
+        y >= g_set_other_y0 && y <= g_set_other_y1) {
+        time_page_open();
+        logmsg("settings -> date/time subpage");
+        return;
+    }
     /* 外观主题卡（点击在 light 明亮插画 / dark 暗夜插画间切换，保持设置页不关） */
     if (x >= g_set_theme_x0 && x <= g_set_theme_x1 && y >= g_set_theme_y0 && y <= g_set_theme_y1) {
         settings_toggle_theme();
@@ -2942,6 +3143,153 @@ static void settings_tap(int x, int y)
         y >= g_set_bl_plus_y0 && y <= g_set_bl_plus_y1) {
         if (g_set_bl < 0) g_set_bl = bl_get();
         settings_set_brightness((g_set_bl < 0 ? 200 : g_set_bl) + 40);
+        return;
+    }
+}
+
+/* ---- T5.34 日期与时间子页：年/月/日/时/分步进 + 手动保存 + 同步互联网时间 ---- */
+static int time_days_in_month(int y, int m)
+{
+    static const int dm[12] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+    if (m < 1 || m > 12) return 31;
+    if (m == 2 && ((y % 4 == 0 && y % 100 != 0) || (y % 400 == 0))) return 29;
+    return dm[m - 1];
+}
+
+static void time_page_open(void)
+{
+    g_settings_active = 0;
+    g_settings_until_ms = 0;
+    g_native_dialog_active = 1;
+    g_time_edit_active = 1;
+    time_t now = time(NULL);
+    localtime_r(&now, &g_time_edit_tm);
+    snprintf(g_time_edit_msg, sizeof(g_time_edit_msg), "手动设置 或 同步互联网时间");
+    g_tap_dirty = 1;
+    logmsg("time page opened %04d-%02d-%02d %02d:%02d",
+           g_time_edit_tm.tm_year + 1900, g_time_edit_tm.tm_mon + 1,
+           g_time_edit_tm.tm_mday, g_time_edit_tm.tm_hour, g_time_edit_tm.tm_min);
+}
+
+static void time_page_close(const char *why)
+{
+    g_time_edit_active = 0;
+    g_settings_active = 1;
+    g_settings_page = 0;
+    g_settings_until_ms = mono_ms() + SETTINGS_MS;
+    g_native_dialog_active = 1;
+    g_tap_dirty = 1;
+    logmsg("time page close (%s)", why);
+}
+
+static void time_page_draw(void)
+{
+    overlay_bg_init(OVERLAY_BG_SETTINGS);
+    overlay_topbar("日期与时间", -1);
+    g_tp_back_x0 = 0; g_tp_back_y0 = 0; g_tp_back_x1 = 140; g_tp_back_y1 = 76;
+
+    const uint16_t CARD = g_pal.card, EDGE = g_pal.edge;
+    const uint16_t INK = g_pal.ink, MUTED = g_pal.muted, ACCENT = g_pal.accent;
+    char line[96];
+
+    /* 状态提示条：对时结果 / 保存结果 */
+    settings_card(24, 88, 752, 44, CARD, EDGE);
+    dash_tiny_center(400, 102, g_time_edit_msg, MUTED);
+
+    /* 当前编辑时间预览（北京时间） */
+    snprintf(line, sizeof(line), "%04d-%02d-%02d  %02d:%02d",
+             g_time_edit_tm.tm_year + 1900, g_time_edit_tm.tm_mon + 1,
+             g_time_edit_tm.tm_mday, g_time_edit_tm.tm_hour, g_time_edit_tm.tm_min);
+    settings_card(24, 142, 752, 54, CARD, EDGE);
+    dash_text_center(400, 159, line, ov_title(), 0);
+
+    /* 5 列步进：年 月 日 时 分 */
+    static const char *labels[5] = {"年", "月", "日", "时", "分"};
+    int vals[5] = {
+        g_time_edit_tm.tm_year + 1900, g_time_edit_tm.tm_mon + 1,
+        g_time_edit_tm.tm_mday, g_time_edit_tm.tm_hour, g_time_edit_tm.tm_min
+    };
+    for (int i = 0; i < 5; i++) {
+        int cx = 24 + i * 152;
+        settings_card(cx, 208, 144, 176, CARD, EDGE);
+        dash_text_center(cx + 72, 218, labels[i], MUTED, 0);
+        settings_step_button(cx + 40, 248, 64, 44, "+",
+                             &g_tp_plus_x0[i], &g_tp_plus_y0[i],
+                             &g_tp_plus_x1[i], &g_tp_plus_y1[i]);
+        if (i == 0) snprintf(line, sizeof(line), "%04d", vals[i]);
+        else snprintf(line, sizeof(line), "%02d", vals[i]);
+        dash_text_center(cx + 72, 306, line, INK, 0);
+        settings_step_button(cx + 40, 336, 64, 44, "-",
+                             &g_tp_minus_x0[i], &g_tp_minus_y0[i],
+                             &g_tp_minus_x1[i], &g_tp_minus_y1[i]);
+    }
+
+    overlay_btn(40, 404, 340, 52, g_time_sync_busy ? "同步中..." : "同步网络时间",
+                ACCENT, ov_white());
+    g_tp_sync_x0 = 32; g_tp_sync_y0 = 398; g_tp_sync_x1 = 388; g_tp_sync_y1 = 462;
+    overlay_btn(420, 404, 340, 52, "保存设置", EDGE, ov_title());
+    g_tp_save_x0 = 412; g_tp_save_y0 = 398; g_tp_save_x1 = 768; g_tp_save_y1 = 462;
+}
+
+static void time_page_tap(int x, int y)
+{
+    if (!g_time_edit_active) return;
+    g_tap_dirty = 1;
+    if (x >= g_tp_back_x0 && x <= g_tp_back_x1 && y >= g_tp_back_y0 && y <= g_tp_back_y1) {
+        time_page_close("back");
+        return;
+    }
+    for (int i = 0; i < 5; i++) {
+        int step = 0;
+        if (x >= g_tp_plus_x0[i] && x <= g_tp_plus_x1[i] &&
+            y >= g_tp_plus_y0[i] && y <= g_tp_plus_y1[i]) step = 1;
+        else if (x >= g_tp_minus_x0[i] && x <= g_tp_minus_x1[i] &&
+                 y >= g_tp_minus_y0[i] && y <= g_tp_minus_y1[i]) step = -1;
+        if (!step) continue;
+        int vals[5] = {
+            g_time_edit_tm.tm_year + 1900, g_time_edit_tm.tm_mon + 1,
+            g_time_edit_tm.tm_mday, g_time_edit_tm.tm_hour, g_time_edit_tm.tm_min
+        };
+        int mins[5] = {2020, 1, 1, 0, 0};
+        int maxs[5] = {2099, 12, 31, 23, 59};
+        vals[i] += step;
+        if (vals[i] > maxs[i]) vals[i] = mins[i];
+        if (vals[i] < mins[i]) vals[i] = maxs[i];
+        if (i == 2) {
+            int lim = time_days_in_month(vals[0], vals[1]);
+            if (vals[2] > lim) vals[2] = lim;
+        }
+        g_time_edit_tm.tm_year = vals[0] - 1900;
+        g_time_edit_tm.tm_mon  = vals[1] - 1;
+        g_time_edit_tm.tm_mday = vals[2];
+        g_time_edit_tm.tm_hour = vals[3];
+        g_time_edit_tm.tm_min  = vals[4];
+        g_time_edit_tm.tm_sec  = 0;
+        snprintf(g_time_edit_msg, sizeof(g_time_edit_msg), "请点保存设置");
+        return;
+    }
+    if (x >= g_tp_sync_x0 && x <= g_tp_sync_x1 &&
+        y >= g_tp_sync_y0 && y <= g_tp_sync_y1) {
+        time_sync_start();
+        snprintf(g_time_edit_msg, sizeof(g_time_edit_msg), "正在同步互联网时间");
+        return;
+    }
+    if (x >= g_tp_save_x0 && x <= g_tp_save_x1 &&
+        y >= g_tp_save_y0 && y <= g_tp_save_y1) {
+        int yv = g_time_edit_tm.tm_year + 1900;
+        int mv = g_time_edit_tm.tm_mon + 1;
+        int dv = g_time_edit_tm.tm_mday;
+        int lim = time_days_in_month(yv, mv);
+        if (dv > lim) dv = lim;
+        if (time_manual_apply(yv, mv, dv, g_time_edit_tm.tm_hour, g_time_edit_tm.tm_min) == 0) {
+            snprintf(g_time_edit_msg, sizeof(g_time_edit_msg), "已保存 时间写入RTC");
+            time_t now = time(NULL);
+            localtime_r(&now, &g_time_edit_tm);
+            logmsg("time manual set %04d-%02d-%02d %02d:%02d",
+                   yv, mv, dv, g_time_edit_tm.tm_hour, g_time_edit_tm.tm_min);
+        } else {
+            snprintf(g_time_edit_msg, sizeof(g_time_edit_msg), "保存失败 请重试");
+        }
         return;
     }
 }
@@ -3929,6 +4277,8 @@ static void wifi_hot_tap(int x, int y)
     if (g_lit_active) { g_key_evt = 0; lit_card_tap(x, y); return; }
     /* 查词结果卡已开：点击交给查词卡分发（美音/英音/关闭） */
     if (g_word_active) { g_key_evt = 0; word_card_tap(x, y); return; }
+    /* 日期与时间子页已开：所有点击交给时间页分发 */
+    if (g_time_edit_active) { g_key_evt = 0; time_page_tap(x, y); return; }
     /* 设置中心已开：所有点击交给设置页分发（返回 / WiFi 卡） */
     if (g_settings_active) { g_key_evt = 0; settings_tap(x, y); return; }
     /* WiFi 子页已开：点击交给页面状态机（键盘/列表/按钮）；本次输入已消费，
@@ -4765,6 +5115,16 @@ static void fx_event_poll(void)
     } else if (strcmp(ev, "settings") == 0) {
         logmsg("settings requested via fx_event");
         settings_open(); /* 面板/ADB 可稳定触发设置中心，便于自动化与无障碍入口 */
+    } else if (strcmp(ev, "time_sync") == 0) {
+        logmsg("time sync requested via fx_event");
+        time_sync_start();
+    } else if (strcmp(ev, "time_set") == 0) {
+        int yv = 0, mv = 0, dv = 0, hh = 0, mi = 0;
+        if (sscanf(line, "%23s %llu %d %d %d %d %d", ev, &ts, &yv, &mv, &dv, &hh, &mi) == 7) {
+            int r = time_manual_apply(yv, mv, dv, hh, mi);
+            logmsg("time_set via fx_event %04d-%02d-%02d %02d:%02d ret=%d",
+                   yv, mv, dv, hh, mi, r);
+        }
     } else if (strcmp(ev, "word") == 0) {
         /* T5.12-P2：sair 转发的查词 ASR 事件 "word <ts> <word>"，本阶段先打通通道 */
         char w[40] = "";
@@ -6195,6 +6555,11 @@ static void draw_ui(void)
         word_card_draw();
         goto present_osd;
     }
+    if (g_time_edit_active) {
+        gb_ensure(16);
+        time_page_draw();
+        goto present_osd;
+    }
     if (g_settings_active) {
         gb_ensure(16);
         settings_draw();
@@ -6396,6 +6761,13 @@ static void *ui_thread(void *arg)
         top_touch_poll();                 /* 熄屏顶部触摸区：点亮 + 唤醒助手 + HOME 长按 */
         wifi_entry_tick();                /* HOME 长按 0.5s → 设置中心 */
         fx_event_poll();                  /* T5.8: 唤醒/关机音效事件 + WiFi 弹窗触发 */
+        /* T5.34: RTC 未对时时每分钟重试网络对时，联网即自动恢复日期时间 */
+        if ((ticks % 1800) == 0 && !g_time_sync_busy &&
+            time(NULL) < (time_t)TIME_UNSET_EPOCH &&
+            mono_ms() - g_time_sync_done_ms > 60000) {
+            logmsg("rtc still unset, retry time sync");
+            time_sync_start_ex(0);
+        }
         power_key_poll();                 /* T5.8: 物理电源键长按触发关机音效/动画 */
         int vol_evt = g_vol_evt; /* 仅新音量事件算操作，OSD 到期不算 */
         g_vol_evt = 0;
@@ -6539,6 +6911,9 @@ int main(int argc, char **argv)
             close(vfd);
         }
     }
+    /* T5.34: 内核 RTC 存北京时间，TZ=UTC0 避免 libc 再做 +8h 偏移（与 zhiban-ui 一致） */
+    setenv("TZ", "UTC0", 1);
+    tzset();
     srand((unsigned)time(NULL) ^ ((unsigned)getpid() << 8));
     logmsg("boot pid=%d ver=%s argc=%d name=%s argv0=%s", (int)getpid(), STUB_VERSION, argc, name, argc > 0 ? argv[0] : "(null)");
     mkdir("/dev/mqueue", 0755);
@@ -6570,6 +6945,11 @@ int main(int argc, char **argv)
     int tr = pthread_create(&th, &attr, ui_thread, NULL);
     pthread_attr_destroy(&attr);
     logmsg("ui thread create=%d", tr);
+    /* T5.34: 拆机/断电后 RTC 复位（时间回到 2018），联网开机 6s 后自动对时并写回 RTC */
+    if (time(NULL) < (time_t)TIME_UNSET_EPOCH) {
+        logmsg("rtc looks unset, auto time sync in 6s");
+        time_sync_start_ex(6);
+    }
 
     int ur = applib_unregister_app(name);
     logmsg("pre applib_unregister_app(%s)=%d errno=%d", name, ur, errno);

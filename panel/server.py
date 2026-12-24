@@ -15,6 +15,8 @@ server.py — Panel HTTP 服务器
 
 import json
 import logging
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 import os
 import re
 import hashlib
@@ -771,6 +773,103 @@ def _api_reboot(handler, xwebd, body, query):
 def _api_poweroff(handler, xwebd, body, query):
     logger.warning("关机")
     return xwebd._request("POST", "/api/poweroff")
+
+
+# ---- T5.34 设备日期时间接口（MCP / 面板 / 外部脚本统一入口）----
+# 设备内核 RTC 存「北京时间」语义，TZ=UTC0；设置后必须 hwclock -w 写回 RTC，
+# 否则拆机/断电后 RTC 复位会回到 2018-01-01。走 ADB，不依赖 xwebd 版本。
+TIME_BJ_OFFSET = 28800
+
+
+def _adb_shell_device(cmd, timeout=10):
+    adb = _find_adb()
+    if not adb:
+        return None, "ADB 不可用"
+    try:
+        devices = detect_devices()
+    except Exception as e:
+        return None, f"ADB 检测失败: {e}"
+    if not devices:
+        return None, "未检测到 ADB 设备"
+    args = [adb]
+    serial = devices[0].get("serial")
+    if serial:
+        args += ["-s", serial]
+    args += ["shell", cmd]
+    try:
+        p = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
+        out = (p.stdout or "").strip()
+        err = (p.stderr or "").strip()
+        if p.returncode != 0:
+            return None, err or out or f"adb exit {p.returncode}"
+        return out, None
+    except Exception as e:
+        return None, str(e)
+
+
+def _fetch_internet_utc(timeout=3):
+    """从 HTTP Date 响应头取权威 UTC epoch（设备同款时间源）"""
+    for url in ("http://www.baidu.com", "http://cn.bing.com"):
+        try:
+            req = Request(url, method="HEAD", headers={"User-Agent": "zhiban-time-sync"})
+            with urlopen(req, timeout=timeout) as resp:
+                ds = resp.headers.get("Date")
+                if ds:
+                    dt = parsedate_to_datetime(ds)
+                    if dt.tzinfo is None:
+                        dt = dt.replace(tzinfo=timezone.utc)
+                    return int(dt.timestamp())
+        except Exception as e:
+            logger.debug("时间源 %s 不可用: %s", url, e)
+    return None
+
+
+@_api_route("GET", "/api/time")
+def _api_get_time(handler, xwebd, body, query):
+    out, err = _adb_shell_device('date "+%Y-%m-%d %H:%M:%S" && hwclock -r')
+    if err:
+        return {"ok": False, "error": err}, 503
+    lines = [l.strip() for l in out.splitlines() if l.strip()]
+    return {
+        "ok": True,
+        "datetime": lines[0] if lines else "",
+        "rtc": lines[1] if len(lines) > 1 else "",
+        "timezone": "Asia/Shanghai (kernel RTC stores Beijing time, TZ=UTC0)",
+    }
+
+
+@_api_route("POST", "/api/time")
+def _api_post_time(handler, xwebd, body, query):
+    body = body or {}
+    action = body.get("action") or ("set" if body.get("datetime") else "sync")
+    if action == "sync":
+        t_utc = _fetch_internet_utc()
+        if t_utc is None:
+            return {"ok": False, "error": "无法连接互联网时间服务器"}, 502
+        bj = datetime.fromtimestamp(t_utc + TIME_BJ_OFFSET, tz=timezone.utc)
+        dt_str = bj.strftime("%Y-%m-%d %H:%M:%S")
+    elif action == "set":
+        dt_str = str(body.get("datetime", "")).strip().replace("T", " ")
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}(:\d{2})?", dt_str):
+            return {"ok": False, "error": "datetime 格式须为 YYYY-MM-DD HH:MM:SS"}, 400
+        if len(dt_str) == 16:
+            dt_str += ":00"
+        try:
+            parsed = datetime.strptime(dt_str, "%Y-%m-%d %H:%M:%S")
+        except ValueError:
+            return {"ok": False, "error": "日期时间无效"}, 400
+        if not (2020 <= parsed.year <= 2099):
+            return {"ok": False, "error": "年份须在 2020-2099 之间"}, 400
+    else:
+        return {"ok": False, "error": "action 须为 sync 或 set"}, 400
+
+    out, err = _adb_shell_device(
+        f'date -s "{dt_str}" && hwclock -w && date "+%Y-%m-%d %H:%M:%S"')
+    if err:
+        return {"ok": False, "error": err}, 503
+    actual = out.splitlines()[-1].strip() if out else dt_str
+    logger.info("设备时间设置 source=%s requested=%s actual=%s", action, dt_str, actual)
+    return {"ok": True, "action": action, "requested": dt_str, "datetime": actual}
 
 
 @_api_route("POST", "/api/assistant/upgrade")

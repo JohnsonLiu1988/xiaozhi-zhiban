@@ -32,10 +32,12 @@ SMALL_CP = list(range(32, 127)) + [ord(c) for c in dict.fromkeys(
     "上一个下一个动态笔顺单步拼读整字笔画动态笔顺中单步书写中拼读发音中红色为笔顺点拼读听声母韵母整字整体认读字形数据不可用"
     "（）：，「」择添"
     # T5.18 识字字库列表与拼音搜索
-    "库列表搜索清空第共匹找页")]
+    "库列表搜索清空第共匹找页"
+    # T5.34 日期与时间设置（手动设置 / 网络对时）
+    "期年间同步取消耗对互联校")]
 SET_ICON_SZ = 48
 SET_ICON_KINDS = ("wifi", "status", "volume", "bright", "theme", "about")
-TITLE_CHARS = "设置查单词识字"
+TITLE_CHARS = "设置查单词识字日期时间"
 TITLE_W, TITLE_H = 36, 36
 TW, TH = 12, 14  # 紧凑抗锯齿字形（设置页次级信息行）
 BIG_CP = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz'-"

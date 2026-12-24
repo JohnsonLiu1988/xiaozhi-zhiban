@@ -16,11 +16,17 @@
 #include "plog.h"
 #include "xiaozhi_config.h"
 #include <string.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <dlfcn.h>
 #include <dirent.h>
 #include <sys/stat.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <netinet/in.h>
+#include <netdb.h>
+#include <time.h>
 #include <unistd.h>
 #include <fcntl.h>
 #include <linux/input.h>
@@ -309,6 +315,149 @@ static int inject_key_repeat(int key_code, int count)
     return 0;
 }
 
+/* ---- T5.34 设备端 MCP 时间工具（与 launcher 设置页共用同一套 RTC 约定）----
+ * 内核 RTC 存「北京时间」语义 epoch，TZ=UTC0；HTTP Date 取 UTC 后 +28800，
+ * clock_settime 后再 hwclock -w 写回 RTC，避免拆机/断电后时间回到 2018。
+ * 参照 zhiban-ui/src/main.c time_sync_worker（同硬件真机验证）。 */
+#define MCP_TIME_BJ_OFFSET 28800
+
+static time_t mcp_civil_to_epoch(int y, int m, int d, int hh, int mi, int ss)
+{
+    int yy = y - (m <= 2);
+    int era = (yy >= 0 ? yy : yy - 399) / 400;
+    int yoe = yy - era * 400;
+    int doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+    int doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    long long days = (long long)era * 146097LL + doe - 719468LL;
+    return (time_t)(days * 86400LL + hh * 3600LL + mi * 60LL + ss);
+}
+
+static int mcp_month_index(const char *s)
+{
+    static const char *mons[12] = {
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+        "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"
+    };
+    for (int i = 0; i < 12; i++)
+    {
+        int ok = 1;
+        for (int j = 0; j < 3; j++)
+        {
+            char a = s[j], b = mons[i][j];
+            if (a >= 'a' && a <= 'z') a = (char)(a - 32);
+            if (a != b) { ok = 0; break; }
+        }
+        if (ok) return i + 1;
+    }
+    return 0;
+}
+
+static int mcp_parse_http_date(const char *hdr, time_t *out_utc)
+{
+    const char *p = (const char *)memmem(hdr, strlen(hdr), "Date:", 5);
+    if (!p) return -1;
+    int day = 0, year = 0, hh = 0, mm = 0, ss = 0;
+    char mstr[8] = {0};
+    if (sscanf(p, "%*[^,], %d %7s %d %d:%d:%d", &day, mstr, &year, &hh, &mm, &ss) != 6)
+        return -1;
+    int mon = mcp_month_index(mstr);
+    if (mon < 1 || day < 1 || day > 31 || year < 2020) return -1;
+    *out_utc = mcp_civil_to_epoch(year, mon, day, hh, mm, ss);
+    return 0;
+}
+
+static int mcp_probe_http_date(const char *host, time_t *out_utc)
+{
+    struct hostent *he = gethostbyname(host);
+    if (!he || !he->h_addr_list || !he->h_addr_list[0]) return -1;
+    int sock = socket(AF_INET, SOCK_STREAM, 0);
+    if (sock < 0) return -1;
+    struct sockaddr_in sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sin_family = AF_INET;
+    sa.sin_port = htons(80);
+    memcpy(&sa.sin_addr, he->h_addr_list[0], sizeof(sa.sin_addr));
+    struct timeval tv = {2, 0};
+    setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+    if (connect(sock, (struct sockaddr *)&sa, sizeof(sa)) != 0) { close(sock); return -1; }
+    char req[160];
+    int rl = snprintf(req, sizeof(req),
+                      "HEAD / HTTP/1.0\r\nHost: %s\r\nConnection: close\r\n\r\n", host);
+    if (send(sock, req, (size_t)rl, 0) < 0) { close(sock); return -1; }
+    char hdr[1024];
+    int n = 0;
+    while (n < (int)sizeof(hdr) - 1)
+    {
+        ssize_t r = recv(sock, hdr + n, (size_t)(sizeof(hdr) - 1 - n), 0);
+        if (r <= 0) break;
+        n += (int)r;
+        hdr[n] = '\0';
+        if (strstr(hdr, "\r\n\r\n")) break;
+    }
+    close(sock);
+    return (n > 0) ? mcp_parse_http_date(hdr, out_utc) : -1;
+}
+
+static int mcp_apply_beijing(time_t t_bj)
+{
+    struct timespec ts;
+    ts.tv_sec = t_bj;
+    ts.tv_nsec = 0;
+    if (clock_settime(CLOCK_REALTIME, &ts) != 0)
+    {
+        PLOG_E("MCP", "clock_settime failed errno=%d", errno);
+        return -1;
+    }
+    int r = system("hwclock -w >/dev/null 2>&1");
+    PLOG_I("MCP", "time applied epoch=%lld hwclock_rc=%d", (long long)t_bj, r);
+    return 0;
+}
+
+static int mcp_sync_network_time(char *result, int size)
+{
+    time_t t_utc = 0;
+    if (mcp_probe_http_date("www.baidu.com", &t_utc) != 0 &&
+        mcp_probe_http_date("cn.bing.com", &t_utc) != 0)
+    {
+        snprintf(result, size, "同步失败：无法连接互联网时间服务器");
+        return -1;
+    }
+    time_t t_bj = t_utc + MCP_TIME_BJ_OFFSET;
+    if (mcp_apply_beijing(t_bj) != 0)
+    {
+        snprintf(result, size, "同步失败：设置系统时间出错");
+        return -1;
+    }
+    struct tm bj;
+    gmtime_r(&t_bj, &bj);
+    snprintf(result, size, "时间已同步：%04d-%02d-%02d %02d:%02d",
+             bj.tm_year + 1900, bj.tm_mon + 1, bj.tm_mday, bj.tm_hour, bj.tm_min);
+    PLOG_I("MCP", "sync_time ok utc=%lld bj=%lld", (long long)t_utc, (long long)t_bj);
+    return 0;
+}
+
+static int mcp_manual_set_time(int y, int m, int d, int hh, int mi, int ss,
+                               char *result, int size)
+{
+    if (y < 2020 || y > 2099 || m < 1 || m > 12 || d < 1 || d > 31 ||
+        hh < 0 || hh > 23 || mi < 0 || mi > 59 || ss < 0 || ss > 59)
+    {
+        snprintf(result, size, "时间格式或范围无效，请用 YYYY-MM-DD HH:MM:SS");
+        return -1;
+    }
+    time_t t_bj = mcp_civil_to_epoch(y, m, d, hh, mi, ss);
+    if (mcp_apply_beijing(t_bj) != 0)
+    {
+        snprintf(result, size, "设置时间失败");
+        return -1;
+    }
+    snprintf(result, size, "时间已设置为：%04d-%02d-%02d %02d:%02d:%02d",
+             y, m, d, hh, mi, ss);
+    PLOG_I("MCP", "set_time %04d-%02d-%02d %02d:%02d:%02d", y, m, d, hh, mi, ss);
+    return 0;
+}
+
 static int exec_tool(mcp_handler_t *mcp, const char *name, const char *args_json, size_t args_len, char *result, int result_size)
 {
     /* 获取设备状态：音量、亮度、充电状态、电池、CPU负载、内存 */
@@ -505,6 +654,59 @@ static int exec_tool(mcp_handler_t *mcp, const char *name, const char *args_json
         snprintf(result, result_size, "screen-off idle seconds = %d%s",
                  sec, sec > 0 ? "" : " (disabled)");
         PLOG_I("MCP", "screen_off_set(%d)", sec);
+        return 0;
+    }
+
+    /* T5.34: 查询设备当前日期时间（北京时间） */
+    if (strcmp(name, "self.get_time") == 0)
+    {
+        time_t now = time(NULL);
+        struct tm tmv;
+        gmtime_r(&now, &tmv);
+        static const char *wk[7] = {"周日", "周一", "周二", "周三", "周四", "周五", "周六"};
+        snprintf(result, result_size, "%04d-%02d-%02d %02d:%02d:%02d %s",
+                 tmv.tm_year + 1900, tmv.tm_mon + 1, tmv.tm_mday,
+                 tmv.tm_hour, tmv.tm_min, tmv.tm_sec,
+                 wk[tmv.tm_wday & 7]);
+        return 0;
+    }
+
+    /* T5.34: 同步互联网时间并写回 RTC */
+    if (strcmp(name, "self.sync_time") == 0)
+    {
+        mcp_sync_network_time(result, result_size);
+        return 0;
+    }
+
+    /* T5.34: 手动设置日期时间，兼容 "self.set_time YYYY-MM-DD HH:MM:SS" 与 arguments */
+    if (strcmp(name, "self.set_time") == 0 ||
+        strncmp(name, "self.set_time ", 14) == 0)
+    {
+        int y = 0, m = 0, d = 0, hh = 0, mi = 0, ss = 0;
+        char dt[64] = "";
+        if (name[13] == ' ')
+        {
+            snprintf(dt, sizeof(dt), "%s", name + 14);
+        }
+        else if (args_json && args_len > 0)
+        {
+            find_string(args_json, args_len, "datetime", dt, sizeof(dt));
+            if (!dt[0])
+            {
+                y = find_int(args_json, args_len, "year", 0);
+                m = find_int(args_json, args_len, "month", 0);
+                d = find_int(args_json, args_len, "day", 0);
+                hh = find_int(args_json, args_len, "hour", 0);
+                mi = find_int(args_json, args_len, "minute", 0);
+                ss = find_int(args_json, args_len, "second", 0);
+            }
+        }
+        if (dt[0])
+        {
+            if (sscanf(dt, "%d-%d-%d %d:%d:%d", &y, &m, &d, &hh, &mi, &ss) < 5)
+                sscanf(dt, "%d-%d-%dT%d:%d:%d", &y, &m, &d, &hh, &mi, &ss);
+        }
+        mcp_manual_set_time(y, m, d, hh, mi, ss, result, result_size);
         return 0;
     }
 
@@ -730,7 +932,10 @@ void mcp_handler_process_message(mcp_handler_t *mcp, const char *json, size_t le
                                  "{\"name\":\"self.limit_delay\",\"description\":\"Extend usage N minutes, needs parent enable. 延长时间/再玩N分钟. Append minutes: self.limit_delay 10\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},"
                                  "{\"name\":\"self.screen_off_now\",\"description\":\"Turn off screen now, voice chat continues. 关屏幕/息屏. Touch wakes screen.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},"
                                  "{\"name\":\"self.screen_on_now\",\"description\":\"Turn the screen back on after it was turned off. Use when user says 亮屏/打开屏幕/把屏幕点亮.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},"
-                                 "{\"name\":\"self.poweroff\",\"description\":\"Shut down device with native animation, for 关机/关闭/不玩了/睡觉. NOT for 重启 (use self.reboot).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}},\"annotations\":{\"audience\":[\"user\"]}}"
+                                 "{\"name\":\"self.poweroff\",\"description\":\"Shut down device with native animation, for 关机/关闭/不玩了/睡觉. NOT for 重启 (use self.reboot).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}},\"annotations\":{\"audience\":[\"user\"]}},"
+                                 "{\"name\":\"self.get_time\",\"description\":\"Get current device date and time (Beijing time). 现在几点/今天几号/查时间\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},"
+                                 "{\"name\":\"self.sync_time\",\"description\":\"Sync device date and time from internet and write to RTC. 同步网络时间/校准时间/对时/时间不对\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},"
+                                 "{\"name\":\"self.set_time\",\"description\":\"Manually set device date and time (Beijing time). 设置时间/把时间调到. Pass datetime as YYYY-MM-DD HH:MM:SS\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"datetime\":{\"type\":\"string\",\"description\":\"YYYY-MM-DD HH:MM:SS\"}},\"required\":[\"datetime\"]}}"
                                  "]}}}",
                                  (long long)id);
                 if (n >= (int)sizeof(json) - 1)
