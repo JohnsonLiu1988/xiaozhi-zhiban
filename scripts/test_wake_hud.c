@@ -87,15 +87,15 @@ int main(void)
         "[19:00:00][I][STATE] Idle: 等待唤醒\n"
         "[19:00:01][I][STATE] DEBUG: precache排空完成, 发送了3帧\n"
         "[19:00:02][I][STATE] 唤醒冷却完成 (1519ms), 启动唤醒检测\n"
-        "[19:00:03][S][STATE] Connecting: 建立云端连接\n"
-        "[19:00:04][S][STATE] Listening: 等待用户语音\n";
+        "[19:00:03][I][STATE] Connecting: 建立云端连接\n"
+        "[19:00:04][I][STATE] Listening: 等待用户语音\n";
     CHECK(zb_sair_state_from_log(state_log, (int)strlen(state_log), out, sizeof(out)) &&
           strcmp(out, "STATE:LISTENING") == 0,
           "日志回退: 跳过诊断/中文行并取最后一个合法 [STATE]");
     {
         char nul_log[256];
         const char *head = "[19:00:00][I][STATE] Idle: 等待唤醒\n[19:00:01][I][CFG] ws_token=";
-        const char *tail = "[19:00:02][S][STATE] Speaking: 播放TTS语音\n";
+        const char *tail = "[19:00:02][I][STATE] Speaking: 播放TTS语音\n";
         size_t hl = strlen(head), tl = strlen(tail);
         memcpy(nul_log, head, hl);
         nul_log[hl] = '\0'; /* 历史坑: sair 写 ws_token 时的 NUL 截断 */

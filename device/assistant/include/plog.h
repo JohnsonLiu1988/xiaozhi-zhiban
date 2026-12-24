@@ -8,7 +8,6 @@
 #define PLOG_LEVEL_WARN  1
 #define PLOG_LEVEL_INFO  2
 #define PLOG_LEVEL_DEBUG 3
-#define PLOG_LEVEL_STATE (-1) /* T5.40: 状态广播，不受日志级别过滤（供 UI/面板读取） */
 
 #define PLOG_PATH_DEFAULT "/mnt/udisk/zhiban/logs/xiaozhi.log"
 
@@ -30,7 +29,6 @@ int plog_read_last_lines(char* buf, int buf_size, int max_lines);
 #define PLOG_W(tag, fmt, ...) plog_write(PLOG_LEVEL_WARN,  tag, fmt, ##__VA_ARGS__)
 #define PLOG_I(tag, fmt, ...) plog_write(PLOG_LEVEL_INFO,  tag, fmt, ##__VA_ARGS__)
 #define PLOG_D(tag, fmt, ...) plog_write(PLOG_LEVEL_DEBUG, tag, fmt, ##__VA_ARGS__)
-#define PLOG_STATE(tag, fmt, ...) plog_write(PLOG_LEVEL_STATE, tag, fmt, ##__VA_ARGS__)
 #define PLOG_FLUSH() plog_flush()
 
 #endif

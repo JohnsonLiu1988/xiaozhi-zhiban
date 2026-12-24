@@ -51,13 +51,15 @@ def run_static_guards():
 
     main_c = rd("device/assistant/src/main.c")
     plog_c = rd("device/assistant/src/plog.c")
+    plog_h = rd("device/assistant/include/plog.h")
     stub_c = rd("device/launcher-stub/launcher_stub.c")
     level_h = rd("device/common/zb_log_level.h")
     guards = [
-        ("sair 7 个状态转移均为 PLOG_STATE 强制输出",
-         all(f'PLOG_STATE("STATE", "{s}:' in main_c for s in
+        ("sair 7 个状态转移均为 PLOG_I（受日志级别过滤）",
+         all(f'PLOG_I("STATE", "{s}:' in main_c for s in
              ("Starting", "Activating", "Idle", "Connecting", "Listening", "Speaking", "Cleaning"))),
-        ("plog 过滤保留 PLOG_LEVEL_STATE 例外", "level != PLOG_LEVEL_STATE" in plog_c),
+        ("plog 无绕过级别过滤的 STATE 例外",
+         "PLOG_LEVEL_STATE" not in plog_c and "PLOG_LEVEL_STATE" not in plog_h),
         ("launcher_stub 主状态源为 /tmp/sair_status.json",
          'zb_sair_state_from_file("/tmp/sair_status.json"' in stub_c),
         ("唤醒动画 HUD 在 present_osd 处叠加",
@@ -224,6 +226,10 @@ def run_device(dev):
         check("D4 记录唤醒前 HUD 区域基线色", 0 <= base_active < 3000, f"baseline_active_px={base_active}")
 
         # ---- 第一轮：保持默认 ERROR 级别，验证动画不依赖日志级别 ----
+        try:
+            sair_n0 = int(adb(f"wc -l < {SAIR_LOG}").strip()) + 1
+        except ValueError:
+            sair_n0 = 1
         send_sair_cmd("wakeup")
         state = wait_until(active_state, timeout=25, step=0.5)
         check("D5 wakeup 触发状态转移", state is not None, (state or "").strip()[:100])
@@ -245,10 +251,11 @@ def run_device(dev):
             check("D6 默认 ERROR 下 HUD 状态色可见", False, "framebuffer 抓取失败")
             check("D7 声波动画帧间变化", False, "framebuffer 抓取失败")
 
-        state_lines = adb(f"grep -c '\\[S\\]\\[STATE\\]' {SAIR_LOG}")
-        check("D8 ERROR 级别下 [S][STATE] 状态行仍落盘",
-              state_lines.strip().isdigit() and int(state_lines.strip()) > 0,
-              f"count={state_lines.strip()}")
+        new_sair = adb(f"tail -n +{sair_n0} {SAIR_LOG}")
+        new_state_lines = [l for l in new_sair.splitlines() if "[STATE]" in l or "[S]" in l]
+        check("D8 ERROR 级别下 xiaozhi.log 无状态行新增",
+              len(new_state_lines) == 0,
+              f"new_lines={len(new_sair.splitlines())} state_hits={len(new_state_lines)}")
 
         send_sair_cmd("abort")
         idle = wait_until(lambda: ('"state":"Idle"' in adb(f"cat {STATUS_FILE}") or None),

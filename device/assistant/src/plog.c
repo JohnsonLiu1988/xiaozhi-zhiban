@@ -219,9 +219,7 @@ int plog_get_level(void)
  */
 void plog_vwrite(int level, const char *tag, const char *fmt, va_list ap)
 {
-    /* PLOG_LEVEL_STATE(-1) 为状态广播，任何日志级别下都必须落盘：
-     * launcher_stub 的唤醒动画与面板状态依赖 [STATE] 行，不能被 ERROR 默认级别吞掉 */
-    if (level != PLOG_LEVEL_STATE && level > g_plog_level)
+    if (level > g_plog_level)
         return;
     if (g_plog_fd < 0)
         return;
@@ -238,7 +236,6 @@ void plog_vwrite(int level, const char *tag, const char *fmt, va_list ap)
     len = snprintf(buf, sizeof(buf), "[%02d:%02d:%02d.%03d][%s][%s] ",
                    tm_buf.tm_hour, tm_buf.tm_min, tm_buf.tm_sec,
                    (int)(ts.tv_nsec / 1000000),
-                   (level == PLOG_LEVEL_STATE) ? "S" :
                    (level >= 0 && level <= 3) ? level_names[level] : "?",
                    tag ? tag : "");
 
@@ -270,9 +267,9 @@ void plog_vwrite(int level, const char *tag, const char *fmt, va_list ap)
             g_plog_size += w;
             g_plog_write_count++;
         }
-        if (level >= PLOG_LEVEL_WARN || level == PLOG_LEVEL_STATE)
+        if (level >= PLOG_LEVEL_WARN)
         {
-            fsync(g_plog_fd);              /* R-08: WARN/ERROR 与状态广播立即持久化 */
+            fsync(g_plog_fd);              /* R-08: WARN/ERROR 关键级立即持久化 */
             g_plog_write_count = 0;
             g_plog_last_sync = time(NULL);
         }
