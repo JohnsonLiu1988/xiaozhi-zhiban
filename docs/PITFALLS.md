@@ -327,6 +327,12 @@ struct input_event { struct { long tv_sec; long tv_usec; } time;
 - **字库覆盖**：`dash_assets.h` 是固定字符子集的编译进二进制字库，新增中文文案必须同步补 `scripts/gen_dash_assets.py` 的 `SMALL_CP` / `TITLE_CHARS` 并重生成，否则渲染为空格（首次验收「日期与 间」缺「时」即由此而来）。
 - **教训**：拆机/断电场景要同时验「系统时间」与 `hwclock -r` 与**重启后保持**三处；空间 <1 MB 的设备上 `adb push` 不是原子操作，先清可再生的日志/映射并检查 `df`，再停进程部署。
 
+### 4.21 T5.35 资源外置到 UDISK：挂载时序竞态与 VFAT 映射释放
+- **分区事实**：`/var/upgrade` = `/dev/nand0p5`（10MB VFAT，bind 到 `/usr/bin/launcher` 与 `/usr/bin/manager`），`/mnt/udisk` = `/dev/nand0p6`（57MB VFAT，持久、掉电不丢，真机写入探针重启后保留）；`/etc/init.d/rcS` 只在 `UPGRADE` 挂载失败时 `mkfs`，不会格式化 `UDISK`。`/mnt/card` 与 `/tmp` 才是易失的。
+- **时序坑（实测）**：`/mnt/udisk` 由原厂 manager 异步挂载，launcher 启动早期可能尚未挂载完成。2.3.50 在 `main()` 预热 `lit_load()/lit_stroke_load()/lit_audio_load()` 与 `gb_ensure(16)` 时走了 `/var/upgrade` 兜底路径，虽未白屏，但随后删除旧副本时这 4 个映射仍以 `(deleted)` 形态占着约 4.7MB VFAT 簇，`df` 只从 89% 降到 68%。**修复**：在 `bg_mkdir_if_card()` 与资源预加载前轮询等待 `access(RES_ROOT "/background/bg.bmp")` 与 `access(RES_ROOT "/data/glyphs.bin")` 最多 3s（15×200ms），2.3.51 重启后 `maps` 为 `udisk:10 old:0`，`/var/upgrade` 稳定 18%。
+- **部署顺序**：先 `cp -a` 资源到 udisk（保留 `/var/upgrade` 旧副本兜底）→ 部署新 launcher 并重启 → 确认 `background loaded /mnt/udisk/...` 与 `lit app opened` → 再删旧副本与根目录重复插件；一旦 udisk 未挂载，代码仍自动回退旧路径。
+- **日志契约**：`launcher_stub.log` / `health_stub.log` 已迁 `/mnt/udisk/zhiban/logs/`；`xiaozhi.log` / `xwebd.log` 仍留 `/var/upgrade`（xwebd `/api/logs` 与面板契约依赖），不在本轮迁移范围。
+
 ## 5. 待补充（后续任务踩坑请追加）
 
 - （暂无）
