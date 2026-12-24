@@ -38,7 +38,7 @@ extern int applib_unregister_app(const char *appname);
 #define SUBTITLE_MAX 240
 #define SUB_PX_DEFAULT 24
 #define BG_DIR "/var/upgrade/background"
-#define STUB_VERSION "2.3.45"
+#define STUB_VERSION "2.3.46"
 #define DASH_SHOW_SUBTITLE 0 /* 卡片式 dashboard 暂隐藏语音助手播报字幕；改 1 恢复居中字幕胶囊 */ /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
@@ -6044,7 +6044,7 @@ static void wake_hud_draw(void)
 
     int X = 180, Y = 148, W = 440, H = 184;
     uint16_t tint = g_ui_theme == 2 ? rgb565(10, 20, 36) : rgb565(255, 255, 255);
-    dash_card_panel(X, Y, W, H, 18, tint, g_ui_theme == 2 ? 245 : 248, col);
+    dash_card_panel(X, Y, W, H, 18, tint, 255, col);
     fb_rect(X + 18, Y + 18, W - 36, 4, col);
     int tw = (int)strlen(tip) / 3 * 16; /* 全中文 UTF-8，字库 16px */
     fb_subtitle(X + (W - tw) / 2, Y + 42, W - 40, 1, col, 16, tip);
