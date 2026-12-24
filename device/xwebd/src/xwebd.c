@@ -1906,13 +1906,23 @@ static int handle_post_assistant_uninstall(int fd, const char *body, const char 
     return 0;
 }
 
-/* T5.36: 同时截断 udisk 与旧路径的同名日志，避免迁移后旧文件残留占空间 */
+/* T5.36: 同时截断 udisk 与旧路径的同名日志，避免迁移后旧文件残留占空间。
+ * 使用 open(O_TRUNC) 而非 truncate()：实测 VFAT 上对自身 O_APPEND 打开的
+ * 日志文件 truncate() 可能不生效，O_TRUNC 稳定。 */
 static void zb_truncate_log_both(const char *name) {
     char p[256];
+    int fd;
     snprintf(p, sizeof(p), "%s/%s", ZB_LOG_DIR, name);
-    if (access(p, F_OK) == 0) truncate(p, 0);
+    fd = open(p, O_WRONLY | O_TRUNC);
+    if (fd >= 0) close(fd);
     snprintf(p, sizeof(p), "%s/%s", ZB_OLD_DIR, name);
-    if (access(p, F_OK) == 0) truncate(p, 0);
+    fd = open(p, O_WRONLY | O_TRUNC);
+    if (fd >= 0) close(fd);
+    if (strcmp(name, "xwebd.log") == 0) {
+        pthread_mutex_lock(&g_plog_mutex);
+        g_plog_size = 0;
+        pthread_mutex_unlock(&g_plog_mutex);
+    }
 }
 
 static int handle_post_assistant_logs_clear(int fd, const char *body, const char *query) {
@@ -1932,11 +1942,12 @@ static int handle_post_logs_clean(int fd, const char *body, const char *query) {
     }
 
     const char *names[] = {"", "sair", "xwebd"};
+    const char *files[] = {"", "xiaozhi.log", "xwebd.log"};
 
     if (source < 1 || source > 2)
         return send_error(fd, 400, "Invalid source (1=sair, 2=xwebd)");
 
-    zb_truncate_log_both(names[source]);
+    zb_truncate_log_both(files[source]);
     {
         char buf[64];
         snprintf(buf, sizeof(buf), "{\"ok\":true,\"source\":\"%s\"}", names[source]);
