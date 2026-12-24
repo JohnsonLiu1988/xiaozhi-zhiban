@@ -731,3 +731,16 @@ S1 绘制原语 ──▶ S2 设置中心 ──▶ S3 设置项接线 ──▶
 3. 在 `draw_ui()` 的 `present_osd:` 入口调用 `wake_hud_draw()`，与音量 OSD 共享 T5.26 的全页覆盖路径，dashboard 与识字/查词/设置/WiFi 全部生效；屏保分支 `goto present` 不显示。
 
 **验收（设备 2.3.46）**：抓帧 `docs/screenshots/T5.32-wake-hud.png`（dashboard 绿色 Listening 卡）与 `docs/screenshots/T5.32-wake-hud-lit.png`（识字页同样叠加），中文文案与 7 柱声波清晰、无背景文字透出；CI 51490902758 / 51491464857 / 51491879479，静态 17 PASS / 0 FAIL，crash 0，空间 96%（448.5 KB）。
+
+
+---
+
+## §T5.33 HOME 入口收敛：仅长按进入设置中心（2.3.47）
+
+**需求**：用户指出单击/双击 HOME 也能触发无线设置，与长按进设置中心存在操作冲突，希望只保留长按进入设置。
+
+**根因**：`key_activity_poll()` 保留着 T5.6 的双击逻辑——`sair` 每次 HOME 写入 `/tmp/key_activity "home <ts>"`，stub 在 1s 内收到第二次即调用 `wifi_dlg_open()`；而 `top_touch_poll()` + `wifi_entry_tick()` 同时监听 event2 key 102 长按 500ms 打开设置中心，两条入口并存易误触。
+
+**改动**：删除 `key_activity_poll()` 的双击分支与 `g_home_last_ms` 变量（及主循环中的清零行）；短按 HOME 只置 `g_key_evt=1` 用于关闭覆盖层/点亮，长按 0.5s 是唯一设置入口，无线设置通过设置中心「WiFi」卡进入。
+
+**验收（设备 2.3.47）**：连续两次短按 HOME 日志仅 `key activity (home)` + `tap redraw`，无 `wifi dialog opened by HOME double tap`；长按 0.8s 日志 `settings opened ssid=6-801 ...` + `settings opened by HOME long press`。CI 51494506287，静态 17 PASS / 0 FAIL，crash 0，空间 96%（404.5 KB）。
