@@ -38,7 +38,7 @@ extern int applib_unregister_app(const char *appname);
 #define SUBTITLE_MAX 240
 #define SUB_PX_DEFAULT 24
 #define BG_DIR "/var/upgrade/background"
-#define STUB_VERSION "2.3.43"
+#define STUB_VERSION "2.3.44"
 #define DASH_SHOW_SUBTITLE 0 /* 卡片式 dashboard 暂隐藏语音助手播报字幕；改 1 恢复居中字幕胶囊 */ /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
@@ -2390,33 +2390,6 @@ static int hud_tick(uint64_t now_ms)
         redraw = 1;
     }
     return redraw;
-}
-
-/* S4：声波画在语音状态卡右侧（卡 x=24..388, y=214..294），7 柱小声波 */
-static void hud_draw_wave(const char *st)
-{
-    if (!g_hud_active) return;
-    uint16_t col;
-    if (strcmp(st, "STATE:LISTENING") == 0)       col = rgb565(60, 230, 140);
-    else if (strcmp(st, "STATE:SPEAKING") == 0)   col = rgb565(210, 130, 255);
-    else if (strcmp(st, "STATE:CONNECTING") == 0) col = rgb565(80, 200, 255);
-    else                                          col = rgb565(80, 105, 140); /* 收尾 */
-
-    int fade = 100;
-    if (g_hud_hold_until_ms) {
-        uint64_t now = mono_ms();
-        fade = now < g_hud_hold_until_ms ? (int)((g_hud_hold_until_ms - now) * 100 / 2000) : 0;
-        if (fade < 0) fade = 0;
-    }
-
-    int step = 12, bw = 8, cy = 296; /* 语音卡 CY1=266 中心 */
-    int base_x = 280; /* 语音卡右侧 */
-    for (int i = 0; i < 7; i++) {
-        int p = (g_wave_phase + i * 2) % 10;
-        int amp = 3 + (p < 5 ? p * 2 : (9 - p) * 2); /* 3..11 */
-        if (fade < 100) amp = 3 + (amp - 3) * fade / 100;
-        fb_rect(base_x + i * step, cy - amp, bw, amp * 2, col);
-    }
 }
 
 /* ---- T5.8: 开机/关机动画 + 唤醒语音提示 ----
@@ -6042,6 +6015,50 @@ static void vol_osd_draw(void)
     if (fill_w > 0) fb_rect(bar_x, bar_y, fill_w, bar_h, 0x07FF);
 }
 
+static void dash_card_panel(int x, int y, int w, int h, int r,
+                            uint16_t tint, int a, uint16_t edge);
+
+/* T5.32: 语音唤醒动画 HUD —— 最小代价复用 hud_tick() 状态机与 g_wave_phase，
+ * 零新增磁盘资源；在 present_osd 处统一叠加到 dashboard 与全部覆盖层页面。 */
+static void wake_hud_draw(void)
+{
+    if (!g_fb || !g_hud_active) return;
+    uint16_t col;
+    const char *tip;
+    if (strcmp(g_hud_state, "STATE:LISTENING") == 0) {
+        col = rgb565(60, 230, 140); tip = "正在聆听，请说话";
+    } else if (strcmp(g_hud_state, "STATE:SPEAKING") == 0) {
+        col = rgb565(210, 130, 255); tip = "小智正在回答";
+    } else if (strcmp(g_hud_state, "STATE:CONNECTING") == 0) {
+        col = rgb565(80, 200, 255); tip = "正在连接小智";
+    } else {
+        col = rgb565(110, 130, 155); tip = "对话结束";
+    }
+
+    int fade = 100;
+    if (g_hud_hold_until_ms) {
+        uint64_t now = mono_ms();
+        fade = now < g_hud_hold_until_ms ? (int)((g_hud_hold_until_ms - now) * 100 / 2000) : 0;
+        if (fade < 0) fade = 0;
+    }
+
+    int X = 180, Y = 148, W = 440, H = 184;
+    uint16_t tint = g_ui_theme == 2 ? rgb565(10, 20, 36) : rgb565(255, 255, 255);
+    dash_card_panel(X, Y, W, H, 18, tint, g_ui_theme == 2 ? 215 : 225, col);
+    fb_rect(X + 18, Y + 18, W - 36, 4, col);
+    int tw = (int)strlen(tip) / 3 * 16; /* 全中文 UTF-8，字库 16px */
+    fb_subtitle(X + (W - tw) / 2, Y + 42, W - 40, 1, col, 16, tip);
+
+    int step = 22, bw = 14, wave_w = 7 * step - (step - bw);
+    int wx = X + (W - wave_w) / 2, cy = Y + 132;
+    for (int i = 0; i < 7; i++) {
+        int p = (g_wave_phase + i * 2) % 10;
+        int amp = 6 + (p < 5 ? p * 3 : (9 - p) * 3); /* 6..18 */
+        if (fade < 100) amp = 3 + (amp - 3) * fade / 100;
+        fb_rect(wx + i * step, cy - amp, bw, amp * 2, col);
+    }
+}
+
 /* T5.30: 状态胶囊内 20x20 动态 WiFi 图标（bars=0..3 按实际 RSSI 点亮弧数，断连画斜杠） */
 static void dash_wifi_icon(int x, int y, int bars, uint16_t col, uint16_t dim)
 {
@@ -6335,6 +6352,8 @@ static void draw_ui(void)
 #endif /* DASH_SHOW_SUBTITLE */
 
 present_osd:
+    /* T5.32: 语音唤醒动画（全页叠加，零新增资源，状态结束 2s 渐隐） */
+    wake_hud_draw();
     /* 音量 OSD（物理音量键/面板/语音调音量后显示约 2 秒） */
     vol_osd_draw();
 
