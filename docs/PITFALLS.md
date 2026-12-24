@@ -340,6 +340,14 @@ struct input_event { struct { long tv_sec; long tv_usec; } time;
 - **xwebd 日志清理的两个坑**：① `/api/logs/clean?source=1` 原来按 `names[1]="sair"` 拼成 `sair.log`，而真实文件名是 `xiaozhi.log`；现用独立 `files[] = {"", "xiaozhi.log", "xwebd.log"}` 映射。② 设备 busybox 无 `truncate` 命令，且 VFAT 上同进程另一个 `O_APPEND` fd 持有时外部 `truncate()`/`O_TRUNC` 会导致原 fd 后续写入不再落盘；改为清理自身 `xwebd.log` 前先 `close(g_plog_fd)`，再 `open(O_TRUNC)`，最后 `xlog_init(NULL)` 重开。sair 的 `xiaozhi.log` 由另一进程持有，外部 `O_TRUNC` 后仍可继续写。
 - **迁移与回退**：`launcher_stub.c` 的 `logs_migrate_once()` 在 udisk 就绪后把 `/var/upgrade` 旧日志追加到 `RES_ROOT/logs/` 并删除旧文件（实测自动迁移 5 个共 50KB）；`boot_watchdog.sh` 紧急回退与面板卸载/刷机接口同步清理新旧两处日志。最终 `/var/upgrade` 零 `.log` 文件，占用 17%（可用 8.3MB）。
 
+### 4.23 T5.37 三路日志级别统一默认 WARN 与持久化 ✅（2026-12-24，2.3.53）
+- **三处根因**：xwebd `g_plog_level` 硬编码 2(INFO)，`PUT /api/config` 只改内存，`save_persist_conf()` 不写 `log_level`；sair `plog.c` 默认 INFO 且 `main.c` 启动强制 `plog_set_level(PLOG_LEVEL_INFO)`，`set_config` 只写易失的 `/tmp/sair_config.json`；launcher_stub 的 `logmsg()` 完全无级别概念，所有 trace 无条件落盘。面板「恢复默认值」还把 xwebd/助手设成 DEBUG。
+- **统一方案**：新增 `device/common/zb_log_level.h`（ERROR=0 < WARN=1 < INFO=2 < DEBUG=3，默认 WARN；解析 DEBUG/INFO/WARN(WARNING)/ERROR 或 0-3；`zb_log_level_save()` 走 tmp+rename 原子写）。xwebd 级别写进 `xwebd_persist.conf`，启动时 `load_persist_conf()` 恢复；sair 级别写 `/var/upgrade/.sair_log_level`，`plog_init()` 加载，新增 `plog_set_level_persist()`，`main.c` 去掉启动强制 INFO（版本变更临时 DEBUG 后恢复 `prev_level`）；launcher_stub `logmsg()` 改为 `logmsg_lv()`+`LOG_E/W/I/D`，启动与 33Hz 主循环热重载 `/var/upgrade/.launcher_log_level`，输出带 `[E]/[W]/[I]/[D]`，与 `/api/logs` 的级别过滤格式对齐。三个持久文件均加入 `XWEBD_PROTECT_FILES`。
+- **面板与日志查看**：`GET/PUT /api/config`、`/api/xwebd/config` 透传 `launcher_log_level`；xwebd `/api/logs` 与 `/api/logs/clean` 增加 `source=3`（`launcher_stub.log`），面板新增「启动器」日志面板与「启动器日志级别」下拉，三路「恢复默认值」统一 WARN。
+- **CI 踩坑**：`handle_put_config()` 在第 643 行调用定义在第 1142 行的 `static void save_persist_conf()`，C 语言隐式声明后与 static 定义冲突导致编译失败（CI 51557830131）；补一条前向声明即修复（CI 51558069900 绿）。
+- **部署踩坑**：`cat tmp > launcher_new` 报 `Text file busy` 时，除了 `kill -9 resp/launcher`， patched manager 也会抢先重拉 launcher；实测应先确认 `pidof launcher` 为空（必要时重复 kill resp+launcher），再在同一条 `adb shell` 内立即 `cat >` 原地覆盖并 reboot。
+- **验收**：三路默认 WARN；设置 xwebd=INFO、sair=DEBUG、launcher=DEBUG 后重启全部保持，`launcher_stub.log` 出现 `[D]` 行；`/api/logs?source=3` 与 `clean?source=3` 正常；恢复 WARN 重启后 launcher 日志保持空（不写 INFO/DEBUG），`/var/upgrade` 17%、`/mnt/udisk` 13%。
+
 ## 5. 待补充（后续任务踩坑请追加）
 
 - （暂无）
