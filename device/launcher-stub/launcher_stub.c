@@ -134,8 +134,29 @@ static volatile sig_atomic_t g_hot_update_pending = 0;
 
 static void sigusr1_handler(int sig)
 {
+    /* get_msg 空闲阻塞约 30s，若仅置标志等主循环处理，热更新会延迟半分钟。
+     * 与 sair 的 cmd.json + SIGUSR1 + execvp 语义一致：收到 upgrade 命令时
+     * 在信号上下文直接 execv（open/read/close/strstr/unlink/execv/_exit 均为
+     * async-signal-safe），秒级完成、PID 不变、不重启设备。 */
+    int fd = open("/tmp/launcher_cmd.json", O_RDONLY);
+    if (fd >= 0) {
+        char buf[128];
+        ssize_t n = read(fd, buf, sizeof(buf) - 1);
+        close(fd);
+        if (n > 0) {
+            buf[n] = '\0';
+            if (strstr(buf, "upgrade")) {
+                unlink("/tmp/launcher_cmd.json");
+                unlink("/tmp/launcher_status.json");
+                for (int i = 3; i < 256; i++) close(i);
+                char *new_argv[] = { (char *)"/var/upgrade/launcher", NULL };
+                execv("/var/upgrade/launcher", new_argv);
+                _exit(1);
+            }
+        }
+    }
+    /* 非升级命令：applib 自身使用 SIGUSR1 驱动定时器，必须链式调用旧处理器 */
     g_hot_update_pending = 1;
-    /* applib 自身使用 SIGUSR1 驱动定时器，必须链式调用旧处理器 */
     if (g_old_sigusr1_sa.sa_handler &&
         g_old_sigusr1_sa.sa_handler != SIG_IGN &&
         g_old_sigusr1_sa.sa_handler != SIG_DFL)
