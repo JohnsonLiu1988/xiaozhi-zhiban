@@ -16,6 +16,7 @@
 #include "xwebd_config.h"
 #include "plugin_gateway.h"
 #include "zb_log_paths.h"
+#include "zb_log_level.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -84,7 +85,7 @@ static int g_persist_precache = 0;
 static char g_persist_custom_ws_url[512] = "";
 
 static int g_plog_fd = -1;
-static int g_plog_level = 2;
+static int g_plog_level = ZB_LL_DEFAULT; /* T5.37: 默认 WARN，启动时从 persist.conf 恢复 */
 static pthread_mutex_t g_plog_mutex = PTHREAD_MUTEX_INITIALIZER;
 static off_t g_plog_size = 0;
 static char g_plog_path[256] = XWEBD_LOG_PATH;
@@ -597,10 +598,12 @@ static int handle_get_version(int fd, const char *body, const char *query) {
 }
 
 static int handle_get_config(int fd, const char *body, const char *query) {
-    char buf[128];
-    snprintf(buf, sizeof(buf), "{\"upload_max_mb\":%d,\"log_level\":\"%s\"}",
-             g_upload_max_mb,
-             g_plog_level == 3 ? "DEBUG" : g_plog_level == 2 ? "INFO" : g_plog_level == 1 ? "WARN" : "ERROR");
+    char buf[192];
+    int launcher_level = zb_log_level_load(ZB_LAUNCHER_LOG_LEVEL_CONF, ZB_LL_DEFAULT);
+    snprintf(buf, sizeof(buf),
+             "{\"upload_max_mb\":%d,\"log_level\":\"%s\",\"launcher_log_level\":\"%s\"}",
+             g_upload_max_mb, zb_log_level_name(g_plog_level),
+             zb_log_level_name(launcher_level));
     return send_json(fd, 200, buf);
 }
 
@@ -609,7 +612,9 @@ static int handle_put_config(int fd, const char *body, const char *query) {
 
     int upload_mb = -1;
     char log_level[16] = {0};
+    char launcher_level[16] = {0};
     int has_changes = 0;
+    int need_save_persist = 0;
 
     if (parse_json_int(body, "upload_max_mb", &upload_mb) == 0) {
         if (upload_mb < 1 || upload_mb > 100) return send_error(fd, 400, "upload_max_mb must be 1-100");
@@ -617,17 +622,25 @@ static int handle_put_config(int fd, const char *body, const char *query) {
         has_changes = 1;
     }
     if (parse_json_str(body, "log_level", log_level, sizeof(log_level)) == 0) {
-        if (strcmp(log_level, "DEBUG") != 0 && strcmp(log_level, "INFO") != 0 &&
-            strcmp(log_level, "WARN") != 0 && strcmp(log_level, "ERROR") != 0)
+        int lvl = 0;
+        if (zb_log_level_parse(log_level, &lvl) != 0)
             return send_error(fd, 400, "Invalid log_level");
-        if (strcmp(log_level, "DEBUG") == 0) g_plog_level = 3;
-        else if (strcmp(log_level, "INFO") == 0) g_plog_level = 2;
-        else if (strcmp(log_level, "WARN") == 0) g_plog_level = 1;
-        else g_plog_level = 0;
+        g_plog_level = lvl;
+        has_changes = 1;
+        need_save_persist = 1;
+    }
+    if (parse_json_str(body, "launcher_log_level", launcher_level, sizeof(launcher_level)) == 0) {
+        int lvl = 0;
+        if (zb_log_level_parse(launcher_level, &lvl) != 0)
+            return send_error(fd, 400, "Invalid launcher_log_level");
+        if (zb_log_level_save(ZB_LAUNCHER_LOG_LEVEL_CONF, lvl) != 0)
+            return send_error(fd, 500, "Failed to persist launcher_log_level");
         has_changes = 1;
     }
 
     if (!has_changes) return send_error(fd, 400, "No valid config fields provided");
+    /* T5.37: xwebd 日志级别持久化到 xwebd_persist.conf，重启后保持 */
+    if (need_save_persist) save_persist_conf();
     return send_json(fd, 200, "{\"ok\":true}");
 }
 
@@ -852,11 +865,11 @@ typedef struct {
     int source;
     int lines;
     char level;
-    long sz[2];
-    long mt[2];
+    long sz[3];
+    long mt[3];
     char *body;   /* malloc 的完整 JSON 体 */
 } logs_cache_t;
-static logs_cache_t s_logs_cache[2];
+static logs_cache_t s_logs_cache[4]; /* 0=全部, 1=sair, 2=xwebd, 3=launcher */
 
 static int handle_get_logs(int fd, const char *body, const char *query) {
     int lines = 100;
@@ -875,16 +888,18 @@ static int handle_get_logs(int fd, const char *body, const char *query) {
         if (p) source = atoi(p + 7);
     }
 
-    char sair_log_path[256], xwebd_log_path[256];
+    char sair_log_path[256], xwebd_log_path[256], launcher_log_path[256];
     zb_log_read_path("xiaozhi.log", sair_log_path, sizeof(sair_log_path));
     zb_log_read_path("xwebd.log", xwebd_log_path, sizeof(xwebd_log_path));
-    const char *log_paths[] = { sair_log_path, xwebd_log_path };
-    const char *log_names[] = {"sair", "xwebd"};
-    int log_count = (source >= 1 && source <= 2) ? 1 : 2;
-    int start_idx = (source >= 1 && source <= 2) ? source - 1 : 0;
+    zb_log_read_path("launcher_stub.log", launcher_log_path, sizeof(launcher_log_path));
+    const char *log_paths[] = { sair_log_path, xwebd_log_path, launcher_log_path };
+    const char *log_names[] = {"sair", "xwebd", "launcher"};
+    int slot_idx = (source >= 0 && source <= 3) ? source : 0;
+    int log_count = (slot_idx >= 1) ? 1 : 3;
+    int start_idx = (slot_idx >= 1) ? slot_idx - 1 : 0;
 
-    /* 键比对: 两文件(本请求涉及部分)的 size/mtime 均未变即命中 */
-    long key_sz[2] = {-1, -1}, key_mt[2] = {-1, -1};
+    /* 键比对: 本请求涉及文件的 size/mtime 均未变即命中 */
+    long key_sz[3] = {-1, -1, -1}, key_mt[3] = {-1, -1, -1};
     {
         struct stat st;
         for (int i = 0; i < log_count; i++) {
@@ -895,13 +910,20 @@ static int handle_get_logs(int fd, const char *body, const char *query) {
             }
         }
     }
-    logs_cache_t *slot = &s_logs_cache[(source >= 1 && source <= 2) ? source - 1 : 0];
-    if (slot->valid && slot->source == source && slot->lines == lines &&
-        slot->level == level_filter &&
-        slot->sz[0] == key_sz[0] && slot->mt[0] == key_mt[0] &&
-        slot->sz[1] == key_sz[1] && slot->mt[1] == key_mt[1]) {
-        return send_json(fd, 200, slot->body);
+    logs_cache_t *slot = &s_logs_cache[slot_idx];
+    int cache_hit = slot->valid && slot->source == source && slot->lines == lines &&
+                    slot->level == level_filter;
+    if (cache_hit) {
+        for (int i = 0; i < 3; i++) {
+            if (slot_idx == 0 || i == start_idx) {
+                if (slot->sz[i] != key_sz[i] || slot->mt[i] != key_mt[i]) {
+                    cache_hit = 0;
+                    break;
+                }
+            }
+        }
     }
+    if (cache_hit) return send_json(fd, 200, slot->body);
 
     char *buf = malloc(XWEBD_RESP_BUF_SIZE * 4);
     if (!buf) return send_error(fd, 500, "Out of memory");
@@ -1010,8 +1032,9 @@ static int handle_get_logs(int fd, const char *body, const char *query) {
     slot->source = source;
     slot->lines = lines;
     slot->level = level_filter;
-    slot->sz[0] = key_sz[0]; slot->mt[0] = key_mt[0];
-    slot->sz[1] = key_sz[1]; slot->mt[1] = key_mt[1];
+    for (int i = 0; i < 3; i++) {
+        slot->sz[i] = key_sz[i]; slot->mt[i] = key_mt[i];
+    }
     return ret;
 }
 
@@ -1118,11 +1141,13 @@ static int is_usb_data_mode(void) {
 
 static void save_persist_conf(void) {
     char buf[1024];
-    int len = snprintf(buf, sizeof(buf), "usb_lun=%d\ntelnet=%d\nled=%d\nprecache=%d\ncustom_ws_url=%s\n",
+    int len = snprintf(buf, sizeof(buf),
+                       "usb_lun=%d\ntelnet=%d\nled=%d\nprecache=%d\nlog_level=%s\ncustom_ws_url=%s\n",
                        g_persist_usb_lun >= 0 ? g_persist_usb_lun : 0,
                        g_persist_telnet >= 0 ? g_persist_telnet : 1,
                        g_persist_led >= 0 ? g_persist_led : 1,
                        g_persist_precache,
+                       zb_log_level_name(g_plog_level),
                        g_persist_custom_ws_url);
     char tmp_path[256];
     snprintf(tmp_path, sizeof(tmp_path), "%s.tmp", XWEBD_PERSIST_CONF);
@@ -1157,6 +1182,12 @@ static void load_persist_conf(void) {
     if (p) g_persist_led = atoi(p + 4);
     p = strstr(buf, "precache=");
     if (p) g_persist_precache = atoi(p + 9);
+    /* T5.37: 恢复持久化的日志级别；旧配置无该键时保持默认 WARN */
+    p = strstr(buf, "log_level=");
+    if (p) {
+        int lvl = 0;
+        if (zb_log_level_parse(p + 10, &lvl) == 0) g_plog_level = lvl;
+    }
     /* transport_mode/bl_enable/bl_value 键已废弃(2026-08-30 移除MQTT路线 + 背光插件化),
      * 旧文件孤儿行忽略; 背光持久化由 xwplug-backlight 自有 conf 负责 */
 
@@ -1945,11 +1976,11 @@ static int handle_post_logs_clean(int fd, const char *body, const char *query) {
         if (p) source = atoi(p + 7);
     }
 
-    const char *names[] = {"", "sair", "xwebd"};
-    const char *files[] = {"", "xiaozhi.log", "xwebd.log"};
+    const char *names[] = {"", "sair", "xwebd", "launcher"};
+    const char *files[] = {"", "xiaozhi.log", "xwebd.log", "launcher_stub.log"};
 
-    if (source < 1 || source > 2)
-        return send_error(fd, 400, "Invalid source (1=sair, 2=xwebd)");
+    if (source < 1 || source > 3)
+        return send_error(fd, 400, "Invalid source (1=sair, 2=xwebd, 3=launcher)");
 
     zb_truncate_log_both(files[source]);
     {

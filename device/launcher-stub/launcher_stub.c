@@ -27,6 +27,7 @@
 #include "sound_fx.h"
 #include "dash_assets.h"
 #include "zb_log_paths.h"
+#include "zb_log_level.h"
 
 extern int applib_register_app(const char *appname);
 extern int applib_unregister_app(const char *appname);
@@ -51,7 +52,7 @@ extern int applib_unregister_app(const char *appname);
 #define BG_DIR      RES_ROOT "/background"
 #define BG_DIR_OLD  "/var/upgrade/background"
 #define STUB_LOG_PATH RES_ROOT "/logs/launcher_stub.log"
-#define STUB_VERSION "2.3.52"
+#define STUB_VERSION "2.3.53"
 #define DASH_SHOW_SUBTITLE 0 /* 卡片式 dashboard 暂隐藏语音助手播报字幕；改 1 恢复居中字幕胶囊 */ /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
@@ -59,14 +60,37 @@ static int g_pan_warned = 0;
 static volatile sig_atomic_t g_run = 1;
 static void on_term(int sig) { (void)sig; g_run = 0; }
 
-static void logmsg(const char *fmt, ...)
+/* T5.37: 统一日志级别（默认 WARN），支持 /var/upgrade/.launcher_log_level 热重载 */
+static int g_stub_log_level = ZB_LL_DEFAULT;
+static char g_stub_log_level_raw[64] = "";
+
+static void stub_log_level_reload(void)
 {
+    char buf[64] = {0};
+    int fd = open(ZB_LAUNCHER_LOG_LEVEL_CONF, O_RDONLY);
+    if (fd >= 0) {
+        ssize_t n = read(fd, buf, sizeof(buf) - 1);
+        close(fd);
+        if (n > 0) buf[n] = 0;
+    }
+    if (strcmp(buf, g_stub_log_level_raw) == 0) return;
+    snprintf(g_stub_log_level_raw, sizeof(g_stub_log_level_raw), "%s", buf);
+    const char *p = buf;
+    if (strncmp(p, "log_level=", 10) == 0) p += 10;
+    int lvl = g_stub_log_level;
+    if (zb_log_level_parse(p, &lvl) == 0) g_stub_log_level = lvl;
+}
+
+static void logmsg_lv(int level, const char *fmt, ...)
+{
+    if (level > g_stub_log_level) return;
     char line[512];
     time_t t = time(NULL);
     struct tm tmv;
     localtime_r(&t, &tmv);
-    int n = snprintf(line, sizeof(line), "[%02d:%02d:%02d] ",
-                     tmv.tm_hour, tmv.tm_min, tmv.tm_sec);
+    int n = snprintf(line, sizeof(line), "[%02d:%02d:%02d][%c] ",
+                     tmv.tm_hour, tmv.tm_min, tmv.tm_sec,
+                     zb_log_level_tag(level));
     va_list ap;
     va_start(ap, fmt);
     int m = vsnprintf(line + n, sizeof(line) - n - 2, fmt, ap);
@@ -90,6 +114,11 @@ static void logmsg(const char *fmt, ...)
     write(fd, line, n);
     close(fd);
 }
+
+#define LOG_E(...) logmsg_lv(ZB_LL_ERROR, __VA_ARGS__)
+#define LOG_W(...) logmsg_lv(ZB_LL_WARN,  __VA_ARGS__)
+#define LOG_I(...) logmsg_lv(ZB_LL_INFO,  __VA_ARGS__)
+#define LOG_D(...) logmsg_lv(ZB_LL_DEBUG, __VA_ARGS__)
 
 /* T5.35: 只读资源路径解析 —— udisk 优先，/var/upgrade 兜底。
  * rel 为相对于 RES_ROOT 或 /var/upgrade 的路径，如 "background/bg.bmp"。
@@ -243,7 +272,7 @@ static int gb_load_file(const char *path, int want_px)
     memcpy(&g_gb_index, p + 12, 4);
     memcpy(&g_gb_bitmap, p + 16, 4);
     g_gb_px = px;
-    logmsg("gb font loaded px=%d chars=%u size=%u", px, (unsigned)g_gb_count, (unsigned)g_gb_size);
+    LOG_D("gb font loaded px=%d chars=%u size=%u", px, (unsigned)g_gb_count, (unsigned)g_gb_size);
     return 0;
 }
 
@@ -259,9 +288,9 @@ static void gb_ensure(int want_px)
     if (want_px != 16 && (!g_gb || g_gb_px != 16)) {
         if (res_path("gb2312_16.bin", path, sizeof(path)) < 0 ||
             gb_load_file(path, 16) != 0)
-            logmsg("gb font unavailable want=%d errno=%d", want_px, errno);
+            LOG_W("gb font unavailable want=%d errno=%d", want_px, errno);
         else
-            logmsg("gb font fallback px=16 (want=%d)", want_px);
+            LOG_W("gb font fallback px=16 (want=%d)", want_px);
     }
 }
 
@@ -320,7 +349,7 @@ static void subf_ensure(void)
     memcpy(&g_subf_index, p + 12, 4);
     memcpy(&g_subf_bitmap, p + 16, 4);
     g_subf_px = px;
-    logmsg("sub font loaded px=%d chars=%u size=%u", px, (unsigned)g_subf_count, (unsigned)g_subf_size);
+    LOG_D("sub font loaded px=%d chars=%u size=%u", px, (unsigned)g_subf_count, (unsigned)g_subf_size);
 }
 
 static const uint8_t *subf_lookup(uint32_t cp)
@@ -392,7 +421,7 @@ static int ipa_font_load(void)
         memcpy(&g_ipaf_index, p + 12, 4);
         memcpy(&g_ipaf_bitmap, p + 16, 4);
         g_ipaf_px = px;
-        logmsg("ipa font loaded px=%d chars=%u size=%u", px, (unsigned)g_ipaf_count, (unsigned)g_ipaf_size);
+        LOG_D("ipa font loaded px=%d chars=%u size=%u", px, (unsigned)g_ipaf_count, (unsigned)g_ipaf_size);
         return 0;
     }
     return -1;
@@ -1361,7 +1390,7 @@ static int handle_msg(unsigned char *buf, int n)
                 int nl = g_sub_n;
                 g_sub_dirty = 1;
                 pthread_mutex_unlock(&g_sub_lock);
-                logmsg("subtitle update len=%d lines=%d text=%.80s", l, nl, txt);
+                LOG_D("subtitle update len=%d lines=%d text=%.80s", l, nl, txt);
                 return 1;
             }
         } else if (magic == 0x231) {
@@ -1369,7 +1398,7 @@ static int handle_msg(unsigned char *buf, int n)
             g_sub[0] = 0;
             if (g_sub_n > 0) g_sub_clear_pending = 1;
             pthread_mutex_unlock(&g_sub_lock);
-            logmsg("subtitle clear request (wait idle)");
+            LOG_D("subtitle clear request (wait idle)");
             return 1;
         }
     }
@@ -1453,7 +1482,7 @@ static void key_activity_poll(void)
                 /* HOME 退出时清掉可能粘滞的触摸按下态，避免图标高亮残留与下次点击起点错乱 */
                 g_tp_down = 0; g_tp_pressed = 0; g_tp_start_valid = 0;
                 g_tp_pending_down = 0; g_tp_pending_up = 0; g_tp_moved_since_sync = 0;
-                logmsg("key activity (%s)", src);
+                LOG_D("key activity (%s)", src);
                 /* T5.33: 移除 HOME 双击进无线设置，避免与长按进设置中心冲突；
                  * 短按 HOME 只负责返回主屏/关闭覆盖层，长按 0.5s 统一进设置中心。 */
             }
@@ -1564,7 +1593,7 @@ static void bg_mkdir_if_card(void)
             char buf[512];
             size_t n;
             while ((n = fread(buf, 1, sizeof(buf), fi)) > 0) fwrite(buf, 1, n, fo);
-            logmsg("config migrated %s -> %s", src, dst);
+            LOG_I("config migrated %s -> %s", src, dst);
         }
         if (fi) fclose(fi);
         if (fo) fclose(fo);
@@ -1592,7 +1621,7 @@ static void logs_migrate_once(void)
             char buf[1024];
             size_t n;
             while ((n = fread(buf, 1, sizeof(buf), fi)) > 0) fwrite(buf, 1, n, fo);
-            logmsg("log migrated %s -> %s (%ldB)", src, dst, (long)st.st_size);
+            LOG_I("log migrated %s -> %s (%ldB)", src, dst, (long)st.st_size);
         }
         if (fi) fclose(fi);
         if (fo) fclose(fo);
@@ -1658,7 +1687,7 @@ static void saver_rescan(void)
     }
     if (changed) {
         if (g_saver_idx >= g_saver_count) g_saver_idx = 0;
-        logmsg("saver rescan count=%d", g_saver_count);
+        LOG_I("saver rescan count=%d", g_saver_count);
     }
 }
 
@@ -1682,7 +1711,7 @@ static void bg_slot_reload(struct bg_slot *s, const char *path)
     if (fd < 0) return;
     void *m = mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
     close(fd);
-    if (m == MAP_FAILED) { logmsg("background mmap fail %s errno=%d", path, errno); return; }
+    if (m == MAP_FAILED) { LOG_E("background mmap fail %s errno=%d", path, errno); return; }
     const uint8_t *p = (const uint8_t *)m;
     if (memcmp(p, "BM", 2) != 0) { munmap(m, (size_t)st.st_size); return; }
     uint32_t data_off = rd32le(p + 10);
@@ -1697,7 +1726,7 @@ static void bg_slot_reload(struct bg_slot *s, const char *path)
     int stride = ((w * bytes + 3) & ~3);
     if (dib < 40 || w <= 0 || h <= 0 || (bpp != 16 && bpp != 24 && bpp != 32) || comp != 0 ||
         data_off < 54 || (uint64_t)data_off + (uint64_t)stride * (uint64_t)h > (uint64_t)st.st_size) {
-        logmsg("background bad bmp %s w=%d h=%d bpp=%d comp=%u size=%lld",
+        LOG_E("background bad bmp %s w=%d h=%d bpp=%d comp=%u size=%lld",
                path, w, h, bpp, comp, (long long)st.st_size);
         munmap(m, (size_t)st.st_size);
         return;
@@ -1711,7 +1740,7 @@ static void bg_slot_reload(struct bg_slot *s, const char *path)
     s->mtime = st.st_mtime;
     s->size = st.st_size;
     snprintf(s->path, sizeof(s->path), "%s", path);
-    logmsg("background loaded %s w=%d h=%d bpp=%d topdown=%d size=%lld",
+    LOG_D("background loaded %s w=%d h=%d bpp=%d topdown=%d size=%lld",
            path, w, h, bpp, topdown, (long long)st.st_size);
 }
 
@@ -1952,7 +1981,7 @@ static void theme_apply_effective(int old_theme)
     }
     if (g_ui_theme != old_theme) {
         g_sub_dirty = 1;
-        logmsg("theme auto switched to %s (mode=%s)",
+        LOG_I("theme auto switched to %s (mode=%s)",
                want_dark ? "dark" : "light",
                g_theme_mode == 0 ? "auto" : (g_theme_mode == 2 ? "dark" : "light"));
     }
@@ -2046,7 +2075,7 @@ static void theme_reload_if_changed(void)
     g_shadow_col = g_theme_shadow;
     theme_apply_effective(old_theme);
     if (g_ui_theme != old_theme) g_sub_dirty = 1; /* 主题变化立即触发重绘，不等下一秒 */
-    logmsg("theme loaded mode=%s effective=%s fg=%d sh=%d sub=%d clock=%d/%d",
+    LOG_D("theme loaded mode=%s effective=%s fg=%d sh=%d sub=%d clock=%d/%d",
            g_theme_mode == 0 ? "auto" : (g_theme_mode == 2 ? "dark" : "light"),
            g_ui_theme == 2 ? "dark" : "light",
            g_theme_fg, sh, zone_scale(Z_SUB), zone_scale(Z_CLOCK), zone_shadow(Z_CLOCK));
@@ -2097,7 +2126,7 @@ static void owner_poll(void)
         if (g_owner_session || g_owner_bl_off || g_owner_manual)
         {
             g_owner_session = g_owner_bl_off = g_owner_manual = 0;
-            logmsg("owner state cleared (no file)");
+            LOG_I("owner state cleared (no file)");
         }
         return;
     }
@@ -2123,7 +2152,7 @@ static void owner_poll(void)
         g_owner_bl_off = b ? 1 : 0;
         g_owner_manual = m ? 1 : 0;
         if (changed)
-            logmsg("owner state: session=%d bl_off=%d manual=%d", s, b, m);
+            LOG_I("owner state: session=%d bl_off=%d manual=%d", s, b, m);
     }
 }
 
@@ -2260,7 +2289,7 @@ static void health_tick(void)
         close(fd);
     }
     if (alert != g_last_alert) {
-        logmsg("MEM %s free=%d cached=%d sunrec=%d sair_rss=%d self_rss=%d reasons=%s",
+        LOG_D("MEM %s free=%d cached=%d sunrec=%d sair_rss=%d self_rss=%d reasons=%s",
                alert ? "ALERT" : "OK", free_kb, cached_kb, sunrec_kb, sair_kb, self_kb, reasons);
         g_last_alert = alert;
     }
@@ -2297,7 +2326,7 @@ static void standby_reload_if_changed(void)
         else if (sscanf(line, "saver_order %15s", ord) == 1) g_saver_rand = (strcmp(ord, "rand") == 0);
         line = nl ? nl + 1 : NULL;
     }
-    logmsg("standby loaded mode=%d min=%d off=%d saver_sec=%d saver_order=%s", g_stby_mode, g_stby_min, g_soff_min, g_saver_sec, g_saver_rand ? "rand" : "seq");
+    LOG_D("standby loaded mode=%d min=%d off=%d saver_sec=%d saver_order=%s", g_stby_mode, g_stby_min, g_soff_min, g_saver_sec, g_saver_rand ? "rand" : "seq");
 }
 
 /* T5.26: 休眠界面复用既有函数的前向声明 */
@@ -2455,18 +2484,18 @@ static int hud_tick(uint64_t now_ms)
     if (want) {
         if (!g_hud_active) {
             g_hud_active = 1;
-            logmsg("voice hud start state=%s", g_hud_state);
+            LOG_I("voice hud start state=%s", g_hud_state);
             redraw = 1;
         }
         g_hud_hold_until_ms = 0; /* 活跃态持续，无收尾计时 */
     } else if (g_hud_active) {
         if (!g_hud_hold_until_ms) {
             g_hud_hold_until_ms = now_ms + 2000;
-            logmsg("voice hud hold 2000ms state=%s", g_hud_state);
+            LOG_I("voice hud hold 2000ms state=%s", g_hud_state);
         } else if (now_ms >= g_hud_hold_until_ms) {
             g_hud_active = 0;
             g_hud_hold_until_ms = 0;
-            logmsg("voice hud stop");
+            LOG_I("voice hud stop");
             redraw = 1;
         }
     }
@@ -2678,12 +2707,12 @@ static int time_apply_beijing(time_t t_bj)
     ts.tv_sec = t_bj;
     ts.tv_nsec = 0;
     if (clock_settime(CLOCK_REALTIME, &ts) != 0) {
-        logmsg("time clock_settime failed errno=%d", errno);
+        LOG_E("time clock_settime failed errno=%d", errno);
         return -1;
     }
     /* ATC2603C RTC 存在 ~1-2s 写入延迟，1s 后补写一次确保断电后落地 */
     int r = system("hwclock -w >/dev/null 2>&1; sleep 1; hwclock -w >/dev/null 2>&1");
-    logmsg("time applied epoch=%lld hwclock_rc=%d", (long long)t_bj, r);
+    LOG_I("time applied epoch=%lld hwclock_rc=%d", (long long)t_bj, r);
     return 0;
 }
 
@@ -2710,7 +2739,7 @@ static void *time_sync_worker(void *arg)
     if (time_probe_http_date("www.baidu.com", &t_utc) != 0 &&
         time_probe_http_date("cn.bing.com", &t_utc) != 0) {
         snprintf(g_time_sync_result, sizeof(g_time_sync_result), "同步失败 网络不可用");
-        logmsg("time sync fail: no http date");
+        LOG_W("time sync fail: no http date");
         g_time_sync_busy = 0;
         g_time_sync_done_ms = mono_ms();
         return NULL;
@@ -2724,7 +2753,7 @@ static void *time_sync_worker(void *arg)
         snprintf(g_time_sync_result, sizeof(g_time_sync_result),
                  "同步成功 %02d-%02d %02d:%02d",
                  bj.tm_mon + 1, bj.tm_mday, bj.tm_hour, bj.tm_min);
-        logmsg("time sync ok utc=%lld bj=%lld", (long long)t_utc, (long long)t_bj);
+        LOG_I("time sync ok utc=%lld bj=%lld", (long long)t_utc, (long long)t_bj);
     }
     g_time_sync_busy = 0;
     g_time_sync_done_ms = mono_ms();
@@ -2785,7 +2814,7 @@ static void settings_set_volume(int v)
     if (v < 0) v = 0;
     if (v > 40) v = 40;
     int fd = open("/tmp/sair_cmd.json", O_WRONLY | O_CREAT | O_TRUNC, 0644);
-    if (fd < 0) { logmsg("settings volume cmd open failed errno=%d", errno); return; }
+    if (fd < 0) { LOG_E("settings volume cmd open failed errno=%d", errno); return; }
     char cmd[128];
     int n = snprintf(cmd, sizeof(cmd), "{\"cmd\":\"set_config\",\"volume\":%d}\n", v);
     if (n > 0) (void)write(fd, cmd, (size_t)n);
@@ -2794,7 +2823,7 @@ static void settings_set_volume(int v)
      * 这样连续点击能立即累加，又不会与 sair_config.json（dashboard 数据源）长期脱节。 */
     g_set_vol = v;
     g_vol_cmd_ms = mono_ms();
-    logmsg("settings volume cmd -> %d (await sair apply)", v);
+    LOG_I("settings volume cmd -> %d (await sair apply)", v);
 }
 
 static void settings_set_brightness(int v)
@@ -2805,7 +2834,7 @@ static void settings_set_brightness(int v)
     /* 回读 sysfs 校准：写入可能被驱动限幅，以实际值为准 */
     int actual = bl_get();
     g_set_bl = (actual >= 0) ? actual : v;
-    logmsg("settings brightness -> %d (actual=%d)", v, g_set_bl);
+    LOG_I("settings brightness -> %d (actual=%d)", v, g_set_bl);
 }
 
 /* 设置页抗锯齿资源前置声明（定义在文件末尾 dash 资源段） */
@@ -3003,7 +3032,7 @@ static void settings_close(const char *why)
     g_settings_until_ms = 0;
     g_native_dialog_active = 0;
     g_settings_page = 0;
-    logmsg("settings close (%s)", why);
+    LOG_I("settings close (%s)", why);
 }
 
 static void settings_open(void)
@@ -3017,7 +3046,7 @@ static void settings_open(void)
     g_key_evt = 0; /* 丢弃触发本次长按的 key_activity，避免同轮被 settings_tick 秒关 */
     wifi_dlg_collect(); /* 刷新 WiFi 卡的 SSID/IP 副标题 */
     if (!owner_is_active() && bl_get() == 0) bl_set(200);
-    logmsg("settings opened ssid=%s ip=%s", g_wifi_dlg_ssid[0] ? g_wifi_dlg_ssid : "(none)",
+    LOG_I("settings opened ssid=%s ip=%s", g_wifi_dlg_ssid[0] ? g_wifi_dlg_ssid : "(none)",
            g_wifi_dlg_ip[0] ? g_wifi_dlg_ip : "(none)");
 }
 
@@ -3042,7 +3071,7 @@ static void settings_tick(int key_activity)
             int v = settings_read_volume();
             if (v >= 0 && v != g_set_vol) {
                 g_set_vol = v;
-                logmsg("settings volume synced=%d", v);
+                LOG_I("settings volume synced=%d", v);
             }
         }
     }
@@ -3080,7 +3109,7 @@ static void settings_toggle_theme(void)
     if (fd >= 0) { write(fd, out, (size_t)pos); close(fd); }
     g_theme_raw[0] = 0; /* 强制 theme_reload_if_changed 下次重读 */
     theme_reload_if_changed();
-    logmsg("theme switched to %s (effective=%s)", mname, g_ui_theme == 2 ? "dark" : "light");
+    LOG_I("theme switched to %s (effective=%s)", mname, g_ui_theme == 2 ? "dark" : "light");
 }
 
 /* 主设置页绘制（插画背景 + 暗化层 + 圆角卡片 + 抗锯齿字体与彩色圆形图标） */
@@ -3202,14 +3231,14 @@ static void settings_tap(int x, int y)
     if (x >= g_set_wifi_x0 && x <= g_set_wifi_x1 && y >= g_set_wifi_y0 && y <= g_set_wifi_y1) {
         settings_close("to-wifi");
         wifi_dlg_open();
-        logmsg("settings -> wifi subpage");
+        LOG_I("settings -> wifi subpage");
         return;
     }
     /* T5.34：日期与时间卡 → 手动设置 / 同步互联网时间 */
     if (x >= g_set_other_x0 && x <= g_set_other_x1 &&
         y >= g_set_other_y0 && y <= g_set_other_y1) {
         time_page_open();
-        logmsg("settings -> date/time subpage");
+        LOG_I("settings -> date/time subpage");
         return;
     }
     /* 外观主题卡（点击在 light 明亮插画 / dark 暗夜插画间切换，保持设置页不关） */
@@ -3263,7 +3292,7 @@ static void time_page_open(void)
     localtime_r(&now, &g_time_edit_tm);
     snprintf(g_time_edit_msg, sizeof(g_time_edit_msg), "手动设置 或 同步互联网时间");
     g_tap_dirty = 1;
-    logmsg("time page opened %04d-%02d-%02d %02d:%02d",
+    LOG_I("time page opened %04d-%02d-%02d %02d:%02d",
            g_time_edit_tm.tm_year + 1900, g_time_edit_tm.tm_mon + 1,
            g_time_edit_tm.tm_mday, g_time_edit_tm.tm_hour, g_time_edit_tm.tm_min);
 }
@@ -3276,7 +3305,7 @@ static void time_page_close(const char *why)
     g_settings_until_ms = mono_ms() + SETTINGS_MS;
     g_native_dialog_active = 1;
     g_tap_dirty = 1;
-    logmsg("time page close (%s)", why);
+    LOG_I("time page close (%s)", why);
 }
 
 static void time_page_draw(void)
@@ -3382,7 +3411,7 @@ static void time_page_tap(int x, int y)
             snprintf(g_time_edit_msg, sizeof(g_time_edit_msg), "已保存 时间写入RTC");
             time_t now = time(NULL);
             localtime_r(&now, &g_time_edit_tm);
-            logmsg("time manual set %04d-%02d-%02d %02d:%02d",
+            LOG_I("time manual set %04d-%02d-%02d %02d:%02d",
                    yv, mv, dv, g_time_edit_tm.tm_hour, g_time_edit_tm.tm_min);
         } else {
             snprintf(g_time_edit_msg, sizeof(g_time_edit_msg), "保存失败 请重试");
@@ -3565,7 +3594,7 @@ static void *wifi_connect_thread(void *arg)
             if (wpa_cmd(cmd, NULL, 0)) failed = 1;
             snprintf(cmd, sizeof(cmd), "get_network %s scan_ssid", netid);
             wpa_cmd(cmd, ssval, sizeof(ssval));
-            logmsg("wifi hidden scan_ssid set: netid=%s val=%s", netid, ssval);
+            LOG_I("wifi hidden scan_ssid set: netid=%s val=%s", netid, ssval);
         }
     } /* switch_mode 跳过凭据设置，直接用已保存配置 */
 
@@ -3606,7 +3635,7 @@ static void *wifi_connect_thread(void *arg)
         snprintf(g_wifi_ctl_msg, sizeof(g_wifi_ctl_msg), "已连接 %s (%s)", g_wifi_target_ssid, ip);
         snprintf(step, sizeof(step), "OK %s %s", g_wifi_target_ssid, ip);
         wifi_ctl_state(step);
-        logmsg("wifi ctl connected ssid=%s ip=%s", g_wifi_target_ssid, ip);
+        LOG_I("wifi ctl connected ssid=%s ip=%s", g_wifi_target_ssid, ip);
     } else {
         /* 失败回滚：恢复配置备份 + reconfigure；失败则 select 原网络 */
         int rolled = 0;
@@ -3626,7 +3655,7 @@ static void *wifi_connect_thread(void *arg)
         snprintf(g_wifi_ctl_msg, sizeof(g_wifi_ctl_msg), "连接失败，已%s", rolled ? "回滚" : "尝试恢复原网络");
         snprintf(step, sizeof(step), "FAIL 2 %s", rolled ? "rollback" : "nobackup");
         wifi_ctl_state(step);
-        logmsg("wifi ctl failed ssid=%s state=%s rolled=%d (new_created=%d)",
+        LOG_I("wifi ctl failed ssid=%s state=%s rolled=%d (new_created=%d)",
                g_wifi_target_ssid, state, rolled, new_created);
     }
     g_wifi_ctl_done_ms = mono_ms();
@@ -3690,7 +3719,7 @@ static void wifi_dlg_close(const char *why)
     if (!g_native_dialog_active) return;
     g_native_dialog_active = 0;
     g_wifi_dlg_until_ms = 0;
-    logmsg("wifi dialog close (%s)", why);
+    LOG_I("wifi dialog close (%s)", why);
 }
 
 static void wifi_dlg_open(void)
@@ -3707,7 +3736,7 @@ static void wifi_dlg_open(void)
     g_wifi_dlg_until_ms = mono_ms() + WIFI_DLG_MS;
     g_native_dialog_active = 1;
     if (!owner_is_active() && bl_get() == 0) bl_set(200); /* 熄屏态先点亮，弹窗才可见 */
-    logmsg("wifi dialog open ssid=%s ip=%s ap=%d", g_wifi_dlg_ssid, g_wifi_dlg_ip, g_wifi_dlg_nap);
+    LOG_I("wifi dialog open ssid=%s ip=%s ap=%d", g_wifi_dlg_ssid, g_wifi_dlg_ip, g_wifi_dlg_nap);
 }
 
 static void wifi_dlg_tick(int user_activity)
@@ -3719,7 +3748,7 @@ static void wifi_dlg_tick(int user_activity)
         if (!g_wifi_ctl_busy && g_wifi_ctl_result[0]) {
             g_wifi_page = 4;
             g_wifi_dlg_until_ms = mono_ms() + WIFI_DLG_MS; /* 结果页重新计时 */
-            logmsg("wifi -> result page %s", g_wifi_ctl_result);
+            LOG_I("wifi -> result page %s", g_wifi_ctl_result);
         }
         return;
     }
@@ -3945,7 +3974,7 @@ static void wifi_saved_fill(const char *cur_id)
         if (s->current) g_wifi_saved_sel = g_wifi_saved_n;
         if (++g_wifi_saved_n >= WIFI_AP_MAX) break;
     }
-    logmsg("wifi saved fill n=%d", g_wifi_saved_n);
+    LOG_I("wifi saved fill n=%d", g_wifi_saved_n);
 }
 
 /* 页面5：已保存网络（切换 / 删除二次确认） */
@@ -4082,7 +4111,7 @@ static void wifi_scan_fill(void)
         }
         pclose(fp);
     }
-    logmsg("wifi scan fill n=%d", g_wifi_ap_n);
+    LOG_I("wifi scan fill n=%d", g_wifi_ap_n);
 }
 
 /* 页面切换辅助：进入密码页 */
@@ -4090,7 +4119,7 @@ static void wifi_goto_password(void)
 {
     if (g_wifi_sel < 0 || g_wifi_sel >= g_wifi_ap_n) return;
     wifi_ap_t *ap = &g_wifi_ap_list[g_wifi_sel];
-    if (!ap->band) { logmsg("wifi 5G not supported"); return; }
+    if (!ap->band) { LOG_W("wifi 5G not supported"); return; }
     snprintf(g_wifi_target_ssid, sizeof(g_wifi_target_ssid), "%s", ap->ssid);
     snprintf(g_wifi_target_flags, sizeof(g_wifi_target_flags), "%s", ap->secured ? "WPA" : "OPEN");
     g_wifi_target_band = ap->band;
@@ -4101,7 +4130,7 @@ static void wifi_goto_password(void)
     g_wifi_hidden_net = 0;      /* 列表选网不是隐藏网络 */
     g_wifi_pwd_from_manual = 0; /* 返回回列表页 */
     g_wifi_page = 2;
-    logmsg("wifi password page ssid=%s secured=%d", g_wifi_target_ssid, ap->secured);
+    LOG_I("wifi password page ssid=%s secured=%d", g_wifi_target_ssid, ap->secured);
 }
 
 /* WiFi 子页点击分发：返回 1 表示本次点击已消费 */
@@ -4114,7 +4143,7 @@ static int wifi_page_tap(int x, int y)
         if (x >= g_set_wifi_x0 && x <= g_set_wifi_x1 && y >= g_set_wifi_y0 && y <= g_set_wifi_y1) {
             wifi_scan_fill();
             g_wifi_page = 1;
-            logmsg("wifi -> list page");
+            LOG_I("wifi -> list page");
             return 1;
         }
         if (x >= g_wifi_saved_btn_x0 && x <= g_wifi_saved_btn_x1 &&
@@ -4123,7 +4152,7 @@ static int wifi_page_tap(int x, int y)
             wpa_status_get("id", cur_id, sizeof(cur_id));
             wifi_saved_fill(cur_id);
             g_wifi_page = 5;
-            logmsg("wifi -> saved page");
+            LOG_I("wifi -> saved page");
             return 1;
         }
         return 0;
@@ -4161,7 +4190,7 @@ static int wifi_page_tap(int x, int y)
                     g_wifi_hidden_net = 0;
                     g_wifi_page = 3;
                     wifi_ctl_start();
-                    logmsg("wifi switch to saved id=%s ssid=%s", g_wifi_conn_netid, g_wifi_target_ssid);
+                    LOG_I("wifi switch to saved id=%s ssid=%s", g_wifi_conn_netid, g_wifi_target_ssid);
                 }
                 return 1;
             }
@@ -4173,7 +4202,7 @@ static int wifi_page_tap(int x, int y)
                     snprintf(cmd, sizeof(cmd), "remove_network %s", g_wifi_saved[g_wifi_saved_sel].id);
                     wpa_cmd(cmd, NULL, 0);
                     wpa_cmd("save_config", NULL, 0);
-                    logmsg("wifi remove saved id=%s", g_wifi_saved[g_wifi_saved_sel].id);
+                    LOG_I("wifi remove saved id=%s", g_wifi_saved[g_wifi_saved_sel].id);
                     char cur_id[32] = "";
                     wpa_status_get("id", cur_id, sizeof(cur_id));
                     wifi_saved_fill(cur_id);
@@ -4188,7 +4217,7 @@ static int wifi_page_tap(int x, int y)
                 g_wifi_kb_page = 0;
                 g_wifi_hidden_net = 1;
                 g_wifi_page = 6;
-                logmsg("wifi -> manual ssid page");
+                LOG_I("wifi -> manual ssid page");
                 return 1;
             }
             return 1;
@@ -4220,7 +4249,7 @@ static int wifi_page_tap(int x, int y)
                 g_wifi_target_band = 1;    /* 隐藏网络按 2.4G 处理（显示与列表筛选一致） */
                 g_wifi_pwd_from_manual = 1;/* 返回回手动SSID页 */
                 g_wifi_page = 2;           /* 进入密码页，g_wifi_hidden_net 已置 1 */
-                logmsg("wifi manual ssid=%s -> password", g_wifi_target_ssid);
+                LOG_I("wifi manual ssid=%s -> password", g_wifi_target_ssid);
                 return 1;
             } else if (ch >= 32 && ch < 127) {
                 size_t n = strlen(g_wifi_kb_buf);
@@ -4359,7 +4388,7 @@ static void tp_read_absinfo(int fd)
     } else if (ioctl(fd, EVIOCGABS(ABS_Y), &a) == 0 && a.maximum > a.minimum) {
         g_tp_min_y = a.minimum; g_tp_max_y = a.maximum;
     }
-    logmsg("touch abs x=[%d,%d] y=[%d,%d]", g_tp_min_x, g_tp_max_x, g_tp_min_y, g_tp_max_y);
+    LOG_I("touch abs x=[%d,%d] y=[%d,%d]", g_tp_min_x, g_tp_max_x, g_tp_min_y, g_tp_max_y);
 }
 
 static void wifi_hot_tap(int x, int y)
@@ -4392,12 +4421,12 @@ static void wifi_hot_tap(int x, int y)
         y >= g_dash_word_y0 && y <= g_dash_word_y1) {
         g_key_evt = 0;
         word_lookup_start(NULL);
-        logmsg("word app opened by dashboard icon (%d,%d)", x, y);
+        LOG_I("word app opened by dashboard icon (%d,%d)", x, y);
     } else if (x >= g_dash_lit_x0 && x <= g_dash_lit_x1 &&
                y >= g_dash_lit_y0 && y <= g_dash_lit_y1) {
         g_key_evt = 0;
         lit_open();
-        logmsg("lit app opened by dashboard icon (%d,%d)", x, y);
+        LOG_I("lit app opened by dashboard icon (%d,%d)", x, y);
     }
 }
 /* T5.22: 按下/抬起的公共反馈处理，仅在 SYN_REPORT 帧边界调用，
@@ -4418,7 +4447,7 @@ static void tp_press_end(int lx, int ly)
              (ly - g_tp_start_y) * (ly - g_tp_start_y);
     g_tp_down = 0; g_tp_pressed = 0; g_tap_dirty = 1;
     g_tp_pending_down = 0; g_tp_pending_up = 0; g_tp_moved_since_sync = 0;
-    logmsg("tp end (%d,%d) start=(%d,%d) d2=%d valid=%d off=%d",
+    LOG_I("tp end (%d,%d) start=(%d,%d) d2=%d valid=%d off=%d",
            lx, ly, g_tp_start_x, g_tp_start_y, d2, g_tp_start_valid, screen_is_off());
     if (g_tp_start_valid && d2 <= TP_TAP_MOVE_MAX * TP_TAP_MOVE_MAX)
         wifi_hot_tap((lx + g_tp_start_x) / 2, (ly + g_tp_start_y) / 2);
@@ -4450,7 +4479,7 @@ static void top_touch_poll(void)
         g_tp_down = 0; g_tp_pressed = 0; g_tp_start_valid = 0;
         g_tp_pending_down = 0; g_tp_pending_up = 0; g_tp_moved_since_sync = 0;
         g_tap_dirty = 1;
-        logmsg("touch press stuck, force release");
+        LOG_W("touch press stuck, force release");
     }
     unsigned char ev[16 * 16];
     ssize_t n;
@@ -4503,7 +4532,7 @@ static void top_touch_poll(void)
                         g_wifi_key_down = 1;
                         g_wifi_key_down_ms = now;
                         g_wifi_key_fired = 0;
-                        logmsg("HOME key down (long-press entry armed)");
+                        LOG_I("HOME key down (long-press entry armed)");
                     }
                 } else if (val == 0) {
                     g_wifi_key_down = 0;
@@ -4516,7 +4545,7 @@ static void top_touch_poll(void)
             if (screen_wake_gesture()) {
                 g_key_evt = 1;
                 wakeup_trigger_from_off();
-                logmsg("top touch wake from screen off (bl_power chain)");
+                LOG_I("top touch wake from screen off (bl_power chain)");
             }
         }
     }
@@ -4530,7 +4559,7 @@ static void wifi_entry_tick(void)
     g_wifi_key_fired = 1;
     if (g_native_dialog_active) return; /* 覆盖层已开着，不重复打开 */
     settings_open();
-    logmsg("settings opened by HOME long press");
+    LOG_I("settings opened by HOME long press");
 }
 
 /* 熄屏态补唤醒：供 0x39 IPC 与 event2 顶部触摸共用 */
@@ -4539,7 +4568,7 @@ static void screen_off_wake_check(void)
     if (screen_wake_gesture()) {
         g_key_evt = 1;
         wakeup_trigger_from_off();
-        logmsg("wake trigger from screen off");
+        LOG_I("wake trigger from screen off");
     }
 }
 
@@ -4550,7 +4579,7 @@ static void shutdown_execute_poweroff(void)
 {
     g_poweroff_at_ms = 0;
     g_shutdown_until_ms = mono_ms() + 60000; /* 断电失败也保持关机画面 */
-    logmsg("shutdown exec /sbin/poweroff -f");
+    LOG_I("shutdown exec /sbin/poweroff -f");
     sync();
     system("/sbin/poweroff -f");
     sleep(2);
@@ -4560,7 +4589,7 @@ static void shutdown_schedule_poweroff(uint64_t delay_ms)
 {
     if (g_poweroff_at_ms) return;
     g_poweroff_at_ms = mono_ms() + delay_ms;
-    logmsg("shutdown poweroff scheduled in %llums", (unsigned long long)delay_ms);
+    LOG_I("shutdown poweroff scheduled in %llums", (unsigned long long)delay_ms);
 }
 
 static void fx_boot_start(void)
@@ -4570,14 +4599,14 @@ static void fx_boot_start(void)
     int idx = rand() % 6;
     snprintf(wav, sizeof(wav), FX_BOOT_WAV_PATTERN, idx);
     int r = sound_fx_play_wav(wav);
-    logmsg("boot fx start wav=%s ret=%d", wav, r);
+    LOG_I("boot fx start wav=%s ret=%d", wav, r);
 }
 
 static void fx_shutdown_start(void)
 {
     g_shutdown_until_ms = mono_ms() + FX_SHUTDOWN_MS;
     int r = sound_fx_play_wav(FX_QUIT_WAV);
-    logmsg("shutdown fx start wav=%s ret=%d", FX_QUIT_WAV, r);
+    LOG_I("shutdown fx start wav=%s ret=%d", FX_QUIT_WAV, r);
     shutdown_schedule_poweroff(FX_SHUTDOWN_MS + FX_POWEROFF_EXTRA_MS);
 }
 
@@ -4586,7 +4615,7 @@ static void fx_shutdown_screen_only(void)
     /* MCP 路径：云端 TTS 已在说"关机啦，晚安～"，不叠 quit.wav，仅常驻关机画面 */
     g_shutdown_until_ms = mono_ms() + FX_MCP_SHUTDOWN_MS;
     shutdown_schedule_poweroff(FX_MCP_SHUTDOWN_MS);
-    logmsg("mcp shutdown screen start (no wav)");
+    LOG_I("mcp shutdown screen start (no wav)");
 }
 
 /* ---- T5.12-P3 查单词结果卡（有道 jsonapi + 矢量 IPA 音标 + 美/英音按钮） ----
@@ -4699,13 +4728,13 @@ static void *word_query_thread(void *arg)
     if (has_zh) {
         char en[64] = "";
         if (suggest_to_english(word, en, sizeof(en))) {
-            logmsg("word translated zh='%s' -> en='%s'", word, en);
+            LOG_I("word translated zh='%s' -> en='%s'", word, en);
             snprintf(g_word_query_src, sizeof(g_word_query_src), "%s", word);
             free(word);
             word = strdup(en);
             if (!word) { g_word_busy = 0; word_state_write("FAIL"); return NULL; }
         } else {
-            logmsg("word translate fail zh='%s'", word);
+            LOG_W("word translate fail zh='%s'", word);
             snprintf(g_word_text, sizeof(g_word_text), "%s", word);
             snprintf(g_word_us, sizeof(g_word_us), "--");
             snprintf(g_word_uk, sizeof(g_word_uk), "--");
@@ -4747,14 +4776,14 @@ static void *word_query_thread(void *arg)
                  "http://dict.youdao.com/dictvoice?audio=%s", uks[0] ? uks : enc);
         snprintf(g_word_text, sizeof(g_word_text), "%s", word);
         word_state_write("OK");
-        logmsg("word query ok word=%s us=%s uk=%s", word, us, uk);
+        LOG_I("word query ok word=%s us=%s uk=%s", word, us, uk);
     } else {
         snprintf(g_word_text, sizeof(g_word_text), "%s", word);
         snprintf(g_word_us, sizeof(g_word_us), "--");
         snprintf(g_word_uk, sizeof(g_word_uk), "--");
         g_word_def[0] = 0;
         word_state_write("FAIL");
-        logmsg("word query fail word=%s resp_len=%d", word, (int)strlen(resp));
+        LOG_W("word query fail word=%s resp_len=%d", word, (int)strlen(resp));
     }
     g_word_busy = 0;
     free(word);
@@ -4777,7 +4806,7 @@ static void word_voice_start(void)
     g_native_dialog_active = 1;
     word_mode_file(1);
     word_state_write("VOICE_WAIT");
-    logmsg("word voice mode on (wait ASR)");
+    LOG_I("word voice mode on (wait ASR)");
 }
 
 static void word_lookup_start(const char *word)
@@ -4807,7 +4836,7 @@ static void word_lookup_start(const char *word)
         g_word_busy = 0;
         free(copy);
         word_state_write("FAIL");
-        logmsg("word query thread create failed");
+        LOG_E("word query thread create failed");
     }
     pthread_attr_destroy(&attr);
 }
@@ -4822,7 +4851,7 @@ static void word_card_close(const char *why)
     g_native_dialog_active = 0;
     word_mode_file(0);
     word_state_write("CLOSED");
-    logmsg("word card close (%s)", why);
+    LOG_I("word card close (%s)", why);
 }
 
 static void word_card_tick(void)
@@ -4918,7 +4947,7 @@ static void word_input_tap(int x, int y)
                 snprintf(q, sizeof(q), "%s", g_word_input_buf);
                 g_word_input_active = 0;
                 word_lookup_start(q);
-                logmsg("word input query: %s", q);
+                LOG_I("word input query: %s", q);
             }
         } else if (ch == KB_FN_BACK) {
             g_word_input_active = 0;
@@ -5079,7 +5108,7 @@ static void *word_play_thread(void *arg)
     char *path = (char *)arg;
     void *lib = dlopen("libmusic_player_api.so", RTLD_NOW);
     if (!lib) {
-        logmsg("word play dlopen failed: %s", dlerror());
+        LOG_E("word play dlopen failed: %s", dlerror());
         free(path); return NULL;
     }
     mp_open_fn f_open = (mp_open_fn)dlsym(lib, "mp_open");
@@ -5089,21 +5118,21 @@ static void *word_play_thread(void *arg)
     mp_handle_fn f_close = (mp_handle_fn)dlsym(lib, "mp_close");
     mp_time_fn f_cur = (mp_time_fn)dlsym(lib, "mp_get_cur_time");
     if (!f_open || !f_set || !f_play || !f_stop || !f_close) {
-        logmsg("word play symbols missing");
+        LOG_E("word play symbols missing");
         dlclose(lib); free(path); return NULL;
     }
     void *mp = f_open();
     if (!mp) {
-        logmsg("word play mp_open failed (music_player service?)");
+        LOG_E("word play mp_open failed (music_player service?)");
         dlclose(lib); free(path); return NULL;
     }
     char url[256];
     snprintf(url, sizeof(url), "file://%s", path);
     if (f_set(mp, url) <= 0 || f_play(mp) < 0) {
-        logmsg("word play set/play failed: %s", path);
+        LOG_E("word play set/play failed: %s", path);
         f_close(mp); dlclose(lib); free(path); return NULL;
     }
-    logmsg("word play start: %s", path);
+    LOG_I("word play start: %s", path);
     /* 停滞判定播完（30s 兜底），与 sair platform_power.c 同款 */
     int prev = -1, stagnant = 0;
     for (int i = 0; i < 60; i++) {
@@ -5116,7 +5145,7 @@ static void *word_play_thread(void *arg)
     f_stop(mp);
     f_close(mp);
     dlclose(lib);
-    logmsg("word play done: %s", path);
+    LOG_I("word play done: %s", path);
     free(path);
     return NULL;
 }
@@ -5134,7 +5163,7 @@ static void word_play_url(const char *url, const char *tag)
         snprintf(cmd, sizeof(cmd), "wget -q -O '%s' -T 6 '%s' 2>/dev/null", path, url);
         if (system(cmd) != 0 || stat(path, &st) != 0 || st.st_size < 256) {
             unlink(path);
-            logmsg("word play download failed: %s", url);
+            LOG_W("word play download failed: %s", url);
             return;
         }
     }
@@ -5147,7 +5176,7 @@ static void word_play_url(const char *url, const char *tag)
     pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
     if (pthread_create(&tid, &attr, word_play_thread, copy) != 0) {
         free(copy);
-        logmsg("word play thread create failed");
+        LOG_E("word play thread create failed");
     }
     pthread_attr_destroy(&attr);
 }
@@ -5167,7 +5196,7 @@ static void word_card_tap(int x, int y)
         word_mode_file(0);
         g_word_input_active = 1;
         snprintf(g_word_input_buf, sizeof(g_word_input_buf), "%s", g_word_text);
-        logmsg("word input page opened (seed=%s)", g_word_input_buf);
+        LOG_I("word input page opened (seed=%s)", g_word_input_buf);
         return;
     }
     if (x >= g_word_us_x0 && x <= g_word_us_x1 &&
@@ -5199,7 +5228,7 @@ static void fx_event_poll(void)
     g_fx_last_ts = (uint64_t)ts;
     if (strcmp(ev, "wake") == 0) {
         int r = sound_fx_play_wav(FX_WAKE_WAV);
-        logmsg("wake fx play wav=%s ret=%d", FX_WAKE_WAV, r);
+        LOG_I("wake fx play wav=%s ret=%d", FX_WAKE_WAV, r);
     } else if (strcmp(ev, "shutdown") == 0) {
         fx_shutdown_start();
     } else if (strcmp(ev, "shutdown_screen") == 0) {
@@ -5207,26 +5236,26 @@ static void fx_event_poll(void)
     } else if (strcmp(ev, "boot") == 0) {
         fx_boot_start();
     } else if (strcmp(ev, "wifi_setup") == 0) {
-        logmsg("wifi_setup dialog requested");
+        LOG_I("wifi_setup dialog requested");
         wifi_dlg_open(); /* 自绘卡片，在 ui_thread 里直接开，不受主线程 get_msg 阻塞影响 */
     } else if (strcmp(ev, "settings") == 0) {
-        logmsg("settings requested via fx_event");
+        LOG_I("settings requested via fx_event");
         settings_open(); /* 面板/ADB 可稳定触发设置中心，便于自动化与无障碍入口 */
     } else if (strcmp(ev, "time_sync") == 0) {
-        logmsg("time sync requested via fx_event");
+        LOG_I("time sync requested via fx_event");
         time_sync_start();
     } else if (strcmp(ev, "time_set") == 0) {
         int yv = 0, mv = 0, dv = 0, hh = 0, mi = 0;
         if (sscanf(line, "%23s %llu %d %d %d %d %d", ev, &ts, &yv, &mv, &dv, &hh, &mi) == 7) {
             int r = time_manual_apply(yv, mv, dv, hh, mi);
-            logmsg("time_set via fx_event %04d-%02d-%02d %02d:%02d ret=%d",
+            LOG_I("time_set via fx_event %04d-%02d-%02d %02d:%02d ret=%d",
                    yv, mv, dv, hh, mi, r);
         }
     } else if (strcmp(ev, "word") == 0) {
         /* T5.12-P2：sair 转发的查词 ASR 事件 "word <ts> <word>"，本阶段先打通通道 */
         char w[40] = "";
         if (sscanf(line, "%23s %llu %39s", ev, &ts, w) == 3) {
-            logmsg("word lookup requested via fx_event: %s", w);
+            LOG_I("word lookup requested via fx_event: %s", w);
             int fd = open("/var/upgrade/.word_req", O_WRONLY | O_CREAT | O_TRUNC, 0644);
             if (fd >= 0) { write(fd, w, strlen(w)); close(fd); }
             word_lookup_start(w); /* 启动异步查词 + 显示结果卡 */
@@ -5239,7 +5268,7 @@ static void fx_event_poll(void)
             txt++;
             /* 去掉尾部换行 */
             char *nl = strchr(txt, '\n'); if (nl) *nl = 0;
-            logmsg("voice word text: %s", txt);
+            LOG_I("voice word text: %s", txt);
             word_lookup_start(txt);
         }
     } else if (strcmp(ev, "sub_test") == 0) {
@@ -5255,7 +5284,7 @@ static void fx_event_poll(void)
             g_sub_clear_pending = 0;
             g_sub_dirty = 1;
             pthread_mutex_unlock(&g_sub_lock);
-            logmsg("sub_test injected: %.80s", txt);
+            LOG_I("sub_test injected: %.80s", txt);
         }
     } else if (strcmp(ev, "wifi_test") == 0) {
         /* 测试/自动化入口：wifi_test <ts> <ssid>|<pwd>[|hidden]，绕过触摸跑控制层。
@@ -5276,7 +5305,7 @@ static void fx_event_poll(void)
                 g_wifi_dlg_until_ms = mono_ms() + 60000;
                 g_native_dialog_active = 1;
                 wifi_ctl_start();
-                logmsg("wifi_test start ssid=%s hidden=%d", g_wifi_target_ssid, g_wifi_hidden_net);
+                LOG_I("wifi_test start ssid=%s hidden=%d", g_wifi_target_ssid, g_wifi_hidden_net);
             }
         }
     }
@@ -5317,7 +5346,7 @@ static void power_key_poll(void)
             if (val == 1 && !g_pwr_down) {
                 g_pwr_down = 1;
                 g_pwr_down_ms = mono_ms();
-                logmsg("power key down code=%u", (unsigned)code);
+                LOG_I("power key down code=%u", (unsigned)code);
             } else if (val == 0 && g_pwr_down) {
                 g_pwr_down = 0;
             }
@@ -5327,7 +5356,7 @@ static void power_key_poll(void)
     if (g_pwr_down && !g_shutdown_until_ms &&
         mono_ms() - g_pwr_down_ms >= PWR_LONG_MS) {
         g_pwr_down = 0; /* 只触发一次，避免按住期间重复起播 */
-        logmsg("power key long press >=%dms -> shutdown fx", PWR_LONG_MS);
+        LOG_I("power key long press >=%dms -> shutdown fx", PWR_LONG_MS);
         fx_shutdown_start();
     }
 }
@@ -5497,7 +5526,7 @@ static int lit_load(void)
         return 0;
     }
     g_lit_map = p; g_lit_map_size = (size_t)st.st_size; g_lit_count = count;
-    logmsg("lit font loaded chars=%u size=%u", (unsigned)count, (unsigned)g_lit_map_size);
+    LOG_I("lit font loaded chars=%u size=%u", (unsigned)count, (unsigned)g_lit_map_size);
     return 1;
 }
 
@@ -5505,7 +5534,7 @@ static int lit_stroke_load(void)
 {
     if (g_stroke_map) return 1;
     int fd = res_open("data/strokes.bin");
-    if (fd < 0) { logmsg("lit strokes unavailable"); return 0; }
+    if (fd < 0) { LOG_W("lit strokes unavailable"); return 0; }
     struct stat st;
     if (fstat(fd, &st) != 0 || st.st_size < 64) { close(fd); return 0; }
     void *m = mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
@@ -5520,12 +5549,12 @@ static int lit_stroke_load(void)
         data_off != 24 + count * 12 || py_cnt != count ||
         py_off + (size_t)count * 32 > (size_t)st.st_size || py_off < data_off) {
         munmap(m, (size_t)st.st_size);
-        logmsg("lit strokes bad header");
+        LOG_E("lit strokes bad header");
         return 0;
     }
     g_stroke_map = p; g_stroke_map_size = (size_t)st.st_size;
     g_stroke_count = count; g_stroke_data_off = data_off; g_stroke_pinyin_off = py_off;
-    logmsg("lit strokes loaded chars=%u size=%u", (unsigned)count, (unsigned)g_stroke_map_size);
+    LOG_I("lit strokes loaded chars=%u size=%u", (unsigned)count, (unsigned)g_stroke_map_size);
     return 1;
 }
 
@@ -5533,7 +5562,7 @@ static int lit_audio_load(void)
 {
     if (g_audio_map) return 1;
     int fd = res_open("data/lit_audio.bin");
-    if (fd < 0) { logmsg("lit audio unavailable"); return 0; }
+    if (fd < 0) { LOG_W("lit audio unavailable"); return 0; }
     struct stat st;
     if (fstat(fd, &st) != 0 || st.st_size < 64) { close(fd); return 0; }
     void *m = mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
@@ -5545,12 +5574,12 @@ static int lit_audio_load(void)
     if (memcmp(p, "CTIA", 4) != 0 || ver != 1 || count == 0 || count > 2048 ||
         data_off != 16 + count * 24 || data_off > (size_t)st.st_size) {
         munmap(m, (size_t)st.st_size);
-        logmsg("lit audio bad header");
+        LOG_E("lit audio bad header");
         return 0;
     }
     g_audio_map = p; g_audio_map_size = (size_t)st.st_size;
     g_audio_count = count; g_audio_data_off = data_off;
-    logmsg("lit audio loaded entries=%u size=%u", (unsigned)count, (unsigned)g_audio_map_size);
+    LOG_I("lit audio loaded entries=%u size=%u", (unsigned)count, (unsigned)g_audio_map_size);
     return 1;
 }
 
@@ -5758,7 +5787,7 @@ static void *lit_play_thread(void *arg)
     char *seq = (char *)arg;
     void *lib = dlopen("libmusic_player_api.so", RTLD_NOW);
     if (!lib) {
-        logmsg("lit audio dlopen failed: %s", dlerror());
+        LOG_E("lit audio dlopen failed: %s", dlerror());
         free(seq); g_lit_playing = 0; return NULL;
     }
     mp_open_fn f_open = (mp_open_fn)dlsym(lib, "mp_open");
@@ -5768,12 +5797,12 @@ static void *lit_play_thread(void *arg)
     mp_handle_fn f_close = (mp_handle_fn)dlsym(lib, "mp_close");
     mp_time_fn f_cur = (mp_time_fn)dlsym(lib, "mp_get_cur_time");
     if (!f_open || !f_set || !f_play || !f_stop || !f_close || !lit_audio_load()) {
-        logmsg("lit audio symbols/data missing");
+        LOG_E("lit audio symbols/data missing");
         dlclose(lib); free(seq); g_lit_playing = 0; return NULL;
     }
     void *mp = f_open();
     if (!mp) {
-        logmsg("lit audio mp_open failed");
+        LOG_E("lit audio mp_open failed");
         dlclose(lib); free(seq); g_lit_playing = 0; return NULL;
     }
     char *save = NULL;
@@ -5781,7 +5810,7 @@ static void *lit_play_thread(void *arg)
          key = strtok_r(NULL, "|", &save)) {
         uint32_t off = 0, len = 0;
         if (!lit_audio_find(key, &off, &len)) {
-            logmsg("lit audio key missing: %s", key);
+            LOG_W("lit audio key missing: %s", key);
             continue;
         }
         int fd = open(LIT_TMP_MP3, O_WRONLY | O_CREAT | O_TRUNC, 0644);
@@ -5790,10 +5819,10 @@ static void *lit_play_thread(void *arg)
         close(fd);
         if (wr != (ssize_t)len) break;
         if (f_set(mp, "file://" LIT_TMP_MP3) <= 0 || f_play(mp) < 0) {
-            logmsg("lit audio set/play failed: %s", key);
+            LOG_I("lit audio set/play failed: %s", key);
             break;
         }
-        logmsg("lit play seg=%s len=%u", key, (unsigned)len);
+        LOG_I("lit play seg=%s len=%u", key, (unsigned)len);
         int prev = -1, stagnant = 0;
         for (int i = 0; i < 40 && !g_lit_abort_play; i++) {
             usleep(500 * 1000);
@@ -5808,7 +5837,7 @@ static void *lit_play_thread(void *arg)
     f_close(mp);
     dlclose(lib);
     unlink(LIT_TMP_MP3);
-    logmsg("lit play done");
+    LOG_I("lit play done");
     free(seq);
     g_lit_playing = 0;
     g_lit_dirty = 1;
@@ -5829,7 +5858,7 @@ static void lit_play_keys(const char *seq)
     pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
     if (pthread_create(&tid, &attr, lit_play_thread, copy) != 0) {
         free(copy); g_lit_playing = 0;
-        logmsg("lit play thread create failed");
+        LOG_I("lit play thread create failed");
     }
     pthread_attr_destroy(&attr);
 }
@@ -5852,7 +5881,7 @@ static void lit_reset_strokes(void)
 
 static void lit_open(void)
 {
-    if (!lit_load()) { logmsg("lit data unavailable"); return; }
+    if (!lit_load()) { LOG_I("lit data unavailable"); return; }
     lit_stroke_load();
     lit_audio_load();
     g_lit_active = 1;
@@ -5868,7 +5897,7 @@ static void lit_open(void)
     g_lit_query[0] = 0;
     lit_query_rebuild();
     lit_reset_strokes();
-    logmsg("lit app opened count=%u strokes=%u audio=%u",
+    LOG_I("lit app opened count=%u strokes=%u audio=%u",
            (unsigned)g_lit_count, (unsigned)g_stroke_count, (unsigned)g_audio_count);
 }
 
@@ -5882,7 +5911,7 @@ static void lit_close(const char *why)
     g_lit_step_anim = 0;
     g_lit_abort_play = 1;
     g_lit_dirty = 0;
-    logmsg("lit app close (%s)", why);
+    LOG_I("lit app close (%s)", why);
 }
 
 static void lit_card_tick(void)
@@ -5896,7 +5925,7 @@ static void lit_card_tick(void)
         if (step >= g_lit_total) {
             g_lit_done = g_lit_total; g_lit_frac = 0;
             g_lit_auto = 0; g_lit_dirty = 1;
-            logmsg("lit stroke auto done idx=%d", g_lit_idx);
+            LOG_I("lit stroke auto done idx=%d", g_lit_idx);
         } else {
             g_lit_done = step;
             g_lit_frac = (int)((el % LIT_AUTO_STEP_MS) * 100 / LIT_AUTO_STEP_MS);
@@ -6047,7 +6076,7 @@ static void lit_lib_tap(int x, int y)
 {
     if (lit_in_rect(x, y, g_lit_top_btn[0])) {
         g_lit_lib = 2; g_lit_dirty = 1;
-        logmsg("lit search open query=%s", g_lit_query);
+        LOG_I("lit search open query=%s", g_lit_query);
         return;
     }
     if (lit_in_rect(x, y, g_lit_top_btn[1])) {
@@ -6078,7 +6107,7 @@ static void lit_lib_tap(int x, int y)
         g_lit_lib = 0;
         struct lit_entry e;
         if (lit_entry_get(g_lit_idx, &e))
-            logmsg("lit pick from lib idx=%d hanzi=%s query=%s", g_lit_idx, e.hanzi, g_lit_query);
+            LOG_I("lit pick from lib idx=%d hanzi=%s query=%s", g_lit_idx, e.hanzi, g_lit_query);
         return;
     }
 }
@@ -6096,7 +6125,7 @@ static void lit_search_tap(int x, int y)
             g_lit_lib = 1; g_lit_dirty = 1;
         } else if (fn == KB_FN_OK) {
             g_lit_lib = 1; g_lit_lib_page = 0; g_lit_dirty = 1;
-            logmsg("lit search submit q=%s hits=%d", g_lit_query, g_lit_match_n);
+            LOG_I("lit search submit q=%s hits=%d", g_lit_query, g_lit_match_n);
         } else if (fn == KB_FN_DEL) {
             int n = (int)strlen(g_lit_query);
             if (n > 0) g_lit_query[n - 1] = 0;
@@ -6197,7 +6226,7 @@ static void lit_card_tap(int x, int y)
     if (g_lit_lib == 2) { lit_search_tap(x, y); return; }
     if (lit_in_rect(x, y, g_lit_top_btn[0])) {
         g_lit_lib = 1; g_lit_lib_page = 0; g_lit_dirty = 1;
-        logmsg("lit library open query=%s hits=%d", g_lit_query, g_lit_match_n);
+        LOG_I("lit library open query=%s hits=%d", g_lit_query, g_lit_match_n);
         return;
     }
     for (int i = 0; i < 6; i++) {
@@ -6214,7 +6243,7 @@ static void lit_card_tap(int x, int y)
             g_lit_step_anim = 0; g_lit_auto = (g_lit_total > 0);
             g_lit_stroke_start_ms = mono_ms();
             g_lit_dirty = 1;
-            logmsg("lit stroke auto start idx=%d total=%d", g_lit_idx, g_lit_total);
+            LOG_I("lit stroke auto start idx=%d total=%d", g_lit_idx, g_lit_total);
         } else if (i == 3) { /* 单步（下一笔渐进动画，写完整字后自动从头循环） */
             g_lit_auto = 0;
             if (g_lit_total <= 0) return;
@@ -6222,7 +6251,7 @@ static void lit_card_tap(int x, int y)
             g_lit_frac = 0; g_lit_step_anim = 1;
             g_lit_stroke_start_ms = mono_ms();
             g_lit_dirty = 1;
-            logmsg("lit stroke step idx=%d stroke=%d/%d",
+            LOG_I("lit stroke step idx=%d stroke=%d/%d",
                    g_lit_idx, g_lit_done, g_lit_total);
         } else if (i == 4 || i == 5) { /* 拼读 / 整字 */
             char ini[8], fin[8], plain[8], seq[64] = "";
@@ -6234,7 +6263,7 @@ static void lit_card_tap(int x, int y)
             strcat(seq, e.hanzi);
             lit_play_keys(seq);
             g_lit_dirty = 1;
-            logmsg("lit speak mode=%s seq=%s", i == 4 ? "phonics" : "word", seq);
+            LOG_I("lit speak mode=%s seq=%s", i == 4 ? "phonics" : "word", seq);
         }
         return;
     }
@@ -6593,7 +6622,7 @@ static void draw_ui(void)
                 g_bl_off = 1;
             }
             lcd_on = 0;
-            logmsg("screen off (bl saved=%d owner=%d)", g_bl_saved, owner_is_active());
+            LOG_I("screen off (bl saved=%d owner=%d)", g_bl_saved, owner_is_active());
         }
         close(fd);
         return;
@@ -6614,7 +6643,7 @@ static void draw_ui(void)
                 bl_set(g_bl_saved > 0 ? g_bl_saved : 200);
                 g_bl_off = 0;
             }
-            logmsg("screen wake (owner=0, saved=%d)", g_bl_saved);
+            LOG_I("screen wake (owner=0, saved=%d)", g_bl_saved);
         }
     }
     if (!lcd_on) {
@@ -6813,7 +6842,7 @@ present:
     int pr = ioctl(fd, FB_PAN_DISPLAY_IOCTL, vi);
     if (pr < 0 && !g_pan_warned) {
         g_pan_warned = 1;
-        logmsg("FBIOPAN_DISPLAY failed errno=%d", errno);
+        LOG_E("FBIOPAN_DISPLAY failed errno=%d", errno);
     }
     ioctl(fd, FB_REFRESH_IOCTL, 0);
     close(fd);
@@ -6834,7 +6863,7 @@ static void sub_clear_tick(void)
         due = 1;
     }
     pthread_mutex_unlock(&g_sub_lock);
-    if (due) logmsg("subtitle cleared (state idle)");
+    if (due) LOG_I("subtitle cleared (state idle)");
 }
 
 static void *ui_thread(void *arg)
@@ -6846,7 +6875,7 @@ static void *ui_thread(void *arg)
     char prev_state[36] = "";
     char prev_sub[SUBTITLE_MAX + 1] = "";
     while (g_run) {
-        if ((ticks++ % 25) == 0) { bg_mkdir_if_card(); saver_rescan(); }
+        if ((ticks++ % 25) == 0) { bg_mkdir_if_card(); saver_rescan(); stub_log_level_reload(); }
         standby_reload_if_changed();
         /* 记录硬件熄屏态（含 bl_power/bl_onoff 链），点亮后靠 2s 记忆窗口补判 */
         screen_off_tick();
@@ -6862,7 +6891,7 @@ static void *ui_thread(void *arg)
         if ((ticks % 1800) == 0 && !g_time_sync_busy &&
             time(NULL) < (time_t)TIME_UNSET_EPOCH &&
             mono_ms() - g_time_sync_done_ms > 60000) {
-            logmsg("rtc still unset, retry time sync");
+            LOG_W("rtc still unset, retry time sync");
             time_sync_start_ex(0);
         }
         power_key_poll();                 /* T5.8: 物理电源键长按触发关机音效/动画 */
@@ -6877,12 +6906,12 @@ static void *ui_thread(void *arg)
             g_boot_until_ms = 0;
             sound_fx_stop();
             need = 1;
-            logmsg("boot fx skipped by touch");
+            LOG_I("boot fx skipped by touch");
         }
         if (g_boot_until_ms && fx_now >= g_boot_until_ms) {
             g_boot_until_ms = 0;
             need = 1;
-            logmsg("boot fx end");
+            LOG_I("boot fx end");
         }
         if (g_poweroff_at_ms && fx_now >= g_poweroff_at_ms) {
             shutdown_execute_poweroff();
@@ -6891,7 +6920,7 @@ static void *ui_thread(void *arg)
         if (g_shutdown_until_ms && fx_now >= g_shutdown_until_ms) {
             g_shutdown_until_ms = 0;
             need = 1;
-            logmsg("shutdown fx end");
+            LOG_I("shutdown fx end");
         }
         time_t now = time(NULL);
         if (!last_act) last_act = now;
@@ -6942,7 +6971,7 @@ static void *ui_thread(void *arg)
             if (g_stby_state != 0) {
                 g_stby_state = 0;
                 need = 1;
-                logmsg("standby wake (activity%s)", owner ? "/owner" : "");
+                LOG_I("standby wake (activity%s)", owner ? "/owner" : "");
             }
         }
         /* owner 占用期间强制不进入待机（即使 idle 超时） */
@@ -6954,14 +6983,14 @@ static void *ui_thread(void *arg)
                 if (idle >= g_stby_min * 60) {
                     g_stby_state = (g_stby_mode == 3) ? 2 : 1;
                     if (g_stby_state == 1) { saver_rescan(); g_saver_idx = saver_start_idx(); g_saver_last = now; }
-                    logmsg("standby enter state=%d idle=%d", g_stby_state, idle);
+                    LOG_I("standby enter state=%d idle=%d", g_stby_state, idle);
                     need = 1;
                 }
             } else if (g_stby_state == 1) {
                 if (g_stby_mode == 3) { g_stby_state = 2; need = 1; }
                 else if (g_stby_mode == 2 && idle >= (g_stby_min + g_soff_min) * 60) {
                     g_stby_state = 2;
-                    logmsg("standby screen off idle=%d", idle);
+                    LOG_I("standby screen off idle=%d", idle);
                     need = 1;
                 }
             } else if (g_stby_state == 2 && g_stby_mode == 1) {
@@ -6976,7 +7005,7 @@ static void *ui_thread(void *arg)
         if (g_stby_state == 1 && g_saver_count > 0 && now - g_saver_last >= g_saver_sec) {
             g_saver_last = now;
             g_saver_idx = saver_next_idx(g_saver_idx);
-            logmsg("saver next idx=%d/%d order=%s", g_saver_idx, g_saver_count, g_saver_rand ? "rand" : "seq");
+            LOG_I("saver next idx=%d/%d order=%s", g_saver_idx, g_saver_count, g_saver_rand ? "rand" : "seq");
             need = 1;
         }
         /* T5.27: 空 saver 目录时休眠界面环境动效（~450ms 一帧，仅亮屏待机态重绘） */
@@ -6988,7 +7017,7 @@ static void *ui_thread(void *arg)
             g_lit_dirty = 0;
             g_tap_dirty = 0;
             draw_ui(); /* 弹窗期间 draw_ui 内部走 wifi_dlg_draw 分支 */
-            if (tapped) logmsg("tap redraw ms=%u", (unsigned)(mono_ms() - t_draw));
+            if (tapped) LOG_I("tap redraw ms=%u", (unsigned)(mono_ms() - t_draw));
         }
         usleep(30000); /* T5.20: 33Hz 轮询，触摸响应 ≤33ms；笔顺动画 220ms/笔约 7 帧 */
     }
@@ -6999,6 +7028,7 @@ int main(int argc, char **argv)
 {
     const char *name = getenv("STUB_NAME");
     if (!name || !name[0]) name = "launcher";
+    stub_log_level_reload();
 
     /* 固定版本标记：供面板展示与部署后校验（老版本无此文件，回滚后显示未知） */
     {
@@ -7012,7 +7042,7 @@ int main(int argc, char **argv)
     setenv("TZ", "UTC0", 1);
     tzset();
     srand((unsigned)time(NULL) ^ ((unsigned)getpid() << 8));
-    logmsg("boot pid=%d ver=%s argc=%d name=%s argv0=%s", (int)getpid(), STUB_VERSION, argc, name, argc > 0 ? argv[0] : "(null)");
+    LOG_I("boot pid=%d ver=%s argc=%d name=%s argv0=%s", (int)getpid(), STUB_VERSION, argc, name, argc > 0 ? argv[0] : "(null)");
     mkdir("/dev/mqueue", 0755);
     mount("none", "/dev/mqueue", "mqueue", 0, NULL);
 
@@ -7041,7 +7071,7 @@ int main(int argc, char **argv)
     vol_osd_poll();
     g_boot_until_ms = mono_ms() + FX_BOOT_MS; /* T5.8: 首帧即展示开机动画 */
     draw_ui();
-    logmsg("ui drawn");
+    LOG_I("ui drawn");
 
     pthread_t th;
     pthread_attr_t attr;
@@ -7049,22 +7079,22 @@ int main(int argc, char **argv)
     pthread_attr_setstacksize(&attr, 64 * 1024);
     int tr = pthread_create(&th, &attr, ui_thread, NULL);
     pthread_attr_destroy(&attr);
-    logmsg("ui thread create=%d", tr);
+    LOG_I("ui thread create=%d", tr);
     /* T5.34: 拆机/断电后 RTC 复位（时间回到 2018），联网开机 6s 后自动对时并写回 RTC */
     if (time(NULL) < (time_t)TIME_UNSET_EPOCH) {
-        logmsg("rtc looks unset, auto time sync in 6s");
+        LOG_W("rtc looks unset, auto time sync in 6s");
         time_sync_start_ex(6);
     }
 
     int ur = applib_unregister_app(name);
-    logmsg("pre applib_unregister_app(%s)=%d errno=%d", name, ur, errno);
+    LOG_I("pre applib_unregister_app(%s)=%d errno=%d", name, ur, errno);
     int reg = applib_register_app(name);
-    logmsg("pre applib_register_app(%s)=%d errno=%d", name, reg, errno);
+    LOG_I("pre applib_register_app(%s)=%d errno=%d", name, reg, errno);
 
     int ret = applib_init(argc, argv);
-    logmsg("applib_init(argc=%d argv0=%s)=%d errno=%d", argc, argc > 0 ? argv[0] : "(null)", ret, errno);
+    LOG_I("applib_init(argc=%d argv0=%s)=%d errno=%d", argc, argc > 0 ? argv[0] : "(null)", ret, errno);
     if (!ret) {
-        logmsg("applib_init failed, stay alive without applib");
+        LOG_E("applib_init failed, stay alive without applib");
         while (g_run) sleep(1);
         return 0;
     }
@@ -7088,6 +7118,6 @@ int main(int argc, char **argv)
     }
     applib_unregister_app(name);
     applib_quit();
-    logmsg("exit clean");
+    LOG_I("exit clean");
     return 0;
 }

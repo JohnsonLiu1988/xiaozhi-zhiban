@@ -2912,10 +2912,11 @@ int main(int argc, char *argv[])
 {
     int ret;
 
+    /* T5.37: plog_init 内部加载持久化级别（默认 WARN），不再强制 INFO */
     plog_init(PLOG_PATH);
-    plog_set_level(PLOG_LEVEL_INFO);
 
     {
+        int prev_level = plog_get_level();
         const char *ver_file = "/var/upgrade/.xiaozhi_version";
         char old_ver[64] = {0};
         FILE *vfp = fopen(ver_file, "r");
@@ -2936,7 +2937,7 @@ int main(int argc, char *argv[])
             plog_init(NULL);
             plog_set_level(PLOG_LEVEL_DEBUG);
             PLOG_I("BOOT", "版本变更 %s -> %s, 已清除旧日志", old_ver[0] ? old_ver : "(无)", XIAOZHI_VERSION);
-            plog_set_level(PLOG_LEVEL_INFO);
+            plog_set_level(prev_level);
             vfp = fopen(ver_file, "w");
             if (vfp)
             {

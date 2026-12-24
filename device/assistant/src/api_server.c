@@ -438,14 +438,17 @@ void api_server_check_commands(void)
 
         if (parse_json_str(buf, "log_level", log_level, sizeof(log_level)) == 0 && log_level[0])
         {
+            /* T5.37: 落盘到 /var/upgrade/.sair_log_level，重启后保持 */
             if (strcmp(log_level, "DEBUG") == 0)
-                plog_set_level(PLOG_LEVEL_DEBUG);
+                plog_set_level_persist(PLOG_LEVEL_DEBUG);
             else if (strcmp(log_level, "INFO") == 0)
-                plog_set_level(PLOG_LEVEL_INFO);
-            else if (strcmp(log_level, "WARN") == 0)
-                plog_set_level(PLOG_LEVEL_WARN);
+                plog_set_level_persist(PLOG_LEVEL_INFO);
+            else if (strcmp(log_level, "WARN") == 0 || strcmp(log_level, "WARNING") == 0)
+                plog_set_level_persist(PLOG_LEVEL_WARN);
             else if (strcmp(log_level, "ERROR") == 0)
-                plog_set_level(PLOG_LEVEL_ERROR);
+                plog_set_level_persist(PLOG_LEVEL_ERROR);
+            else
+                PLOG_W(TAG, "无效 log_level: %s", log_level);
             api_server_write_config();
         }
         {

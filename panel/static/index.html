@@ -251,12 +251,20 @@
               <span id="xwebdVersion" class="badge">--</span>
             </div>
             <div class="form-group">
-              <label class="form-label">日志采集级别 <span class="tip-ico" data-tip="设备端写入日志文件的最低级别。排查问题时用 DEBUG；日常适当调高级别可减少闪存写入。" tabindex="-1">!</span></label>
+              <label class="form-label">面板内核日志级别 <span class="tip-ico" data-tip="xwebd 写入日志文件的最低级别，默认 WARN 并持久化，重启后保持。排查问题时用 DEBUG。" tabindex="-1">!</span></label>
               <select id="cfgLogLevel" class="select">
-                <option value="">全部</option>
                 <option value="DEBUG">调试 (DEBUG)</option>
                 <option value="INFO">信息 (INFO)</option>
-                <option value="WARN">警告 (WARN)</option>
+                <option value="WARN" selected>警告 (WARN)</option>
+                <option value="ERROR">错误 (ERROR)</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label class="form-label">启动器日志级别 <span class="tip-ico" data-tip="launcher_stub 写入日志文件的最低级别，默认 WARN 并持久化，重启后保持。排查界面/触摸问题时用 DEBUG。" tabindex="-1">!</span></label>
+              <select id="cfgLauncherLogLevel" class="select">
+                <option value="DEBUG">调试 (DEBUG)</option>
+                <option value="INFO">信息 (INFO)</option>
+                <option value="WARN" selected>警告 (WARN)</option>
                 <option value="ERROR">错误 (ERROR)</option>
               </select>
             </div>
@@ -402,7 +410,7 @@
                 <summary>更多选项（进阶）</summary>
                 <div class="fold-body">
                   <div class="form-group">
-                    <label class="form-label">日志级别 <span class="tip-ico" data-tip="助手进程写入日志的最低级别。排查问题时用 DEBUG，日常用 INFO 可减少闪存写入。" tabindex="-1">!</span></label>
+                    <label class="form-label">日志级别 <span class="tip-ico" data-tip="助手进程写入日志的最低级别，默认 WARN 并持久化，重启后保持。排查问题时用 DEBUG。" tabindex="-1">!</span></label>
                     <select id="cfgSairLogLevel" class="select">
                       <option value="">不修改</option>
                       <option value="DEBUG">调试 (DEBUG)</option>
@@ -562,6 +570,29 @@
                 </select>
               </div>
               <div id="logAssistant" class="log-container">
+                <div class="empty-state">等待连接设备...</div>
+              </div>
+            </div>
+            <div class="log-panel">
+              <div class="log-panel-header">
+                <span class="log-panel-title">启动器</span>
+                <div class="log-panel-btns">
+                  <button class="btn btn-ghost btn-xs" onclick="refreshLogPanel('launcher', true)">刷新</button>
+                  <button class="btn btn-ghost btn-xs" onclick="clearLogPanel('launcher')">清屏</button>
+                  <button class="btn btn-danger btn-xs" onclick="cleanLogPanel('launcher')">清理</button>
+                </div>
+              </div>
+              <div class="log-panel-options">
+                <label class="auto-refresh-xs"><input type="checkbox" id="autoRefreshLauncher" checked> 自动</label>
+                <select id="logLevelLauncher" onchange="refreshLogPanel('launcher', true)" class="log-filter-xs">
+                  <option value="">全部</option>
+                  <option value="E">错误</option>
+                  <option value="W">警告</option>
+                  <option value="I">信息</option>
+                  <option value="D">调试</option>
+                </select>
+              </div>
+              <div id="logLauncher" class="log-container">
                 <div class="empty-state">等待连接设备...</div>
               </div>
             </div>

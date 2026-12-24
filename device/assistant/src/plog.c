@@ -13,6 +13,7 @@
 
 #include "plog.h"
 #include "zb_log_paths.h"
+#include "zb_log_level.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -25,8 +26,8 @@
 
 /* 日志文件描述符 */
 static int g_plog_fd = -1;
-/* 当前日志级别，低于此级别的日志不输出 */
-static int g_plog_level = PLOG_LEVEL_INFO;
+/* 当前日志级别，低于此级别的日志不输出；T5.37: 默认 WARN，启动时读持久化配置 */
+static int g_plog_level = ZB_LL_DEFAULT;
 /* 日志写入互斥锁 */
 static pthread_mutex_t g_plog_mutex = PTHREAD_MUTEX_INITIALIZER;
 /* 当前日志文件大小 */
@@ -162,6 +163,8 @@ void plog_init(const char *path)
             g_plog_size = 0;
         }
     }
+    /* T5.37: 从 /var/upgrade/.sair_log_level 恢复级别，无配置时保持默认 WARN */
+    g_plog_level = zb_log_level_load(ZB_SAIR_LOG_LEVEL_CONF, g_plog_level);
     pthread_mutex_unlock(&g_plog_mutex);
 }
 
@@ -187,6 +190,13 @@ void plog_close(void)
 void plog_set_level(int level)
 {
     g_plog_level = level;
+}
+
+void plog_set_level_persist(int level)
+{
+    g_plog_level = level;
+    if (zb_log_level_save(ZB_SAIR_LOG_LEVEL_CONF, level) != 0)
+        PLOG_W("PLOG", "日志级别持久化失败: %s", ZB_SAIR_LOG_LEVEL_CONF);
 }
 
 /**

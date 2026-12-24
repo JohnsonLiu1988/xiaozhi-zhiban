@@ -14,6 +14,7 @@
 void plog_init(const char* path);
 void plog_close(void);
 void plog_set_level(int level);
+void plog_set_level_persist(int level); /* T5.37: 设置并持久化到 /var/upgrade/.sair_log_level */
 int plog_get_level(void);
 void plog_write(int level, const char* tag, const char* fmt, ...);
 void plog_vwrite(int level, const char* tag, const char* fmt, va_list ap);
