@@ -1912,17 +1912,21 @@ static int handle_post_assistant_uninstall(int fd, const char *body, const char 
 static void zb_truncate_log_both(const char *name) {
     char p[256];
     int fd;
+    /* 清空自身日志前必须先关闭 g_plog_fd：同进程另一个 O_APPEND fd 持有
+     * 时，VFAT 上外部 O_TRUNC 会导致原 fd 后续写入不再落盘。 */
+    int self_log = (strcmp(name, "xwebd.log") == 0);
+    if (self_log) {
+        pthread_mutex_lock(&g_plog_mutex);
+        if (g_plog_fd >= 0) { close(g_plog_fd); g_plog_fd = -1; }
+        pthread_mutex_unlock(&g_plog_mutex);
+    }
     snprintf(p, sizeof(p), "%s/%s", ZB_LOG_DIR, name);
     fd = open(p, O_WRONLY | O_TRUNC);
     if (fd >= 0) close(fd);
     snprintf(p, sizeof(p), "%s/%s", ZB_OLD_DIR, name);
     fd = open(p, O_WRONLY | O_TRUNC);
     if (fd >= 0) close(fd);
-    if (strcmp(name, "xwebd.log") == 0) {
-        pthread_mutex_lock(&g_plog_mutex);
-        g_plog_size = 0;
-        pthread_mutex_unlock(&g_plog_mutex);
-    }
+    if (self_log) xlog_init(NULL);
 }
 
 static int handle_post_assistant_logs_clear(int fd, const char *body, const char *query) {
