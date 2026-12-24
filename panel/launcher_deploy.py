@@ -7,20 +7,22 @@ launcher_deploy.py — 启动器（launcher-stub）部署 / 回滚 / 原厂切�
     只负责把已构建好的二进制「上传 + 校验 + 部署」。故不照搬 fork 的编译/通道机制。
   - 设备文件操作（md5/cp/cat/kill）复用 adb_manager._adb 走 adb shell。
 
-设备路径约定（与 docs/LAUNCHER_REPLACE_PLAN.md 附录 D 一致）：
-  /var/upgrade/launcher_new         当前 launcher 二进制（开机 bind 到 /usr/bin/launcher）
-  /var/upgrade/launcher_new.tmp     上传暂存
-  /var/upgrade/launcher_new.bak     旧版备份（回滚用）
+设备路径约定（T5.39 与语音助手对齐，见 docs/LAUNCHER_REPLACE_TODO.md）：
+  /var/upgrade/launcher            当前 launcher 二进制（开机 bind 到 /usr/bin/launcher，对齐 /var/upgrade/sair）
+  /var/upgrade/launcher_new        CI 构建产物 / 待更新包（对齐 /var/upgrade/sair_new）
+  /var/upgrade/launcher.tmp        上传暂存
+  /var/upgrade/launcher_backup     旧版备份（回滚用，对齐 /var/upgrade/sair_backup）
   /var/upgrade/manager_patched      patched manager（wrapper bind 到 /usr/bin/manager）
   /var/upgrade/manager_patched.tmp  上传暂存
   /var/upgrade/manager_patched.bak  旧版备份
   /var/upgrade/DISABLE_B            存在 → wrapper 跳过注入走原厂；删除 → 恢复注入
-  /var/upgrade/.launcher_version    版本标记
+  /var/upgrade/.launcher_version    版本标记（对齐 /var/upgrade/.xiaozhi_version）
   /var/upgrade/.b_boot_crash_count  wrapper 兜底短命启动计数（0=健康）
 
-!!! 关键（PITFALLS §4.3）：launcher_new / manager_patched 是 bind mount 的源文件，
-    更新必须 `cat tmp > bin` 原地覆盖以保留 inode，绝不能 mv/rm 后重建，
+!!! 关键（PITFALLS §4.3）：launcher / manager_patched 是 bind mount 的源文件，
+    有线 ADB 更新必须 `cat tmp > bin` 原地覆盖以保留 inode，绝不能 mv/rm 后重建，
     否则 /usr/bin/launcher 仍指向旧 inode，重启后仍是旧程序。
+    （无线热更新走 xwebd /api/launcher/upgrade：rename 替换 + 重新 bind + cmd.json/SIGUSR1/execv）
 
 !!! 更新二进制后必须整机 reboot 才生效：正在运行的进程已把旧代码映射进内存；
     整机重启也让 manager wrapper 重新执行 S1/S2 bind，确保注入态一致。
@@ -38,9 +40,9 @@ from adb_manager import _adb
 logger = logging.getLogger("panel.launcher_deploy")
 
 # 设备端路径
-DEV_LAUNCHER = "/var/upgrade/launcher_new"
-DEV_LAUNCHER_TMP = "/var/upgrade/launcher_new.tmp"
-DEV_LAUNCHER_BAK = "/var/upgrade/launcher_new.bak"
+DEV_LAUNCHER = "/var/upgrade/launcher"
+DEV_LAUNCHER_TMP = "/var/upgrade/launcher.tmp"
+DEV_LAUNCHER_BAK = "/var/upgrade/launcher_backup"
 DEV_MANAGER_PATCHED = "/var/upgrade/manager_patched"
 DEV_MANAGER_PATCHED_TMP = "/var/upgrade/manager_patched.tmp"
 DEV_MANAGER_PATCHED_BAK = "/var/upgrade/manager_patched.bak"
@@ -126,7 +128,7 @@ def get_status(serial=None):
     一次 adb shell 拿全部字段（用 ===SEC=== 分隔），减少往返。
     """
     if not _device_exists(DEV_LAUNCHER, serial) and not _device_exists(DEV_MANAGER_PATCHED, serial):
-        return {"ok": False, "error": "设备上未找到 launcher_new / manager_patched，可能尚未注入"}
+        return {"ok": False, "error": "设备上未找到 launcher / manager_patched，可能尚未注入或仍为旧路径 launcher_new（需迁移）"}
 
     script = (
         "echo ===L===; md5sum %s 2>/dev/null; "
