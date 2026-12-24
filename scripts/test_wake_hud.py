@@ -60,6 +60,9 @@ def run_static_guards():
              ("Starting", "Activating", "Idle", "Connecting", "Listening", "Speaking", "Cleaning"))),
         ("plog 无绕过级别过滤的 STATE 例外",
          "PLOG_LEVEL_STATE" not in plog_c and "PLOG_LEVEL_STATE" not in plog_h),
+        ("版本变更无临时提级绕过 ERROR",
+         "plog_set_level(PLOG_LEVEL_DEBUG)" not in main_c and
+         "g_stub_log_level = ZB_LL_DEBUG" not in stub_c),
         ("launcher_stub 主状态源为 /tmp/sair_status.json",
          'zb_sair_state_from_file("/tmp/sair_status.json"' in stub_c),
         ("唤醒动画 HUD 在 present_osd 处叠加",

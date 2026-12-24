@@ -240,13 +240,10 @@ static void launcher_version_init(int hot)
         fclose(fp);
     }
     if (strcmp(old_ver, LAUNCHER_VERSION) != 0) {
-        int prev_level = g_stub_log_level;
         int lfd = open(STUB_LOG_PATH, O_WRONLY | O_CREAT | O_TRUNC, 0644);
         if (lfd >= 0) close(lfd);
-        g_stub_log_level = ZB_LL_DEBUG;
         LOG_I("version changed %s -> %s, old log cleared",
               old_ver[0] ? old_ver : "(none)", LAUNCHER_VERSION);
-        g_stub_log_level = prev_level;
         fp = fopen(ver_file, "w");
         if (fp) {
             fprintf(fp, "%s\n", LAUNCHER_VERSION);
