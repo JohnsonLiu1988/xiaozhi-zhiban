@@ -2,7 +2,7 @@
  * zb_log_level.h - 设备端统一日志级别解析与持久化（T5.37）
  *
  * 三路设备日志（xwebd / sair / launcher_stub）共用同一套级别语义：
- *   ERROR=0 < WARN=1 < INFO=2 < DEBUG=3，默认 WARN（减少闪存写入）。
+ *   ERROR=0 < WARN=1 < INFO=2 < DEBUG=3，默认 ERROR（最小化闪存写入）。
  *
  * 配置文件放在 /var/upgrade（jffs2 持久分区），与可执行程序同生命周期，
  * 不依赖 /mnt/udisk 异步挂载；写入采用 tmp + rename 原子替换。
@@ -20,7 +20,7 @@
 #define ZB_LL_WARN  1
 #define ZB_LL_INFO  2
 #define ZB_LL_DEBUG 3
-#define ZB_LL_DEFAULT ZB_LL_WARN
+#define ZB_LL_DEFAULT ZB_LL_ERROR
 
 #define ZB_LAUNCHER_LOG_LEVEL_CONF "/var/upgrade/.launcher_log_level"
 #define ZB_SAIR_LOG_LEVEL_CONF     "/var/upgrade/.sair_log_level"

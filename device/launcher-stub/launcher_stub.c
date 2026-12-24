@@ -52,7 +52,7 @@ extern int applib_unregister_app(const char *appname);
 #define BG_DIR      RES_ROOT "/background"
 #define BG_DIR_OLD  "/var/upgrade/background"
 #define STUB_LOG_PATH RES_ROOT "/logs/launcher_stub.log"
-#define STUB_VERSION "2.3.53"
+#define STUB_VERSION "2.3.54"
 #define DASH_SHOW_SUBTITLE 0 /* 卡片式 dashboard 暂隐藏语音助手播报字幕；改 1 恢复居中字幕胶囊 */ /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
@@ -60,7 +60,7 @@ static int g_pan_warned = 0;
 static volatile sig_atomic_t g_run = 1;
 static void on_term(int sig) { (void)sig; g_run = 0; }
 
-/* T5.37: 统一日志级别（默认 WARN），支持 /var/upgrade/.launcher_log_level 热重载 */
+/* 统一日志级别（默认 ERROR），支持 /var/upgrade/.launcher_log_level 热重载 */
 static int g_stub_log_level = ZB_LL_DEFAULT;
 static char g_stub_log_level_raw[64] = "";
 

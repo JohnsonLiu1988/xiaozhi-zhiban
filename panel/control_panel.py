@@ -10,6 +10,7 @@ control_panel.py — 控制面板启动入口
     python control_panel.py --device-host 10.0.0.1   # 指定设备 IP
     python control_panel.py --no-browser             # 不自动打开浏览器
     python control_panel.py --port 3000              # 指定监听端口
+    python control_panel.py --log-level DEBUG        # 排障时调高日志级别 (默认 ERROR)
 """
 
 import sys
@@ -91,19 +92,25 @@ def main():
     --host: 服务器监听地址（默认 0.0.0.0，即所有网卡）
     --port: 服务器监听端口（默认 3000）
     --device-host: 设备 IP 地址（默认从环境变量 XIAOZHI_DEVICE_HOST 读取，未设置则需手动指定）
+    --log-level: 面板日志级别 DEBUG/INFO/WARN/ERROR（默认 ERROR；环境变量 XIAOZHI_PANEL_LOG_LEVEL）
     --no-browser: 不自动打开浏览器
     """
-    from log_config import setup_logging
-    setup_logging()
+    from log_config import LOG_LEVEL_DEFAULT, parse_log_level, setup_logging
 
     parser = argparse.ArgumentParser(description="xiaozhi-zhiban 控制面板")
     parser.add_argument("--host", default="0.0.0.0", help="监听地址 (默认: 0.0.0.0)")
     parser.add_argument("--port", type=int, default=DEFAULT_PANEL_PORT, help=f"监听端口 (默认: {DEFAULT_PANEL_PORT})")
     parser.add_argument("--device-host", default=DEFAULT_DEVICE_HOST, help="设备IP地址 (环境变量: XIAOZHI_DEVICE_HOST)")
+    parser.add_argument("--log-level", default=None,
+                        help=f"面板日志级别 DEBUG/INFO/WARN/ERROR (默认: {LOG_LEVEL_DEFAULT})")
     parser.add_argument("--no-browser", action="store_true", help="不自动打开浏览器")
     args = parser.parse_args()
 
-    logger.info("启动参数: host=%s, port=%d, device=%s, browser=%s", args.host, args.port, args.device_host, not args.no_browser)
+    setup_logging(parse_log_level(args.log_level))
+    logger.info("启动参数: host=%s, port=%d, device=%s, log_level=%s, browser=%s",
+                args.host, args.port, args.device_host,
+                logging.getLevelName(logging.getLogger("panel").getEffectiveLevel()),
+                not args.no_browser)
 
     if _is_port_in_use(args.port):
         logger.warning("端口 %d 已被占用, 正在关闭已有服务器", args.port)

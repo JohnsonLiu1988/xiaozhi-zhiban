@@ -85,7 +85,7 @@ static int g_persist_precache = 0;
 static char g_persist_custom_ws_url[512] = "";
 
 static int g_plog_fd = -1;
-static int g_plog_level = ZB_LL_DEFAULT; /* T5.37: 默认 WARN，启动时从 persist.conf 恢复 */
+static int g_plog_level = ZB_LL_DEFAULT; /* 默认 ERROR，启动时从 persist.conf 恢复 */
 static pthread_mutex_t g_plog_mutex = PTHREAD_MUTEX_INITIALIZER;
 static off_t g_plog_size = 0;
 static char g_plog_path[256] = XWEBD_LOG_PATH;
@@ -605,6 +605,37 @@ static int handle_get_config(int fd, const char *body, const char *query) {
              "{\"upload_max_mb\":%d,\"log_level\":\"%s\",\"launcher_log_level\":\"%s\"}",
              g_upload_max_mb, zb_log_level_name(g_plog_level),
              zb_log_level_name(launcher_level));
+    return send_json(fd, 200, buf);
+}
+
+/* 启动器状态：版本、日志级别、是否安装、是否有待生效升级包 */
+static int handle_get_launcher_status(int fd, const char *body, const char *query) {
+    char ver[64] = "", line[128];
+    FILE *fp = fopen("/var/upgrade/.launcher_version", "r");
+    if (fp) {
+        if (fgets(line, sizeof(line), fp)) {
+            int i = 0, j = 0;
+            while (line[i] && j < (int)sizeof(ver) - 1) {
+                char c = line[i++];
+                if ((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') ||
+                    (c >= 'A' && c <= 'Z') || c == '.' || c == '_' || c == '-')
+                    ver[j++] = c;
+                else if (c == '\n' || c == '\r') break;
+            }
+            ver[j] = '\0';
+        }
+        fclose(fp);
+    }
+    struct stat st;
+    int installed = (stat(XWEBD_BASE_DIR "/launcher_new", &st) == 0);
+    int pending = (access(XWEBD_BASE_DIR "/launcher_new.new", F_OK) == 0);
+    int level = zb_log_level_load(ZB_LAUNCHER_LOG_LEVEL_CONF, ZB_LL_DEFAULT);
+    char buf[256];
+    snprintf(buf, sizeof(buf),
+             "{\"installed\":%s,\"version\":\"%s\",\"log_level\":\"%s\",\"size\":%ld,\"pending\":%s,\"path\":\"" XWEBD_BASE_DIR "/launcher_new\"}",
+             installed ? "true" : "false", ver[0] ? ver : "unknown",
+             zb_log_level_name(level), installed ? (long)st.st_size : 0L,
+             pending ? "true" : "false");
     return send_json(fd, 200, buf);
 }
 
@@ -2190,6 +2221,47 @@ static int handle_get_assistant_diag(int fd, const char *body, const char *query
     return send_json(fd, 200, "{\"ok_count\":0,\"fail_count\":1,\"total\":1,\"summary\":\"诊断信息不可用\",\"items\":[{\"name\":\"诊断\",\"ok\":false,\"message\":\"无法读取诊断信息\"}]}");
 }
 
+/* 启动器无线更新：校验上传的 ELF 二进制 → 备份旧版 → 原子替换 launcher_new → 重启生效 */
+static int handle_post_launcher_update(int fd, const char *body, const char *query) {
+    char src_path[PATH_MAX] = XWEBD_BASE_DIR "/launcher_new.new";
+    char path_val[PATH_MAX] = "";
+    if (body && *body && parse_json_str(body, "path", path_val, sizeof(path_val)) == 0 && path_val[0]) {
+        char resolved[PATH_MAX];
+        if (validate_path(path_val, resolved, sizeof(resolved)) != 0)
+            return send_error(fd, 400, "Invalid path");
+        snprintf(src_path, sizeof(src_path), "%s", resolved);
+    }
+
+    int sfd = open(src_path, O_RDONLY);
+    if (sfd < 0) return send_error(fd, 404, "launcher_new.new not found, upload first");
+    unsigned char magic[4];
+    struct stat st;
+    int ok = (read(sfd, magic, 4) == 4 &&
+              memcmp(magic, "\x7f" "ELF", 4) == 0 &&
+              fstat(sfd, &st) == 0 && st.st_size > 4096);
+    close(sfd);
+    if (!ok) return send_error(fd, 400, "Invalid launcher binary (ELF header check failed)");
+
+    const char *cur = XWEBD_BASE_DIR "/launcher_new";
+    const char *bak = XWEBD_BASE_DIR "/launcher_new.bak";
+    unlink(bak);
+    if (access(cur, F_OK) == 0 && rename(cur, bak) != 0)
+        return send_error(fd, 500, "Cannot backup current launcher");
+    if (rename(src_path, cur) != 0) {
+        if (access(bak, F_OK) == 0) rename(bak, cur);
+        return send_error(fd, 500, "Cannot replace launcher_new, restored backup");
+    }
+    chmod(cur, 0755);
+
+    XLOG_I(TAG, "启动器无线更新: 已替换 %s (备份 %s), 重启设备生效", cur, bak);
+    send_json(fd, 200, "{\"ok\":true,\"method\":\"cold_update\"}");
+    fsync(fd);
+    usleep(100000);
+    sync();
+    reboot(RB_AUTOBOOT);
+    return 0;
+}
+
 /* ===== 路由表 ===== */
 
 static int handle_post_self_update(int fd, const char *body, const char *query) {
@@ -2227,6 +2299,7 @@ static const route_t g_routes[] = {
     {"GET",    "/api/version",             handle_get_version},
     {"GET",    "/api/config",              handle_get_config},
     {"PUT",    "/api/config",              handle_put_config},
+    {"GET",    "/api/launcher/status",     handle_get_launcher_status},
     {"GET",    "/api/system",              handle_get_system},
     {"GET",    "/api/logs",                handle_get_logs},
     {"POST",   "/api/logs/clean",          handle_post_logs_clean},
@@ -2251,6 +2324,7 @@ static const route_t g_routes[] = {
     {"POST",   "/api/assistant/uninstall",   handle_post_assistant_uninstall},
     {"POST",   "/api/assistant/logs/clear",  handle_post_assistant_logs_clear},
     {"POST",   "/api/self-update",           handle_post_self_update},
+    {"POST",   "/api/launcher/update",       handle_post_launcher_update},
     /* 插件管理(B0 框架, 见 plugin_gateway.c) */
     {"GET",    "/api/plugins",              xwplug_handle_list},
     {"POST",   "/api/plugins/restart",      xwplug_handle_restart},

@@ -163,7 +163,7 @@ void plog_init(const char *path)
             g_plog_size = 0;
         }
     }
-    /* T5.37: 从 /var/upgrade/.sair_log_level 恢复级别，无配置时保持默认 WARN */
+    /* 从 /var/upgrade/.sair_log_level 恢复级别，无配置时保持默认 ERROR */
     g_plog_level = zb_log_level_load(ZB_SAIR_LOG_LEVEL_CONF, g_plog_level);
     pthread_mutex_unlock(&g_plog_mutex);
 }

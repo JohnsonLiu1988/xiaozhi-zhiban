@@ -564,7 +564,7 @@ cp project_config.example.json project_config.json
 |--------|--------|------|------|
 | ws_url | wss://api.tenclass.net/xiaozhi/v1/ | 任意 URL | WebSocket 服务地址 |
 | ws_token | (空) | 任意字符串 | WebSocket 认证令牌 |
-| log_level | WARN | DEBUG/INFO/WARN/ERROR | 日志级别（持久化于 /var/upgrade/.sair_log_level，重启后保持） |
+| log_level | ERROR | DEBUG/INFO/WARN/ERROR | 日志级别（持久化于 /var/upgrade/.sair_log_level，重启后保持） |
 | listen_timeout | 120000 | 10000-300000 ms | 监听超时 |
 | session_timeout | 300000 | 30000-600000 ms | 会话超时 |
 | wakeup_cooldown | 3000 | 500-10000 ms | 唤醒冷却时间 |
@@ -807,7 +807,9 @@ xwebd 监听设备 8080 端口，提供以下 API：
 |------|------|------|
 | GET | /api/ping | 心跳检测 |
 | GET | /api/version | 获取版本号 |
-| GET | /api/config | 获取 xwebd 配置（upload_max_mb, log_level, launcher_log_level；均持久化，默认 WARN） |
+| GET | /api/config | 获取 xwebd 配置（upload_max_mb, log_level, launcher_log_level；均持久化，默认 ERROR） |
+| GET | /api/launcher/status | 获取启动器状态（版本、日志级别、安装/待升级状态） |
+| POST | /api/launcher/update | 校验 launcher_new.new 的 ELF 头、备份旧版并替换 launcher_new，重启生效 |
 | PUT | /api/config | 修改 xwebd 配置 |
 | GET | /api/system | 系统信息（CPU、内存、内核） |
 | GET | /api/backlight | 获取背光持久化配置（enable, brightness） |
@@ -897,6 +899,10 @@ XIAOZHI_DEVICE_HOST=192.168.1.96 python control_panel.py
 
 # 或通过命令行参数指定
 python control_panel.py --device-host 192.168.1.96
+
+# 面板日志级别（默认 ERROR，可用环境变量 XIAOZHI_PANEL_LOG_LEVEL 覆盖）
+python control_panel.py --log-level DEBUG
+
 ```
 
 ---

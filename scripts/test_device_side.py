@@ -197,7 +197,7 @@ time.sleep(4)
 out = telnet_cmd(["cat /tmp/sair_diag.json | head -c 200"])
 check("C2 自检请求->诊断文件生成", '"ok"' in out or "{" in out, out[-120:])
 
-# C3: set_config round-trip (log_level WARN->DEBUG->WARN, 并验证持久化)
+# C3: set_config round-trip (log_level ERROR->DEBUG->ERROR, 并验证持久化)
 out = telnet_cmd(['echo "{\\"cmd\\":\\"set_config\\",\\"log_level\\":\\"DEBUG\\"}" > /tmp/sair_cmd.json'])
 time.sleep(2)
 out = telnet_cmd(["cat /tmp/sair_config.json | grep -o 'log_level[^,]*'"])
@@ -207,7 +207,7 @@ check("C3b sair 日志级别持久化", "DEBUG" in out, out[-100:])
 telnet_cmd(['echo "{\\"cmd\\":\\"set_config\\",\\"log_level\\":\\"WARN\\"}" > /tmp/sair_cmd.json'])
 time.sleep(2)
 out = telnet_cmd(["cat /tmp/sair_config.json | grep -o 'log_level[^,]*'"])
-check("C3c 恢复 log_level=WARN", "WARN" in out, out[-100:])
+check("C3c 恢复 log_level=ERROR", "ERROR" in out, out[-100:])
 
 # C4: screen_off_idle_sec round-trip
 out = telnet_cmd(["cat /tmp/sair_config.json | grep -o 'screen_off_idle_sec[^,]*'"])

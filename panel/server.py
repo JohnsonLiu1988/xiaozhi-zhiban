@@ -763,6 +763,19 @@ def _api_xwebd_config_put(handler, xwebd, body, query):
     return xwebd._request("PUT", "/api/config", data=body)
 
 
+@_api_route("GET", "/api/launcher/status")
+@_requires_xwebd
+def _api_launcher_status(handler, xwebd, body, query):
+    return xwebd._request("GET", "/api/launcher/status")
+
+
+@_api_route("POST", "/api/launcher/update")
+@_requires_xwebd
+def _api_launcher_update(handler, xwebd, body, query):
+    logger.warning("启动器无线更新: body=%s", body)
+    return xwebd._request("POST", "/api/launcher/update", data=body or {})
+
+
 @_api_route("POST", "/api/reboot")
 @_requires_xwebd
 def _api_reboot(handler, xwebd, body, query):

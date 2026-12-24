@@ -1689,3 +1689,61 @@ body {
 .wifi-row-main { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-primary); }
 .wifi-row-meta { font-size: var(--fs-label); color: var(--text-muted); white-space: nowrap; }
 .wifi-row-actions { display: flex; gap: 4px; flex-shrink: 0; }
+
+/* ==================== 无线模式模块化导航（T5.38） ==================== */
+.wl-tabs {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-bottom: 18px;
+  padding: 5px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+}
+.wl-tab {
+  flex: 1 1 90px;
+  padding: 9px 14px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background .18s ease, color .18s ease;
+}
+.wl-tab:hover { background: var(--bg-card-hover); color: var(--text-primary); }
+.wl-tab.active {
+  background: var(--accent-gradient);
+  color: #061a0e;
+  box-shadow: 0 2px 10px rgba(50,240,140,0.22);
+}
+.wl-module { animation: wl-fade .2s ease; }
+@keyframes wl-fade { from { opacity: .55; } to { opacity: 1; } }
+
+.svc-overview-list { display: flex; flex-direction: column; gap: 4px; }
+.svc-overview-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 11px 12px;
+  background: var(--bg-input);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+}
+.svc-overview-name { font-size: 13px; font-weight: 600; color: var(--text-primary); }
+.svc-overview-meta { font-size: 11px; color: var(--text-muted); margin-top: 3px; }
+
+.log-search-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 14px;
+  flex-wrap: wrap;
+}
+.log-search-input { flex: 1 1 260px; min-width: 160px; padding: 7px 10px !important; font-size: 12px !important; }
+.log-search-count { font-size: 11px; color: var(--text-muted); min-width: 64px; text-align: right; }
+mark.log-hit { background: rgba(245,158,11,0.34); color: #fde68a; border-radius: 2px; padding: 0 1px; }
