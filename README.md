@@ -324,6 +324,7 @@ Panel 支持两种连接方式：
 | 模块 | 热更新 | 冷更新 |
 |------|--------|--------|
 | assistant | ✅ cmd.json + SIGUSR1 + execvp（PID 不变，秒级完成） | ✅ 替换二进制 + reboot |
+| launcher_stub | ✅ cmd.json + SIGUSR1 + execv（PID 不变，秒级完成，不重启设备） | ✅ 替换二进制 + reboot（`/api/launcher/upgrade` 传 `method=cold`） |
 | xwebd | ❌ 不支持 | ✅ 替换二进制 + reboot（看门狗+worker 架构自动恢复） |
 
 #### assistant 热更新
@@ -356,13 +357,14 @@ adb shell reboot
 
 版本采用 [SemVer](https://semver.org/lang/zh-CN/)，各模块独立维护：
 
-| 模块 | 版本文件 | tag 形式 |
-|------|----------|----------|
-| assistant | `device/assistant/.version` | `assistant-vX.Y.Z` |
-| xwebd | `device/xwebd/.version` | `xwebd-vX.Y.Z` |
+| 模块 | 版本文件 | 版本宏 | tag 形式 |
+|------|----------|--------|----------|
+| assistant | `device/assistant/.version` | `XIAOZHI_VERSION` | `assistant-vX.Y.Z` |
+| launcher_stub | `device/launcher-stub/.version` | `LAUNCHER_VERSION` | `launcher-vX.Y.Z` |
+| xwebd | `device/xwebd/.version` | `XWEBD_VERSION` | `xwebd-vX.Y.Z` |
 
 - **构建只读版本**：`build.sh` 读取 `.version` 并附加 git 元数据，不修改任何仓库文件——日常构建为 `X.Y.Z-dev.<提交数>+<短SHA>`，HEAD 正好在发布 tag 上时为纯 `X.Y.Z`；同一提交重复构建版本一致。
-- **升版只发生在发布**：`scripts/release.sh <assistant|xwebd> <major|minor|patch|x.y.z> [--push]` 会更新 `.version`、追加 `CHANGELOG.md`、提交并打 tag；推送 tag 后 `release` 工作流从 tag 编译、校验版本号并创建附二进制的 GitHub Release。
+- **升版只发生在发布**：`scripts/release.sh <assistant|xwebd|launcher> <major|minor|patch|x.y.z> [--push]` 会更新 `.version`、追加 `CHANGELOG.md`、提交并打 tag；推送 tag 后 `release` 工作流从 tag 编译、校验版本号并创建附二进制的 GitHub Release。
 - 日常开发无需手动维护版本号，`dev` 后缀 + SHA 足以区分不同构建。
 
 `release.sh` 用法与示例：
@@ -416,6 +418,23 @@ assistant 主循环检测到 g_hot_update_pending:
 
 **为什么不用 kill + restart**：kill 后 PID 变化 → Manager 检测 WIFSIGNALED → reboot；SCHED_RR 调度丢失；kill 到新进程启动有间隙 → 看门狗超时。
 
+#### launcher_stub 热更新原理（与 assistant 对齐）
+
+设备路径与 assistant 一一对应：
+
+| 用途 | assistant | launcher_stub |
+|------|-----------|---------------|
+| 运行二进制 | `/var/upgrade/sair` | `/var/upgrade/launcher` |
+| 待更新包 | `/var/upgrade/sair_new` | `/var/upgrade/launcher_new`（CI 产物名） |
+| 旧版备份 | `/var/upgrade/sair_backup` | `/var/upgrade/launcher_backup` |
+| 版本标记 | `/var/upgrade/.xiaozhi_version` | `/var/upgrade/.launcher_version` |
+| 状态/版本上报 | `/tmp/sair_status.json` | `/tmp/launcher_status.json` |
+| 热更新命令 | `/tmp/sair_cmd.json` | `/tmp/launcher_cmd.json` |
+
+- 开机 wrapper 将固定入口 `/var/upgrade/launcher_entry` 一次性 bind 到 `/usr/bin/launcher`（其内容为 `exec /var/upgrade/launcher "$@"`）。运行期不再叠加 bind，因此 `/var/upgrade/launcher` 可像 `sair` 一样自由 `rename` 备份/替换，resp/manager 重拉时经固定入口自动加载新版本（见 PITFALLS §4.25）。
+- `POST /api/launcher/upgrade`（默认 `hot`，可传 `method=cold`）校验 `launcher_new` 的 ELF 头 → `launcher` 备份为 `launcher_backup` → `launcher_new` 替换为 `launcher` → 写 `/tmp/launcher_cmd.json` 与 `/var/upgrade/.launcher_hot_update` → `kill(launcher_pid, SIGUSR1)`。
+- launcher 的 SIGUSR1 处理器检测到 `upgrade` 命令时直接 `execv("/var/upgrade/launcher")`（仅使用 async-signal-safe 调用），秒级完成、PID 不变、不重启设备；非升级命令链式调用 applib 的旧 SIGUSR1 处理器维持定时器。新进程写 `.launcher_version` 与 `/tmp/launcher_status.json`（`hot_update:true`），版本变更时清空旧启动器日志。
+
 > ⚠️ **版本号来源**：基准版本存于各模块 `.version`（由 `scripts/release.sh` 升版，构建不修改），编译时由 `scripts/version.sh` 附加 git 元数据生成 `version.h`。详见上文「版本号与发布」。
 >
 > 同一提交重复构建得到相同版本号，版本与 tag/提交可相互追溯。
@@ -464,6 +483,13 @@ xiaozhi-zhiban-develop/
 │       │   └── version.h
 │       ├── build.sh
 │       └── build_helper.sh
+│   └── launcher-stub/                # 启动器替换模块（版本/路径/热更新与 assistant 对齐）
+│       ├── .version                  # 基准版本（LAUNCHER_VERSION）
+│       ├── build.sh                  # 读取 .version + git 元数据生成 build/version.h
+│       ├── prebuilt/                 # launcher_new + version.h（CI 同步）
+│       ├── launcher_entry.sh         # 固定启动入口（wrapper bind 到 /usr/bin/launcher）
+│       ├── manager.wrapper.sh        # S0/S1/S2 注入 wrapper
+│       └── launcher_stub.c           # 主程序（cmd.json + SIGUSR1 + execv 热更新）
 ├── panel/                            # PC 端控制面板
 │   ├── control_panel.py
 │   ├── server.py
@@ -808,8 +834,9 @@ xwebd 监听设备 8080 端口，提供以下 API：
 | GET | /api/ping | 心跳检测 |
 | GET | /api/version | 获取版本号 |
 | GET | /api/config | 获取 xwebd 配置（upload_max_mb, log_level, launcher_log_level；均持久化，默认 ERROR） |
-| GET | /api/launcher/status | 获取启动器状态（版本、日志级别、安装/待升级状态） |
-| POST | /api/launcher/update | 校验 launcher_new.new 的 ELF 头、备份旧版并替换 launcher_new，重启生效 |
+| GET | /api/launcher/status | 获取启动器状态（版本、PID、运行/安装/备份/待升级状态、日志级别） |
+| POST | /api/launcher/upgrade | 校验 launcher_new 的 ELF 头、备份 launcher→launcher_backup、替换 launcher；默认热更新（cmd.json+SIGUSR1+execv，PID 不变），`method=cold` 重启生效 |
+| POST | /api/launcher/update | 旧接口兼容别名（默认冷更新，亦支持 `method=hot`） |
 | PUT | /api/config | 修改 xwebd 配置 |
 | GET | /api/system | 系统信息（CPU、内存、内核） |
 | GET | /api/backlight | 获取背光持久化配置（enable, brightness） |

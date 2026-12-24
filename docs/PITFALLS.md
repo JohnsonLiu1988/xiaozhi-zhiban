@@ -357,6 +357,15 @@ struct input_event { struct { long tv_sec; long tv_usec; } time;
 - **部署踩坑**：覆盖 `launcher_new` 时若 `cat tmp > launcher_new` 报 `Text file busy`，该重定向已先把目标截断为 0 字节；必须先确认覆盖成功再 `rm -f *.tmp`，否则要重新 push tmp 恢复（本次已恢复并核对 md5 一致）。
 - **验收**：CI 51563374991 绿；清空三个持久级别文件后重启三路默认 ERROR，设 INFO/DEBUG 后重启全部保持，恢复 ERROR 生效；`GET /api/launcher/status` 与非法 ELF 拒绝（400）、正常上传+更新+重启+备份闭环均通过；面板 `--log-level DEBUG` 输出 DEBUG 访问日志，默认启动无 DEBUG；`panel.log` 轮转为 `panel.log.1`（10MB）与 `panel.log`（<1KB）。
 
+### 4.25 T5.39 launcher 版本命名/路径/热更新与语音助手对齐 ✅（2026-12-24，2.3.54-dev.701）
+- **版本命名**：新增 `device/launcher-stub/.version`（2.3.54），`build.sh` 复用 `scripts/version.sh` 生成 `build/version.h` 与 `prebuilt/version.h`（`#define LAUNCHER_VERSION "X.Y.Z-dev.N+SHA"`，与 `XIAOZHI_VERSION`/`XWEBD_VERSION` 同规则），`launcher_stub.c` 去掉硬编码 `STUB_VERSION`；`scripts/release.sh` 与 `release.yml` 支持 `launcher-vX.Y.Z`，`build-sync.yml` 同步 launcher 预编译产物到 main。
+- **路径对齐**：`/var/upgrade/launcher`（运行，对齐 sair）、`launcher_new`（待更新包/CI 产物名，对齐 sair_new）、`launcher_backup`（备份，对齐 sair_backup）、`.launcher_version`（版本标记，对齐 .xiaozhi_version）、`/tmp/launcher_cmd.json` 与 `/tmp/launcher_status.json`（对齐 sair 同名机制）；面板 `launcher_deploy.py` 与无线部署同步改路径。
+- **热更新逻辑对齐**：xwebd 新增 `POST /api/launcher/upgrade`（默认 hot，可传 `method=cold`；旧 `/api/launcher/update` 保留为冷更新兼容别名），流程为 ELF 校验 → rename 备份 → rename 替换 → 写 cmd.json + .launcher_hot_update → SIGUSR1；launcher 在 SIGUSR1 处理器中检测到 upgrade 直接 `execv("/var/upgrade/launcher")`（async-signal-safe），PID 不变、不重启设备；非升级命令链式调用 applib 旧 SIGUSR1 处理器维持定时器。
+- **坑 1 · get_msg 阻塞 30s**：仅在主循环置标志等 `get_msg` 返回会导致热更新延迟约 30s（注释「get_msg 空闲阻塞约 30s」）；改在信号上下文直接 execv 后耗时 ≤1s。
+- **坑 2 · 叠加 bind mount 引发 EBUSY（关键）**：最初沿用「rename 替换 + 每次 `mount --bind /var/upgrade/launcher /usr/bin/launcher` 叠加覆盖」，第一次热更新成功、第二次备份即报 `Device or resource busy`——叠加 bind 使旧 inode（已改名为 `launcher_backup`）仍被 mount 表引用，且运行进程映射 launcher 本身。正解是新增固定启动入口 `/var/upgrade/launcher_entry`（`exec /var/upgrade/launcher "$@"`），wrapper 开机只 bind 一次到 `/usr/bin/launcher`；运行期不再叠加 mount，`/var/upgrade/launcher` 可像 sair 一样自由 rename，resp/manager 重拉经固定入口自动加载新版本。
+- **坑 3 · 编译顺序**：热更新函数中使用 `LOG_I/W/E` 宏，若放在 `launcher_stub.c` 第 231 行 `#define LOG_*` 之前会被当成隐式函数声明，链接报 `undefined reference to LOG_I`；相关函数须放在宏定义之后。
+- **验收**：CI 51569686019 绿、产物静态验证 20 PASS/0 FAIL；设备迁移后 `/proc/mounts` 仅 1 条 `/usr/bin/launcher` bind（源 launcher_entry）；连续 2 次 + 面板透传 1 次热更新均 ≤1s、PID 168 不变、uptime 连续、`/tmp/launcher_status.json` 显示 `hot_update:true`；新版→旧版→新版冷/热切换与非法 ELF 拒绝（400）均通过；`/var/upgrade` 24%。
+
 ## 5. 待补充（后续任务踩坑请追加）
 
 - （暂无）
