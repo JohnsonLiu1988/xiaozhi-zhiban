@@ -68,6 +68,66 @@ static int g_pan_warned = 0;
 static volatile sig_atomic_t g_run = 1;
 static void on_term(int sig) { (void)sig; g_run = 0; }
 
+/* 统一日志级别（默认 ERROR），支持 /var/upgrade/.launcher_log_level 热重载 */
+static int g_stub_log_level = ZB_LL_DEFAULT;
+static char g_stub_log_level_raw[64] = "";
+
+static void stub_log_level_reload(void)
+{
+    char buf[64] = {0};
+    int fd = open(ZB_LAUNCHER_LOG_LEVEL_CONF, O_RDONLY);
+    if (fd >= 0) {
+        ssize_t n = read(fd, buf, sizeof(buf) - 1);
+        close(fd);
+        if (n > 0) buf[n] = 0;
+    }
+    if (strcmp(buf, g_stub_log_level_raw) == 0) return;
+    snprintf(g_stub_log_level_raw, sizeof(g_stub_log_level_raw), "%s", buf);
+    const char *p = buf;
+    if (strncmp(p, "log_level=", 10) == 0) p += 10;
+    int lvl = g_stub_log_level;
+    if (zb_log_level_parse(p, &lvl) == 0) g_stub_log_level = lvl;
+}
+
+static void logmsg_lv(int level, const char *fmt, ...)
+{
+    if (level > g_stub_log_level) return;
+    char line[512];
+    time_t t = time(NULL);
+    struct tm tmv;
+    localtime_r(&t, &tmv);
+    int n = snprintf(line, sizeof(line), "[%02d:%02d:%02d][%c] ",
+                     tmv.tm_hour, tmv.tm_min, tmv.tm_sec,
+                     zb_log_level_tag(level));
+    va_list ap;
+    va_start(ap, fmt);
+    int m = vsnprintf(line + n, sizeof(line) - n - 2, fmt, ap);
+    va_end(ap);
+    if (m < 0) m = 0;
+    n += m;
+    if (n > (int)sizeof(line) - 2) n = (int)sizeof(line) - 2;
+    line[n++] = '\n';
+    static int g_log_dir_ready = 0;
+    if (!g_log_dir_ready) {
+        mkdir(RES_ROOT, 0755);
+        mkdir(RES_ROOT "/logs", 0755);
+        g_log_dir_ready = 1;
+    }
+    /* 长稳防日志无限增长：超过 64KB 把当前日志滚到 .old */
+    struct stat ls;
+    if (stat(STUB_LOG_PATH, &ls) == 0 && ls.st_size > 65536)
+        rename(STUB_LOG_PATH, STUB_LOG_PATH ".old");
+    int fd = open(STUB_LOG_PATH, O_WRONLY | O_CREAT | O_APPEND, 0644);
+    if (fd < 0) return;
+    write(fd, line, n);
+    close(fd);
+}
+
+#define LOG_E(...) logmsg_lv(ZB_LL_ERROR, __VA_ARGS__)
+#define LOG_W(...) logmsg_lv(ZB_LL_WARN,  __VA_ARGS__)
+#define LOG_I(...) logmsg_lv(ZB_LL_INFO,  __VA_ARGS__)
+#define LOG_D(...) logmsg_lv(ZB_LL_DEBUG, __VA_ARGS__)
+
 /* T5.39: 热更新信号与命令通道，与语音助手一致（cmd.json + SIGUSR1 + execv，PID 不变） */
 static struct sigaction g_old_sigusr1_sa;
 static volatile sig_atomic_t g_hot_update_pending = 0;
@@ -158,10 +218,13 @@ static void launcher_version_init(int hot)
         fclose(fp);
     }
     if (strcmp(old_ver, LAUNCHER_VERSION) != 0) {
+        int prev_level = g_stub_log_level;
         int lfd = open(STUB_LOG_PATH, O_WRONLY | O_CREAT | O_TRUNC, 0644);
         if (lfd >= 0) close(lfd);
+        g_stub_log_level = ZB_LL_DEBUG;
         LOG_I("version changed %s -> %s, old log cleared",
               old_ver[0] ? old_ver : "(none)", LAUNCHER_VERSION);
+        g_stub_log_level = prev_level;
         fp = fopen(ver_file, "w");
         if (fp) {
             fprintf(fp, "%s\n", LAUNCHER_VERSION);
@@ -172,66 +235,6 @@ static void launcher_version_init(int hot)
     }
     launcher_write_status(hot);
 }
-
-/* 统一日志级别（默认 ERROR），支持 /var/upgrade/.launcher_log_level 热重载 */
-static int g_stub_log_level = ZB_LL_DEFAULT;
-static char g_stub_log_level_raw[64] = "";
-
-static void stub_log_level_reload(void)
-{
-    char buf[64] = {0};
-    int fd = open(ZB_LAUNCHER_LOG_LEVEL_CONF, O_RDONLY);
-    if (fd >= 0) {
-        ssize_t n = read(fd, buf, sizeof(buf) - 1);
-        close(fd);
-        if (n > 0) buf[n] = 0;
-    }
-    if (strcmp(buf, g_stub_log_level_raw) == 0) return;
-    snprintf(g_stub_log_level_raw, sizeof(g_stub_log_level_raw), "%s", buf);
-    const char *p = buf;
-    if (strncmp(p, "log_level=", 10) == 0) p += 10;
-    int lvl = g_stub_log_level;
-    if (zb_log_level_parse(p, &lvl) == 0) g_stub_log_level = lvl;
-}
-
-static void logmsg_lv(int level, const char *fmt, ...)
-{
-    if (level > g_stub_log_level) return;
-    char line[512];
-    time_t t = time(NULL);
-    struct tm tmv;
-    localtime_r(&t, &tmv);
-    int n = snprintf(line, sizeof(line), "[%02d:%02d:%02d][%c] ",
-                     tmv.tm_hour, tmv.tm_min, tmv.tm_sec,
-                     zb_log_level_tag(level));
-    va_list ap;
-    va_start(ap, fmt);
-    int m = vsnprintf(line + n, sizeof(line) - n - 2, fmt, ap);
-    va_end(ap);
-    if (m < 0) m = 0;
-    n += m;
-    if (n > (int)sizeof(line) - 2) n = (int)sizeof(line) - 2;
-    line[n++] = '\n';
-    static int g_log_dir_ready = 0;
-    if (!g_log_dir_ready) {
-        mkdir(RES_ROOT, 0755);
-        mkdir(RES_ROOT "/logs", 0755);
-        g_log_dir_ready = 1;
-    }
-    /* 长稳防日志无限增长：超过 64KB 把当前日志滚到 .old */
-    struct stat ls;
-    if (stat(STUB_LOG_PATH, &ls) == 0 && ls.st_size > 65536)
-        rename(STUB_LOG_PATH, STUB_LOG_PATH ".old");
-    int fd = open(STUB_LOG_PATH, O_WRONLY | O_CREAT | O_APPEND, 0644);
-    if (fd < 0) return;
-    write(fd, line, n);
-    close(fd);
-}
-
-#define LOG_E(...) logmsg_lv(ZB_LL_ERROR, __VA_ARGS__)
-#define LOG_W(...) logmsg_lv(ZB_LL_WARN,  __VA_ARGS__)
-#define LOG_I(...) logmsg_lv(ZB_LL_INFO,  __VA_ARGS__)
-#define LOG_D(...) logmsg_lv(ZB_LL_DEBUG, __VA_ARGS__)
 
 /* T5.35: 只读资源路径解析 —— udisk 优先，/var/upgrade 兜底。
  * rel 为相对于 RES_ROOT 或 /var/upgrade 的路径，如 "background/bg.bmp"。
