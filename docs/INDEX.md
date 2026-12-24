@@ -45,6 +45,7 @@
 |---|---|---|---|
 | [RESEARCH-开关机链与开源参考项目逆向.md](RESEARCH-开关机链与开源参考项目逆向.md) | 12-22 | 📐 调研完成 | 开关机链 + zhiban-ui / xiaohua-os 逆向，为 T5.7/T5.8 提供路径 |
 | [RESEARCH-WiFi设置与表情交互规划.md](RESEARCH-WiFi设置与表情交互规划.md) | 12-22 | 📐 调研完成 | 原生 WiFi 固件 + 表情 SWF 资产调研（WiFi 已转 DESIGN，表情转 T5.9） |
+| [RESEARCH-系统架构瘦身与重构可行性.md](RESEARCH-系统架构瘦身与重构可行性.md) | 12-24 | 📐 调研完成 | 分区错配根因量化、zhiban-ui / 小花 OS 对照、路线 A（渐进纠偏）与路线 B（推倒重来）可行性评估 |
 
 ## 五、运维记录
 
