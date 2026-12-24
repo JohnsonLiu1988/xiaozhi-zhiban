@@ -713,3 +713,21 @@ S1 绘制原语 ──▶ S2 设置中心 ──▶ S3 设置项接线 ──▶
 3. 两卡左边界与状态胶囊对齐于 x=104，右缘 394 与小熊机尾留出清晰间隙；明暗主题分别用深蓝/浅白半透明底与对应文字色。
 
 **验收（设备 2.3.43）**：抓帧 `docs/screenshots/T5.31-dash-app-cards.png`；注入识字卡中心 (173,321) → `lit app opened by dashboard icon`，HOME 后注入查单词卡中心 (323,321) → `word app opened by dashboard icon`；CI 51350629663，静态 17 PASS / 0 FAIL，crash 0。
+
+
+---
+
+## §T5.32 语音唤醒动画 HUD（2.3.44–2.3.46）
+
+**现象**：唤醒语音后只有 0.84s 问候音、无任何动画。日志中 `voice hud start state=STATE:CONNECTING` / `voice hud stop` 正常，但 `hud_draw_wave()` 在 `launcher_stub.c` 全文件只有定义、无调用点（T5.7 移植遗留死代码，注释指向的旧语音状态卡在卡片化改版后已不存在），且 `DASH_SHOW_SUBTITLE 0` 隐藏字幕，故画面零反馈。
+
+**原厂动画复用评估（方案 B，已证伪）**：
+- 反汇编确认 `easy_swf_open(0,0)` → `easy_swf_play(ctx, path)` → `easy_swf_stop/close`；CI 交叉编译独立 `swf_probe`，以 `LD_PRELOAD="/usr/lib/libgui.so:/usr/lib/libsound_hw.so"` 凑齐符号后，`libmmmfp.so` 成功解码 `/usr/local/resource/swf/recognize.swf`（FWS v8，800×480@7fps，208 帧，含大量私有 tag）。
+- 但 `hwcomposer` 持续报 `[swc]gui fb backup buffer null`：最终合成到 `/dev/fb0` 依赖原厂 GUI 主进程共享的 backup buffer；`gui_so_init()` 无效、`swfdec_disp_buffer_lock()` 返回 NULL、`swfdec_save_dispbuf()` 段错误，抓帧全黑。运行时复用还需 1.3 MB `libmmmfp.so` + 32 MB 堆，与 stub ~720 KB RSS 冲突。结论：离线抽帧与运行时复用均不可行，临时探测工作流/secret 已全部清理。
+
+**最终实现（最小代价，零新增资源）**：
+1. 删除旧 `hud_draw_wave()` 死代码，保留 `hud_tick()` 状态机（160ms 相位推进、结束 2s 渐隐）与全部状态变量不变。
+2. 新增 `wake_hud_draw()`（440×184，复用 `dash_card_panel()` 与 `fb_subtitle()`）：CONNECTING 蓝「正在连接小智」/ LISTENING 绿「正在聆听，请说话」/ SPEAKING 紫「小智正在回答」/ 收尾灰「对话结束」+ 7 柱动态声波；dark 档深蓝底、light 档白底，最终改不透明（alpha=255）彻底消除背景粗体文字透出。
+3. 在 `draw_ui()` 的 `present_osd:` 入口调用 `wake_hud_draw()`，与音量 OSD 共享 T5.26 的全页覆盖路径，dashboard 与识字/查词/设置/WiFi 全部生效；屏保分支 `goto present` 不显示。
+
+**验收（设备 2.3.46）**：抓帧 `docs/screenshots/T5.32-wake-hud.png`（dashboard 绿色 Listening 卡）与 `docs/screenshots/T5.32-wake-hud-lit.png`（识字页同样叠加），中文文案与 7 柱声波清晰、无背景文字透出；CI 51490902758 / 51491464857 / 51491879479，静态 17 PASS / 0 FAIL，crash 0，空间 96%（448.5 KB）。
