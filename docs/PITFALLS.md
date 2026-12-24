@@ -301,6 +301,14 @@ struct input_event { struct { long tv_sec; long tv_usec; } time;
 - **交叉回归**：连接线程运行中注入 wake 事件 → `wake fx play ... ret=0`，get_msg 未阻塞；弹窗期间 75s 背光仍 400/bl_power=0 不熄屏。
 - **教训**：制造"备份失败"用目录占位比 chmod 可靠（root 无视权限）；破坏性测试后必须清理残留并核对配置哈希，否则污染后续验证。
 
+### 4.18 语音助手"失效"：0x39 连续消息风暴 toggle 会话 + 唤醒冷却 ✅（2026-12-24）
+
+- **现象**：用户反馈语音助手已失效。设备日志显示 10:15:16 唤醒后成功 `Connecting -> Listening`，但 10:15:17.214 起连续 9 条 `0x39`（间隔 200–500ms，持续到 20.134），第一条在 Listening 态立即关闭会话，随后 10:15:18.575 的再唤醒落在 `wakeup_cooldown=3000ms` 冷却窗内被忽略，表现为"唤不醒"。
+- **根因**：`device/assistant/src/main.c` 的 `case 0x39` 从 1x fork 移植了「会话态再按 = 立即关闭、不受 2s 冷却限制」的 toggle 语义，但**没有连续消息防抖**；顶部触摸区手指停留/抖动连续广播 0x39 就会反复开关并把刚建立的会话掐死。叠加 `/var/upgrade` 被 CI 同步产物占满（仅余 6.5 KB）加剧不稳定。
+- **修复**：`case 0x39` 关闭分支增加 `g_last_039_close_ms` 防抖——唤醒后 <1s 或上次关闭后 <1.5s 的重复 0x39 忽略（`PLOG_D`），正常按一次顶部键关闭仍生效。另先备份 `/tmp/backup_var_upgrade/` 再清理 `launcher_stub.log.old` 与 `tts_cache/*`，空间恢复 139.5 KB（重启后 520.5 KB）。
+- **验收**：CI 51490321813，部署 sair `4.1.6-dev.518+11f577e`；`/tmp/xiaozhi_wakeup_trigger` 干净唤醒稳定 `Connecting -> Listening`（session=80cc365a），crash 0，launcher 2.3.43 在线。
+- **教训**：toggle 型按键 IPC 必须防抖，否则硬件抖动/手指停留会伪装成"服务失效"；诊断先查 `[STATE]` 与 `0x39` 时间线，别急着重启核心服务。
+
 ## 5. 待补充（后续任务踩坑请追加）
 
 - （暂无）
