@@ -1,0 +1,36 @@
+name: swf-probe
+
+on:
+  push:
+    branches: [develop]
+
+jobs:
+  disasm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache cross toolchain
+        id: tc
+        uses: actions/cache@v4
+        with:
+          path: toolchain
+          key: uclibc-toolchain-arm-buildroot-linux-uclibcgnueabi
+
+      - name: Download toolchain
+        if: steps.tc.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p toolchain
+          cd toolchain
+          wget -q https://raw.githubusercontent.com/ChrisTheCoolHut/uClibc-Cross-Compilers/master/arm-buildroot-linux-uclibcgnueabi_sdk-buildroot.tar.xz
+          tar -xf arm-buildroot-linux-uclibcgnueabi_sdk-buildroot.tar.xz
+          cd arm-buildroot-linux-uclibcgnueabi_sdk-buildroot
+          bash ./relocate-sdk.sh
+
+      - name: Disassemble easy_swf API
+        env:
+          SWF_BLOB_EASY: ${{ secrets.SWF_BLOB_EASY }}
+        run: |
+          echo "$SWF_BLOB_EASY" | base64 -d > /tmp/libeasy_swf.so
+          OBJ="toolchain/arm-buildroot-linux-uclibcgnueabi_sdk-buildroot/bin/arm-buildroot-linux-uclibcgnueabi-objdump"
+          $OBJ -d /tmp/libeasy_swf.so --disassemble=easy_swf_open,easy_swf_play,easy_swf_stop,easy_swf_close,easy_swf_get_status,easy_swf_proc_gui_msg,flash_control_init
