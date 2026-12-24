@@ -863,8 +863,9 @@ def _api_post_time(handler, xwebd, body, query):
     else:
         return {"ok": False, "error": "action 须为 sync 或 set"}, 400
 
+    # ATC2603C RTC 存在 ~1-2s 写入延迟，1s 后补写一次确保断电后落地
     out, err = _adb_shell_device(
-        f'date -s "{dt_str}" && hwclock -w && date "+%Y-%m-%d %H:%M:%S"')
+        f'date -s "{dt_str}" && hwclock -w && sleep 1 && hwclock -w && date "+%Y-%m-%d %H:%M:%S"')
     if err:
         return {"ok": False, "error": err}, 503
     actual = out.splitlines()[-1].strip() if out else dt_str

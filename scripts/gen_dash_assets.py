@@ -34,10 +34,10 @@ SMALL_CP = list(range(32, 127)) + [ord(c) for c in dict.fromkeys(
     # T5.18 识字字库列表与拼音搜索
     "库列表搜索清空第共匹找页"
     # T5.34 日期与时间设置（手动设置 / 网络对时）
-    "期年间同步取消耗对互联校")]
+    "期年间同步取消耗对互联校时错")]
 SET_ICON_SZ = 48
-SET_ICON_KINDS = ("wifi", "status", "volume", "bright", "theme", "about")
-TITLE_CHARS = "设置查单词识字日期时间"
+SET_ICON_KINDS = ("wifi", "status", "volume", "bright", "theme", "about", "clock")
+TITLE_CHARS = "设置查单词识字日期与时间"
 TITLE_W, TITLE_H = 36, 36
 TW, TH = 12, 14  # 紧凑抗锯齿字形（设置页次级信息行）
 BIG_CP = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz'-"
@@ -224,6 +224,7 @@ def make_set_icon(kind):
         "theme":  ((135, 165, 255), (75, 90, 205)),
         "about":  ((170, 195, 215), (95, 125, 155)),
         "gear":   ((150, 195, 235), (70, 115, 185)),
+        "clock":  ((130, 188, 245), (55, 118, 205)),
         "battery": ((120, 230, 175), (40, 165, 110)),
     }[kind]
     d.ellipse((cx - r + SS, cy - r + SS, cx + r + SS, cy + r + SS), fill=(0, 20, 45, 85))
@@ -280,6 +281,12 @@ def make_set_icon(kind):
         hole = 4.5 * SS
         mid = tuple((pal[0][i] + pal[1][i]) // 2 for i in range(3)) + (255,)
         d.ellipse((cx - hole, cy - hole, cx + hole, cy + hole), fill=mid)
+    elif kind == "clock":
+        d.ellipse((cx - 12 * SS, cy - 12 * SS, cx + 12 * SS, cy + 12 * SS),
+                  outline=W, width=2 * SS)
+        d.line((cx, cy, cx, cy - 8 * SS), fill=W, width=2 * SS)
+        d.line((cx, cy, cx + 6 * SS, cy + 3 * SS), fill=W, width=2 * SS)
+        d.ellipse((cx - SS, cy - SS, cx + SS, cy + SS), fill=W)
     elif kind == "battery":
         d.rounded_rectangle((cx - 12 * SS, cy - 7 * SS, cx + 8 * SS, cy + 7 * SS),
                             radius=2 * SS, outline=W, width=2 * SS)

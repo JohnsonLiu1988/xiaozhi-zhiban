@@ -43,7 +43,7 @@ extern int applib_unregister_app(const char *appname);
 #define SUBTITLE_MAX 240
 #define SUB_PX_DEFAULT 24
 #define BG_DIR "/var/upgrade/background"
-#define STUB_VERSION "2.3.48"
+#define STUB_VERSION "2.3.49"
 #define DASH_SHOW_SUBTITLE 0 /* 卡片式 dashboard 暂隐藏语音助手播报字幕；改 1 恢复居中字幕胶囊 */ /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
@@ -2585,7 +2585,8 @@ static int time_apply_beijing(time_t t_bj)
         logmsg("time clock_settime failed errno=%d", errno);
         return -1;
     }
-    int r = system("hwclock -w >/dev/null 2>&1");
+    /* ATC2603C RTC 存在 ~1-2s 写入延迟，1s 后补写一次确保断电后落地 */
+    int r = system("hwclock -w >/dev/null 2>&1; sleep 1; hwclock -w >/dev/null 2>&1");
     logmsg("time applied epoch=%lld hwclock_rc=%d", (long long)t_bj, r);
     return 0;
 }
@@ -3022,13 +3023,13 @@ static void settings_draw(void)
     g_set_other_x0 = ox;         g_set_other_y0 = gy;
     g_set_other_x1 = ox + cw;    g_set_other_y1 = gy + ch;
     settings_card(ox, gy, cw, ch, CARD, EDGE);
-    dash_blit_rgba(g_dash_set_icons[1], DASH_SET_ICON_SZ, DASH_SET_ICON_SZ, ox + 12, gy + 22);
+    dash_blit_rgba(g_dash_set_icons[6], DASH_SET_ICON_SZ, DASH_SET_ICON_SZ, ox + 12, gy + 22);
     {
         time_t tnow = time(NULL);
         struct tm tmv;
         localtime_r(&tnow, &tmv);
         dash_text(ox + 70, gy + 14, "日期与时间", INK, 0);
-        snprintf(line, sizeof(line), "%04d-%02d-%02d %02d:%02d 同步/手动",
+        snprintf(line, sizeof(line), "%04d-%02d-%02d  %02d:%02d 同步/手动",
                  tmv.tm_year + 1900, tmv.tm_mon + 1, tmv.tm_mday,
                  tmv.tm_hour, tmv.tm_min);
         dash_tiny_text(ox + 70, gy + 52, line, MUTED);

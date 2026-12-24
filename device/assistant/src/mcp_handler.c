@@ -409,7 +409,8 @@ static int mcp_apply_beijing(time_t t_bj)
         PLOG_E("MCP", "clock_settime failed errno=%d", errno);
         return -1;
     }
-    int r = system("hwclock -w >/dev/null 2>&1");
+    /* ATC2603C RTC 存在 ~1-2s 写入延迟，1s 后补写一次确保断电后落地 */
+    int r = system("hwclock -w >/dev/null 2>&1; sleep 1; hwclock -w >/dev/null 2>&1");
     PLOG_I("MCP", "time applied epoch=%lld hwclock_rc=%d", (long long)t_bj, r);
     return 0;
 }
