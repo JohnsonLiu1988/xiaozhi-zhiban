@@ -913,12 +913,14 @@ xwebd 监听设备 8080 端口，提供以下 API：
 唤醒动画是最容易被「日志级别收敛」等看似无关的改动静默破坏的功能（T5.40 事故）。固件与离线单测共用 `device/launcher-stub/wake_hud_logic.h`，CI `build-sync.yml` 每次构建必跑离线回归：
 
 ```bash
-python3 scripts/test_wake_hud.py --unit     # 31 项纯逻辑断言 + 5 项静态护栏（默认，CI 必跑）
+python3 scripts/test_wake_hud.py --unit     # 31 项纯逻辑断言 + 7 项静态护栏（默认，CI 必跑）
 python3 scripts/test_wake_hud.py --device   # 真机闭环：默认 ERROR 下抓 /dev/fb0 验声波动画与收尾
 python3 scripts/test_wake_hud.py --all      # 离线 + 真机一次跑完（需 adb 连接）
 ```
 
-状态源约定：**UI 状态不依赖日志级别**。sair 每次状态转移会原子写 `/tmp/sair_status.json` 并输出 `PLOG_STATE()` 强制状态行（`[S][STATE]`，不受 ERROR 过滤）；launcher 优先读状态文件，日志仅作旧版回退。
+状态源约定：**UI 状态不依赖日志级别**。sair 每次状态转移会原子写 `/tmp/sair_status.json`（与日志级别无关）；launcher 优先读该状态文件，`xiaozhi.log` 的 `[I][STATE]` 行仅在 INFO 及以上级别时作为回退/排查用。默认 ERROR 下 `xiaozhi.log` 完全静默。
+
+> ⚠️ **部署前必查产物一致性**：CI 在 push 后异步回写 `prebuilt/`，本地 `git pull` 若早于回写会拿到「新源码 + 旧产物」。部署前执行 `sh scripts/verify_launcher_artifact.sh`，第 6 节会校验三路 `prebuilt/version.h` 的 `+SHA` 与最新代码提交一致，防止把旧二进制推上设备。
 
 ---
 

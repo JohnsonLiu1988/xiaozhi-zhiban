@@ -63,6 +63,10 @@ def run_static_guards():
         ("版本变更无临时提级绕过 ERROR",
          "plog_set_level(PLOG_LEVEL_DEBUG)" not in main_c and
          "g_stub_log_level = ZB_LL_DEBUG" not in stub_c),
+        ("三路日志过滤均为纯级别比较（无隐藏例外）",
+         "if (level > g_plog_level)\n        return;" in plog_c and
+         "if (level > g_stub_log_level) return;" in stub_c and
+         "if (level > g_plog_level) return;" in rd("device/xwebd/src/xwebd.c")),
         ("launcher_stub 主状态源为 /tmp/sair_status.json",
          'zb_sair_state_from_file("/tmp/sair_status.json"' in stub_c),
         ("唤醒动画 HUD 在 present_osd 处叠加",

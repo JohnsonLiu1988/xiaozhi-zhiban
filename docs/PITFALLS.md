@@ -371,11 +371,26 @@ struct input_event { struct { long tv_sec; long tv_usec; } time;
 - **根因（架构耦合）**：`main.c` 的 7 个状态转移行用 `PLOG_I("STATE", "Listening: ...")` 输出（INFO 级），ERROR 默认级别下 `plog_vwrite()` 直接过滤；而 `launcher_stub.c` 的 `status_sair()` 仅从 `/mnt/udisk/zhiban/logs/xiaozhi.log` 倒扫 `[STATE]` 行，因此永远返回 `STATE:-`，`hud_state_animated()` 恒假、`wake_hud_draw()` 早退。**把日志当状态总线，日志级别一收敛就静默丢功能**。
 - **修复（双保险解耦）**：
   1. `launcher_stub.c` 的 `status_sair()` 改为优先读 `/tmp/sair_status.json`（`api_server_write_status()` 在每次状态转移入口原子写，与日志级别无关），仅当状态文件缺失/不可解析时回退 `xiaozhi.log` `[STATE]` 倒扫；
-  2. sair 新增 `PLOG_LEVEL_STATE(-1)` / `PLOG_STATE()` 状态广播，7 个状态转移行改强制输出（`plog_vwrite()` 保留 `level != PLOG_LEVEL_STATE` 例外、`[S]` 级别标记 + 立即 `fsync`），ERROR 级别下仍落盘，旧版 stub 与面板日志同样受益。
+  2. ~~sair 新增 `PLOG_LEVEL_STATE(-1)` / `PLOG_STATE()` 状态广播，ERROR 级别下仍落盘~~ **（T5.41 已撤销：用户反馈 ERROR 下仍出现 `[S][STATE]` 行，状态广播并入 `PLOG_I`，完全服从级别过滤；状态传递只依赖 `/tmp/sair_status.json`）**。
 - **可测性改造**：新增 `device/launcher-stub/wake_hud_logic.h`（纯 C，零 framebuffer/applib 依赖），集中 JSON/日志状态解析、7 状态白名单、NUL 污染清理与 `zb_hud_tick()` 状态机；固件与单测共用同一份源码，避免测试副本漂移。
-- **回归测试**：新增 `scripts/test_wake_hud.c` + `scripts/test_wake_hud.py`（`--unit` / `--device` / `--all`）：离线 31 项断言（含「ERROR-only 日志无 [STATE] → 状态文件仍激活动画」核心回归、日志回退、160ms 相位、2000ms 渐隐）+ 5 项静态护栏（防止状态行改回 `PLOG_I`、移除 HUD 调用点、改回非 ERROR 默认）；真机 11 项闭环（默认 ERROR 下抓 `/dev/fb0` 验证 HUD 状态色出现/声波帧间变化/收尾消失、`[S][STATE]` 落盘、INFO 下状态机日志）。CI `build-sync.yml` 每次构建必跑 `--unit`。
+- **回归测试**：新增 `scripts/test_wake_hud.c` + `scripts/test_wake_hud.py`（`--unit` / `--device` / `--all`）：离线 31 项断言（含「ERROR-only 日志无 [STATE] → 状态文件仍激活动画」核心回归、日志回退、160ms 相位、2000ms 渐隐）+ 静态护栏（防止状态源改回日志、移除 HUD 调用点、改回非 ERROR 默认；T5.41 后共 7 项）；真机 11 项闭环（默认 ERROR 下抓 `/dev/fb0` 验证 HUD 状态色出现/声波帧间变化/收尾消失、ERROR 下 `xiaozhi.log` 无状态行新增、INFO 下状态机日志）。CI `build-sync.yml` 每次构建必跑 `--unit`。
 - **踩坑**：① 真机无 `/data/local/tmp`，framebuffer 快照写 `/tmp/zb_test_fb.raw`（480×1600×2=1536000B，双页，逻辑坐标 (x,y)→物理页内 (479-y, x)）；② 基线帧 HUD 区域本身含背景插画的高饱和色（约 544 采样点），判定须用「相对基线增量 >600」而非绝对阈值；③ 真机第二轮 abort 需等 sair 进入 Listening 后再发，避免与 wakeup 命令竞争；④ `tail -n +(n0-2)` 会包含上轮旧日志造成假阳性，应从新行号起读。
 - **验收**：CI 51572027953 绿（含单元测试步骤）、产物静态验证 20 PASS/0 FAIL；sair 与 launcher 热更新 PID 216/168 不变、uptime 连续，版本 `4.1.6-dev.573+6e65647` / `2.3.54-dev.704+6e65647.dirty`；`python3 scripts/test_wake_hud.py --all` 离线 31/31 + 静态护栏 5/5 + 真机 11/11 全通过（默认 ERROR 下 blue=2854 / green=2940、声波帧间差 1449 像素、收尾回落基线 276 ≤ 544）。
+
+### 4.27 T5.41 「ERROR 级别仍出 INFO」系统性复盘：级别语义、生效时序、产物一致性 ✅（2026-12-24，sair 4.1.6-dev.579+135dd16 / launcher 2.3.54-dev.710+135dd16.dirty）
+- **现象**：T5.40 后用户连续贴出 `[S][STATE]`、`[I][BOOT] 版本变更`、DEBUG 下 `[I] ui drawn` 等日志，质疑「默认 ERROR 为何仍输出 INFO」。逐层排查发现并非单点 bug，而是三类共性缺口叠加。
+- **第 1 层：日志级别被当作「功能开关」绕过（代码层）**：
+  - `PLOG_LEVEL_STATE(-1)` / `PLOG_STATE()`：T5.40 为保唤醒动画在 `plog_vwrite()` 加 `level != PLOG_LEVEL_STATE` 例外，ERROR 下仍输出 `[S][STATE]`；面板 `renderLogLine()` 不识别 `[S]`，按默认 `log-info` 灰色展示，看上去就是 INFO 日志。
+  - 版本变更临时提级：sair `main.c` 的 `plog_set_level(PLOG_LEVEL_DEBUG)` 与 launcher `launcher_version_init()` 的 `g_stub_log_level = ZB_LL_DEBUG`，仅为输出一条「版本变更，已清除旧日志」而临时提级后恢复。
+  - **共性根因**：需要「可靠传递状态/审计信息」时改了日志层，而非走独立通道。修复：撤销 `PLOG_LEVEL_STATE` 与两处临时提级，7 个状态行回 `PLOG_I`，状态传递只依赖 `/tmp/sair_status.json`（原子写，与日志级别无关）；版本变更仍清空旧日志并更新 `.xiaozhi_version`/`.launcher_version`。
+  - **原则**：日志无条件服从级别；状态走状态文件，审计走独立文件/API，绝不为「确保落盘」在日志层开后门。
+- **第 2 层：三路级别配置与生效机制不统一（架构层）**：`xwebd_persist.conf` 与 `.sair_log_level` 用 `log_level=NAME`，`.launcher_log_level` 习惯写裸 `NAME`；xwebd 即时生效、sair 仅 API 即时生效但不热重载文件、launcher 主循环每 25 tick 热重载；`PUT /api/config` 的 `log_level` 只改 xwebd 自己，sair 需另调接口。结果：改一个文件或一个接口，可能只有一路生效，易产生「设了 ERROR 却还有 INFO」的错觉。后续统一方向：三路统一 `zb_log_level_load/save` 格式与热重载，面板一次设置三路并回读实际生效级别。
+- **第 3 层：CI 产物回写与本地部署的时序竞争（流程层，本次直接原因）**：CI 51575166968 在 push 后异步回写 `19344b7`（产物 `+135dd16`），但本地在回写前 `git pull` 拿到 `135dd16`（旧产物 `+9de80b6`），并用旧 `prebuilt/launcher_new` 部署到设备。于是「源码已删临时提级、设备仍跑旧二进制」，ERROR 下版本变更依旧输出 `[I] version changed`。**教训**：部署前必须核对「源码 HEAD ↔ 产物版本 ↔ 设备版本」三方一致，不能只验本地 md5 == 设备 md5。
+- **防线**：
+  1. `scripts/test_wake_hud.py` 静态护栏扩至 **7 项**：7 状态行 `PLOG_I`、plog 无 `PLOG_LEVEL_STATE`、版本变更无临时提级、三路过滤均为纯 `if (level > g_*_level) return;`、状态文件主源、HUD 调用点、默认 ERROR；
+  2. `scripts/verify_launcher_artifact.sh` 新增 **[6/6] 源码 HEAD ↔ 三路预编译产物版本一致性**（比对 `prebuilt/version.h` 中 `+SHA` 与最近一次非 `[skip ci]` 代码提交），不一致直接 FAIL 禁止部署；
+  3. 真机闭环 D8 改为「ERROR 下 `xiaozhi.log` 无状态行新增」，与 D6/D7 动画可见同时断言，确保「静默」和「动画正常」不互相牺牲。
+- **验收**：CI 51575166968 绿；同步 `19344b7` 后三路产物 `+135dd16`；热更新 sair/launcher 触发版本变更时 `xiaozhi.log` 与 `launcher_stub.log` 均 **0 行**，PID 216/168 不变、uptime 连续；`python3 scripts/test_wake_hud.py --all` **18/18 全通过**（31 单元断言 + 7 静态护栏 + 11 真机）；`sh scripts/verify_launcher_artifact.sh` **22 PASS / 0 FAIL**。
 
 ## 5. 待补充（后续任务踩坑请追加）
 

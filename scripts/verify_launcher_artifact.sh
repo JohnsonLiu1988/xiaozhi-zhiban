@@ -177,6 +177,30 @@ for s in manager.wrapper.sh launcher_entry.sh resp; do
     fi
 done
 
+# ---- 6. 源码 HEAD ↔ 预编译产物版本一致性（T5.41 防误部署旧产物） ----
+echo ""
+echo "[6/6] 源码 HEAD 与预编译产物版本一致性"
+REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+if git -C "$REPO_ROOT" rev-parse --git-dir >/dev/null 2>&1; then
+    CODE_SHA="$(git -C "$REPO_ROOT" log -1 --format=%h --grep='\[skip ci\]' --invert-grep 2>/dev/null)"
+    for mod in assistant launcher-stub xwebd; do
+        vh="$REPO_ROOT/device/$mod/prebuilt/version.h"
+        if [ ! -f "$vh" ]; then
+            info "$mod: prebuilt/version.h 不存在，跳过"
+            continue
+        fi
+        ver="$(sed -n 's/.*"\([^"]*\)".*/\1/p' "$vh" | head -1)"
+        artifact_sha="$(printf '%s' "$ver" | sed -n 's/.*+\([0-9a-f]\{7\}\).*/\1/p')"
+        if [ -n "$CODE_SHA" ] && [ -n "$artifact_sha" ] && [ "$artifact_sha" = "$CODE_SHA" ]; then
+            ok "$mod 产物版本 +$artifact_sha 与最新代码提交一致 ($ver)"
+        else
+            bad "$mod 产物落后: 产物 +${artifact_sha:-?} != 最新代码提交 ${CODE_SHA:-?} ($ver)；请等待 CI 回写或下载最新 artifact 后再部署"
+        fi
+    done
+else
+    info "非 git 仓库，跳过版本一致性检查"
+fi
+
 # ---- 汇总 ----
 echo ""
 echo "============================================================"
