@@ -40,37 +40,36 @@ jobs:
           $OBJ -d /tmp/wiki.so | grep -B24 -A10 'bl.*easy_swf_' | head -160
 
       - name: Build swf_probe
+        env:
+          SWF_BLOB_EASY: ${{ secrets.SWF_BLOB_EASY }}
         run: |
+          echo "$SWF_BLOB_EASY" | base64 -d > /tmp/libeasy_swf.so
           cat > /tmp/swf_probe.c <<'EOF'
           #include <stdio.h>
           #include <stdlib.h>
           #include <string.h>
-          #include <dlfcn.h>
           #include <unistd.h>
           #include <fcntl.h>
           #include <sys/stat.h>
           #include <stdint.h>
 
+          extern void *easy_swf_open(void *, void *);
+          extern int easy_swf_play(void *, void *);
+          extern void easy_swf_stop(void *);
+          extern void easy_swf_close(void *);
+
           int main(int argc, char **argv)
           {
               const char *path = argc > 1 ? argv[1] : "/usr/local/resource/swf/recognize.swf";
-              int steps = argc > 2 ? atoi(argv[2]) : 20;
-              void *lib = dlopen("/usr/lib/libeasy_swf.so", RTLD_NOW);
-              if (!lib) { printf("dlopen easy_swf fail: %s\n", dlerror()); return 1; }
-              void *(*fn_open)(void *, void *) = (void *(*)(void *, void *))dlsym(lib, "easy_swf_open");
-              int (*fn_play)(void *, void *) = (int (*)(void *, void *))dlsym(lib, "easy_swf_play");
-              void (*fn_stop)(void *) = (void (*)(void *))dlsym(lib, "easy_swf_stop");
-              void (*fn_close)(void *) = (void (*)(void *))dlsym(lib, "easy_swf_close");
-              printf("syms open=%p play=%p stop=%p close=%p\n", (void*)fn_open, (void*)fn_play, (void*)fn_stop, (void*)fn_close);
-              fflush(stdout);
-              void *ctx = fn_open((void *)path, (void *)0);
-              printf("easy_swf_open(%s) = %p\n", path, ctx);
+              int steps = argc > 2 ? atoi(argv[2]) : 6;
+              void *ctx = easy_swf_open(0, 0);
+              printf("easy_swf_open = %p\n", ctx);
               fflush(stdout);
               if (!ctx) return 2;
               mkdir("/tmp/swf_frames", 0755);
               int fbfd = open("/dev/fb0", O_RDONLY);
-              int r = fn_play(ctx, (void *)path);
-              printf("easy_swf_play = %d\n", r);
+              int r = easy_swf_play(ctx, (void *)path);
+              printf("easy_swf_play(%s) = %d\n", path, r);
               fflush(stdout);
               for (int i = 0; i < steps; i++) {
                   usleep(120000);
@@ -84,16 +83,16 @@ jobs:
                       if (read(fbfd, buf, sizeof(buf)) == sizeof(buf)) (void)write(fd, buf, sizeof(buf));
                       close(fd);
                   }
-                  if (i % 5 == 0) { printf("frame %d\n", i); fflush(stdout); }
+                  if (i % 3 == 0) { printf("frame %d\n", i); fflush(stdout); }
               }
-              fn_stop(ctx);
-              fn_close(ctx);
+              easy_swf_stop(ctx);
+              easy_swf_close(ctx);
               close(fbfd);
               return 0;
           }
           EOF
           CC="toolchain/arm-buildroot-linux-uclibcgnueabi_sdk-buildroot/bin/arm-buildroot-linux-uclibcgnueabi-gcc"
-          $CC -Os -march=armv5te -mfloat-abi=soft -Wl,--no-as-needed -o /tmp/swf_probe /tmp/swf_probe.c -ldl
+          $CC -Os -march=armv5te -mfloat-abi=soft -o /tmp/swf_probe /tmp/swf_probe.c -L/tmp -leasy_swf -Wl,-rpath,/usr/lib
           file /tmp/swf_probe
           mkdir -p /tmp/probe_out && cp /tmp/swf_probe /tmp/probe_out/
 
