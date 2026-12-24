@@ -1,7 +1,7 @@
 # 文档索引
 
 > 建立日期：2026-12-22　｜　用途：一页看清所有文档的分类、状态与用途，避免遗漏或重复踩坑。
-> 设备当前版本：**launcher 2.3.54-dev.701+70d36b9.dirty / sair 4.1.6-dev.562+6c081fb / xwebd 1.6.0-dev.701+70d36b9.dirty**（见 `LAUNCHER_REPLACE_TODO.md`）。
+> 设备当前版本：**launcher 2.3.54-dev.704+6e65647.dirty / sair 4.1.6-dev.573+6e65647 / xwebd 1.6.0-dev.701+70d36b9.dirty**（见 `LAUNCHER_REPLACE_TODO.md`）。
 
 ---
 

@@ -366,6 +366,17 @@ struct input_event { struct { long tv_sec; long tv_usec; } time;
 - **坑 3 · 编译顺序**：热更新函数中使用 `LOG_I/W/E` 宏，若放在 `launcher_stub.c` 第 231 行 `#define LOG_*` 之前会被当成隐式函数声明，链接报 `undefined reference to LOG_I`；相关函数须放在宏定义之后。
 - **验收**：CI 51569686019 绿、产物静态验证 20 PASS/0 FAIL；设备迁移后 `/proc/mounts` 仅 1 条 `/usr/bin/launcher` bind（源 launcher_entry）；连续 2 次 + 面板透传 1 次热更新均 ≤1s、PID 168 不变、uptime 连续、`/tmp/launcher_status.json` 显示 `hot_update:true`；新版→旧版→新版冷/热切换与非法 ELF 拒绝（400）均通过；`/var/upgrade` 24%。
 
+### 4.26 T5.40 默认 ERROR 吞掉唤醒动画：状态源与日志级别解耦 + 回归测试 ✅（2026-12-24，2.3.54-dev.704）
+- **现象**：T5.38 将 sair 默认日志级别改为 ERROR 后，用户反馈语音助手唤醒后动画消失（语音/TTS 正常，屏幕无声波卡片）。
+- **根因（架构耦合）**：`main.c` 的 7 个状态转移行用 `PLOG_I("STATE", "Listening: ...")` 输出（INFO 级），ERROR 默认级别下 `plog_vwrite()` 直接过滤；而 `launcher_stub.c` 的 `status_sair()` 仅从 `/mnt/udisk/zhiban/logs/xiaozhi.log` 倒扫 `[STATE]` 行，因此永远返回 `STATE:-`，`hud_state_animated()` 恒假、`wake_hud_draw()` 早退。**把日志当状态总线，日志级别一收敛就静默丢功能**。
+- **修复（双保险解耦）**：
+  1. `launcher_stub.c` 的 `status_sair()` 改为优先读 `/tmp/sair_status.json`（`api_server_write_status()` 在每次状态转移入口原子写，与日志级别无关），仅当状态文件缺失/不可解析时回退 `xiaozhi.log` `[STATE]` 倒扫；
+  2. sair 新增 `PLOG_LEVEL_STATE(-1)` / `PLOG_STATE()` 状态广播，7 个状态转移行改强制输出（`plog_vwrite()` 保留 `level != PLOG_LEVEL_STATE` 例外、`[S]` 级别标记 + 立即 `fsync`），ERROR 级别下仍落盘，旧版 stub 与面板日志同样受益。
+- **可测性改造**：新增 `device/launcher-stub/wake_hud_logic.h`（纯 C，零 framebuffer/applib 依赖），集中 JSON/日志状态解析、7 状态白名单、NUL 污染清理与 `zb_hud_tick()` 状态机；固件与单测共用同一份源码，避免测试副本漂移。
+- **回归测试**：新增 `scripts/test_wake_hud.c` + `scripts/test_wake_hud.py`（`--unit` / `--device` / `--all`）：离线 31 项断言（含「ERROR-only 日志无 [STATE] → 状态文件仍激活动画」核心回归、日志回退、160ms 相位、2000ms 渐隐）+ 5 项静态护栏（防止状态行改回 `PLOG_I`、移除 HUD 调用点、改回非 ERROR 默认）；真机 11 项闭环（默认 ERROR 下抓 `/dev/fb0` 验证 HUD 状态色出现/声波帧间变化/收尾消失、`[S][STATE]` 落盘、INFO 下状态机日志）。CI `build-sync.yml` 每次构建必跑 `--unit`。
+- **踩坑**：① 真机无 `/data/local/tmp`，framebuffer 快照写 `/tmp/zb_test_fb.raw`（480×1600×2=1536000B，双页，逻辑坐标 (x,y)→物理页内 (479-y, x)）；② 基线帧 HUD 区域本身含背景插画的高饱和色（约 544 采样点），判定须用「相对基线增量 >600」而非绝对阈值；③ 真机第二轮 abort 需等 sair 进入 Listening 后再发，避免与 wakeup 命令竞争；④ `tail -n +(n0-2)` 会包含上轮旧日志造成假阳性，应从新行号起读。
+- **验收**：CI 51572027953 绿（含单元测试步骤）、产物静态验证 20 PASS/0 FAIL；sair 与 launcher 热更新 PID 216/168 不变、uptime 连续，版本 `4.1.6-dev.573+6e65647` / `2.3.54-dev.704+6e65647.dirty`；`python3 scripts/test_wake_hud.py --all` 离线 31/31 + 静态护栏 5/5 + 真机 11/11 全通过（默认 ERROR 下 blue=2854 / green=2940、声波帧间差 1449 像素、收尾回落基线 276 ≤ 544）。
+
 ## 5. 待补充（后续任务踩坑请追加）
 
 - （暂无）

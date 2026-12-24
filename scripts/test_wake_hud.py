@@ -29,7 +29,7 @@ STUB_LOG = "/mnt/udisk/zhiban/logs/launcher_stub.log"
 SAIR_LOG = "/mnt/udisk/zhiban/logs/xiaozhi.log"
 STATUS_FILE = "/tmp/sair_status.json"
 CMD_FILE = "/tmp/sair_cmd.json"
-FB_REMOTE = "/data/local/tmp/zb_test_fb.raw"
+FB_REMOTE = "/tmp/zb_test_fb.raw"
 FB_W, FB_PHYS_H, FB_PAGES = 480, 800, 2
 FB_BYTES = FB_W * FB_PHYS_H * 2 * FB_PAGES
 
@@ -41,6 +41,31 @@ def check(name, ok, detail=""):
     tag = "PASS" if ok else "FAIL"
     print(f"{tag} | {name}" + (f" | {detail[:140]}" if detail else ""))
     return bool(ok)
+
+
+def run_static_guards():
+    """静态护栏：防止迭代中把状态源改回日志级别依赖或移除 HUD 调用点。"""
+    def rd(rel):
+        with open(os.path.join(ROOT, rel), encoding="utf-8") as f:
+            return f.read()
+
+    main_c = rd("device/assistant/src/main.c")
+    plog_c = rd("device/assistant/src/plog.c")
+    stub_c = rd("device/launcher-stub/launcher_stub.c")
+    level_h = rd("device/common/zb_log_level.h")
+    guards = [
+        ("sair 7 个状态转移均为 PLOG_STATE 强制输出",
+         all(f'PLOG_STATE("STATE", "{s}:' in main_c for s in
+             ("Starting", "Activating", "Idle", "Connecting", "Listening", "Speaking", "Cleaning"))),
+        ("plog 过滤保留 PLOG_LEVEL_STATE 例外", "level != PLOG_LEVEL_STATE" in plog_c),
+        ("launcher_stub 主状态源为 /tmp/sair_status.json",
+         'zb_sair_state_from_file("/tmp/sair_status.json"' in stub_c),
+        ("唤醒动画 HUD 在 present_osd 处叠加",
+         "present_osd:" in stub_c and "wake_hud_draw();" in stub_c),
+        ("设备三路默认日志级别为 ERROR", "#define ZB_LL_DEFAULT ZB_LL_ERROR" in level_h),
+    ]
+    for name, ok in guards:
+        check("GUARD " + name, ok)
 
 
 def run_unit():
@@ -58,7 +83,9 @@ def run_unit():
         print(r.stdout.strip())
         lines = [l for l in r.stdout.splitlines() if l.startswith("PASS |") or l.startswith("FAIL |")]
         ok = r.returncode == 0 and lines and all(l.startswith("PASS |") for l in lines)
-        return check("UNIT 唤醒动画纯逻辑回归", ok, f"{len(lines)} 项断言")
+        ret = check("UNIT 唤醒动画纯逻辑回归", ok, f"{len(lines)} 项断言")
+        run_static_guards()
+        return ret
 
 
 def adb(cmd, timeout=20):
@@ -162,6 +189,18 @@ def wait_until(fn, timeout, step=0.3):
     return None
 
 
+LAUNCHER_LEVEL_CONF = "/var/upgrade/.launcher_log_level"
+
+
+def active_state():
+    s = adb(f"cat {STATUS_FILE}")
+    return s if any(k in s for k in ('"Connecting"', '"Listening"', '"Speaking"')) else None
+
+
+def send_sair_cmd(cmd):
+    adb(f"printf '%s' '{{\"cmd\":\"{cmd}\"}}' > {CMD_FILE}")
+
+
 def run_device(dev):
     print(f"设备: {dev}")
     st, body = http("GET", "/api/config", dev=dev)
@@ -182,37 +221,14 @@ def run_device(dev):
         check("D3 framebuffer 抓取成功(480x1600x2)", base_stats is not None,
               f"bytes={len(base) if base else 0}")
         base_active = (base_stats["green"] + base_stats["blue"] + base_stats["purple"]) if base_stats else -1
-        check("D4 唤醒前无 HUD 状态色", 0 <= base_active < 100, f"active_px={base_active}")
+        check("D4 记录唤醒前 HUD 区域基线色", 0 <= base_active < 3000, f"baseline_active_px={base_active}")
 
-        adb(f"printf '%s' '{{\"cmd\":\"wakeup\"}}' > {CMD_FILE}")
-
-        def active_state():
-            s = adb(f"cat {STATUS_FILE}")
-            return s if any(k in s for k in ('"Connecting"', '"Listening"', '"Speaking"')) else None
-
+        # ---- 第一轮：保持默认 ERROR 级别，验证动画不依赖日志级别 ----
+        send_sair_cmd("wakeup")
         state = wait_until(active_state, timeout=25, step=0.5)
-        check("D5 wakeup 命令触发状态转移", state is not None and
-              any(s in (state or "") for s in ('"Connecting"', '"Listening"', '"Speaking"')),
-              (state or "").strip()[:100])
+        check("D5 wakeup 触发状态转移", state is not None, (state or "").strip()[:100])
         if not state:
             return
-
-        logs0 = adb(f"wc -l < {STUB_LOG}")
-        try:
-            n0 = int(logs0)
-        except ValueError:
-            n0 = 0
-
-        def hud_started():
-            log = adb(f"tail -n +{max(1, n0 - 2)} {STUB_LOG}")
-            for line in log.splitlines():
-                if "voice hud start state=STATE:" in line:
-                    return line
-            return None
-
-        start_line = wait_until(hud_started, timeout=8, step=0.3)
-        check("D6 launcher_stub 唤醒动画被激活", start_line is not None,
-              (start_line or adb(f"tail -5 {STUB_LOG}"))[:120])
 
         f1 = capture_fb(td)
         time.sleep(0.35)
@@ -222,28 +238,52 @@ def run_device(dev):
             a1 = s1["green"] + s1["blue"] + s1["purple"]
             a2 = s2["green"] + s2["blue"] + s2["purple"]
             diff = wave_diff(f1, f2)
-            check("D7 HUD 状态色可见(声波/卡片)", max(a1, a2) > 300,
-                  f"green={s1['green']}/{s2['green']} blue={s1['blue']}/{s2['blue']} purple={s1['purple']}/{s2['purple']}")
-            check("D8 声波动画帧间变化", diff > 10, f"wave_px_diff={diff}")
+            check("D6 默认 ERROR 下 HUD 状态色可见", max(a1, a2) > base_active + 600,
+                  f"baseline={base_active} green={s1['green']}/{s2['green']} blue={s1['blue']}/{s2['blue']} purple={s1['purple']}/{s2['purple']}")
+            check("D7 声波动画帧间变化", diff > 10, f"wave_px_diff={diff}")
         else:
-            check("D7 HUD 状态色可见(声波/卡片)", False, "framebuffer 抓取失败")
-            check("D8 声波动画帧间变化", False, "framebuffer 抓取失败")
+            check("D6 默认 ERROR 下 HUD 状态色可见", False, "framebuffer 抓取失败")
+            check("D7 声波动画帧间变化", False, "framebuffer 抓取失败")
 
         state_lines = adb(f"grep -c '\\[S\\]\\[STATE\\]' {SAIR_LOG}")
-        check("D9 ERROR 级别下 [S][STATE] 状态行仍落盘",
+        check("D8 ERROR 级别下 [S][STATE] 状态行仍落盘",
               state_lines.strip().isdigit() and int(state_lines.strip()) > 0,
               f"count={state_lines.strip()}")
 
-        adb(f"printf '%s' '{{\"cmd\":\"abort\"}}' > {CMD_FILE}")
-        stopped = wait_until(lambda: ("voice hud stop" in adb(f"tail -n +{max(1, n0 - 2)} {STUB_LOG}") or None),
-                             timeout=30, step=0.5)
-        check("D10 会话结束 2s 收尾后动画停止", stopped is not None,
-              "voice hud stop" if stopped else "超时未见 voice hud stop")
-        time.sleep(0.5)
+        send_sair_cmd("abort")
+        idle = wait_until(lambda: ('"state":"Idle"' in adb(f"cat {STATUS_FILE}") or None),
+                          timeout=30, step=0.5)
+        time.sleep(2.5)  # 等 2000ms 渐隐收尾完成
         end_fb = capture_fb(td)
         end_stats = count_hud_colors(end_fb) if end_fb else None
         end_active = (end_stats["green"] + end_stats["blue"] + end_stats["purple"]) if end_stats else -1
-        check("D11 HUD 消失后无残留状态色", 0 <= end_active < 100, f"active_px={end_active}")
+        check("D9 会话结束收尾后 HUD 消失", idle is not None and 0 <= end_active <= base_active + 100,
+              f"idle={idle is not None} baseline={base_active} active_px={end_active}")
+
+        # ---- 第二轮：临时开 INFO 验证 launcher_stub 状态机日志，结束恢复 ERROR ----
+        orig_level = adb(f"cat {LAUNCHER_LEVEL_CONF} 2>/dev/null").strip() or "log_level=ERROR"
+        try:
+            adb(f"echo 'log_level=INFO' > {LAUNCHER_LEVEL_CONF}")
+            time.sleep(1.2)  # 等 stub 热重载级别
+            try:
+                n0 = int(adb(f"wc -l < {STUB_LOG}").strip()) + 1
+            except ValueError:
+                n0 = 1
+            send_sair_cmd("wakeup")
+            started = wait_until(lambda: ("voice hud start state=STATE:" in
+                                          adb(f"tail -n +{n0} {STUB_LOG}") or None),
+                                 timeout=20, step=0.4)
+            check("D10 launcher_stub 动画状态机日志触发", started is not None,
+                  "voice hud start" if started else "超时未见 voice hud start")
+            time.sleep(1.5)  # 等 sair 进入 Listening 再中止，避免与 wakeup 命令竞争
+            send_sair_cmd("abort")
+            stopped = wait_until(lambda: ("voice hud stop" in
+                                          adb(f"tail -n +{n0} {STUB_LOG}") or None),
+                                 timeout=30, step=0.5)
+            check("D11 launcher_stub 动画收尾日志触发", stopped is not None,
+                  "voice hud stop" if stopped else "超时未见 voice hud stop")
+        finally:
+            adb(f"echo '{orig_level}' > {LAUNCHER_LEVEL_CONF}")
 
 
 def main():

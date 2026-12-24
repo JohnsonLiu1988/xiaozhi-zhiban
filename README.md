@@ -489,7 +489,8 @@ xiaozhi-zhiban-develop/
 │       ├── prebuilt/                 # launcher_new + version.h（CI 同步）
 │       ├── launcher_entry.sh         # 固定启动入口（wrapper bind 到 /usr/bin/launcher）
 │       ├── manager.wrapper.sh        # S0/S1/S2 注入 wrapper
-│       └── launcher_stub.c           # 主程序（cmd.json + SIGUSR1 + execv 热更新）
+│       ├── launcher_stub.c           # 主程序（cmd.json + SIGUSR1 + execv 热更新）
+│       └── wake_hud_logic.h          # 唤醒动画纯逻辑层（固件与离线单测共用）
 ├── panel/                            # PC 端控制面板
 │   ├── control_panel.py
 │   ├── server.py
@@ -504,6 +505,7 @@ xiaozhi-zhiban-develop/
 ├── scripts/                          # 测试与发布脚本
 │   ├── test_device_side.py          # 设备端测试
 │   ├── test_panel_side.py           # 面板端测试
+│   ├── test_wake_hud.py / .c        # 唤醒动画回归（离线单测 + 静态护栏 + 真机闭环）
 │   ├── version.sh                   # 版本号计算（build.sh 调用）
 │   └── release.sh                   # 升版 / CHANGELOG / 打 tag
 ├── CHANGELOG.md                      # 版本变更记录（release.sh 维护）
@@ -903,6 +905,20 @@ xwebd 监听设备 8080 端口，提供以下 API：
 | 方法 | 路径 | 说明 |
 |------|------|------|
 | POST | /api/self-update | xwebd 冷更新（替换二进制 + reboot） |
+
+---
+
+## ✅ 迭代回归测试
+
+唤醒动画是最容易被「日志级别收敛」等看似无关的改动静默破坏的功能（T5.40 事故）。固件与离线单测共用 `device/launcher-stub/wake_hud_logic.h`，CI `build-sync.yml` 每次构建必跑离线回归：
+
+```bash
+python3 scripts/test_wake_hud.py --unit     # 31 项纯逻辑断言 + 5 项静态护栏（默认，CI 必跑）
+python3 scripts/test_wake_hud.py --device   # 真机闭环：默认 ERROR 下抓 /dev/fb0 验声波动画与收尾
+python3 scripts/test_wake_hud.py --all      # 离线 + 真机一次跑完（需 adb 连接）
+```
+
+状态源约定：**UI 状态不依赖日志级别**。sair 每次状态转移会原子写 `/tmp/sair_status.json` 并输出 `PLOG_STATE()` 强制状态行（`[S][STATE]`，不受 ERROR 过滤）；launcher 优先读状态文件，日志仅作旧版回退。
 
 ---
 
