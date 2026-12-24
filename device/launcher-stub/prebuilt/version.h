@@ -1,1 +1,1 @@
-#define LAUNCHER_VERSION "2.3.54-dev.704+6e65647.dirty"
+#define LAUNCHER_VERSION "2.3.54-dev.706+330af4b.dirty"
