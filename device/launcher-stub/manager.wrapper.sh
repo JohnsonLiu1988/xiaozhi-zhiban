@@ -1,7 +1,13 @@
 #!/bin/sh
 # /var/upgrade/manager - B plan wrapper (S0: log + exec original manager)
 UPG=/var/upgrade
-LOG=$UPG/manager_wrapper.log
+LOG_DIR=$UPG
+# T5.36: udisk 挂载就绪后统一写 /mnt/udisk/zhiban/logs（早期未挂载则回退旧路径）
+if grep -q ' /mnt/udisk ' /proc/mounts 2>/dev/null; then
+    mkdir -p /mnt/udisk/zhiban/logs 2>/dev/null
+    [ -w /mnt/udisk/zhiban/logs ] && LOG_DIR=/mnt/udisk/zhiban/logs
+fi
+LOG=$LOG_DIR/manager_wrapper.log
 echo "wrapper start uptime=$(cut -d' ' -f1 /proc/uptime 2>/dev/null) args=$*" >> "$LOG" 2>/dev/null
 
 # dry-run support: B_MANAGER_BIN=/bin/echo /var/upgrade/manager foo

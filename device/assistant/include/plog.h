@@ -9,7 +9,7 @@
 #define PLOG_LEVEL_INFO  2
 #define PLOG_LEVEL_DEBUG 3
 
-#define PLOG_PATH_DEFAULT "/var/upgrade/xiaozhi.log"
+#define PLOG_PATH_DEFAULT "/mnt/udisk/zhiban/logs/xiaozhi.log"
 
 void plog_init(const char* path);
 void plog_close(void);

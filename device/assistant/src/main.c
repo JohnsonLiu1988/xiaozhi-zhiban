@@ -51,6 +51,7 @@
 #include "audioproc.h"
 #include "config_manager.h"
 #include "plog.h"
+#include "zb_log_paths.h"
 #include "wakeup_module.h"
 #include "audio_dispatcher.h"
 #include "touch_key.h"
@@ -641,16 +642,22 @@ static void crash_handler(int sig, siginfo_t *si, void *ctx)
     if (len > 0)
         write(STDERR_FILENO, buf, len);
 
-    /* 写入主日志文件 */
-    int plog_fd = open("/var/log/xiaozhi.log", O_WRONLY | O_CREAT | O_APPEND, 0644);
+    /* 写入主日志文件（与 plog_init 解析结果一致，T5.36） */
+    const char *logp = plog_get_path();
+    int plog_fd = open((logp && logp[0]) ? logp : PLOG_PATH, O_WRONLY | O_CREAT | O_APPEND, 0644);
     if (plog_fd >= 0)
     {
         write(plog_fd, buf, len > 0 ? len : 0);
         close(plog_fd);
     }
 
-    /* 写入崩溃日志文件，附带内存映射信息 */
-    int fd2 = open("/var/upgrade/crash.log", O_WRONLY | O_CREAT | O_APPEND, 0644);
+    /* 写入崩溃日志文件，附带内存映射信息（信号处理器内不等待 udisk 挂载） */
+    char crash_path[128];
+    if (zb_udisk_ready())
+        snprintf(crash_path, sizeof(crash_path), "%s/crash.log", ZB_LOG_DIR);
+    else
+        snprintf(crash_path, sizeof(crash_path), "%s/crash.log", ZB_OLD_DIR);
+    int fd2 = open(crash_path, O_WRONLY | O_CREAT | O_APPEND, 0644);
     if (fd2 >= 0)
     {
         write(fd2, buf, len > 0 ? len : 0);
@@ -2925,8 +2932,8 @@ int main(int argc, char *argv[])
         if (strcmp(old_ver, XIAOZHI_VERSION) != 0)
         {
             plog_close();
-            truncate(PLOG_PATH, 0);
-            plog_init(PLOG_PATH);
+            truncate(plog_get_path(), 0);
+            plog_init(NULL);
             plog_set_level(PLOG_LEVEL_DEBUG);
             PLOG_I("BOOT", "版本变更 %s -> %s, 已清除旧日志", old_ver[0] ? old_ver : "(无)", XIAOZHI_VERSION);
             plog_set_level(PLOG_LEVEL_INFO);

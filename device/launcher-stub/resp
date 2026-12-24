@@ -1,7 +1,13 @@
 #!/bin/sh
 # launcher guard started by patched manager when launcher exits abnormally
 trap '' HUP
-LOG=/var/upgrade/launcher_stub.log
+LOG_DIR=/var/upgrade
+# T5.36: udisk 挂载就绪后统一写 /mnt/udisk/zhiban/logs（早期未挂载则回退旧路径）
+if grep -q ' /mnt/udisk ' /proc/mounts 2>/dev/null; then
+    mkdir -p /mnt/udisk/zhiban/logs 2>/dev/null
+    [ -w /mnt/udisk/zhiban/logs ] && LOG_DIR=/mnt/udisk/zhiban/logs
+fi
+LOG=$LOG_DIR/launcher_stub.log
 PIDF=/var/upgrade/.resp.pid
 if [ -f "$PIDF" ]; then
     old=$(cat "$PIDF" 2>/dev/null)

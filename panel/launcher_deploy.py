@@ -46,7 +46,7 @@ DEV_MANAGER_PATCHED_TMP = "/var/upgrade/manager_patched.tmp"
 DEV_MANAGER_PATCHED_BAK = "/var/upgrade/manager_patched.bak"
 DEV_DISABLE_B = "/var/upgrade/DISABLE_B"
 DEV_VER = "/var/upgrade/.launcher_version"
-DEV_WRAPPER_LOG = "/var/upgrade/manager_wrapper.log"
+DEV_WRAPPER_LOG = "/mnt/udisk/zhiban/logs/manager_wrapper.log"
 DEV_STUB_LOG = "/mnt/udisk/zhiban/logs/launcher_stub.log"
 DEV_BOOT_CRASH = "/var/upgrade/.b_boot_crash_count"
 

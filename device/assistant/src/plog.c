@@ -12,6 +12,7 @@
  */
 
 #include "plog.h"
+#include "zb_log_paths.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -143,15 +144,10 @@ void plog_init(const char *path)
     {
         close(g_plog_fd);
     }
-    if (path)
-    {
-        strncpy(g_plog_path, path, sizeof(g_plog_path) - 1);
-        g_plog_path[sizeof(g_plog_path) - 1] = '\0';
-    }
-    else
-    {
-        strncpy(g_plog_path, PLOG_PATH_DEFAULT, sizeof(g_plog_path) - 1);
-    }
+    /* T5.36: 统一日志落到 /mnt/udisk/zhiban/logs；udisk 未挂载时最多等 3s，
+     * 仍不可用则回退 /var/upgrade，保证任何启动时序下日志都不丢。 */
+    (void)path;
+    zb_log_write_path("xiaozhi.log", g_plog_path, sizeof(g_plog_path));
     g_plog_fd = open(g_plog_path,
                      O_WRONLY | O_CREAT | O_APPEND, 0644);
     if (g_plog_fd >= 0)

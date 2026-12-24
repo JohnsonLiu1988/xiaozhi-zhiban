@@ -728,7 +728,7 @@ adb shell "rm -f /var/upgrade/sair; reboot"
 | LED 名称是 led-power | /sys/class/leds/led-power/，最大亮度 1000（不是 255） |
 | 亮度控制经 owl_backlight sysfs | /sys/class/backlight/owl_backlight/brightness，实测面板值域 >255（读到过 400）；xwebd /api/backlight PUT 暂 clamp 10-255 |
 | 预设 WAV 文件为 32bit PCM | S32 数据直接传 audio_track_write_data，无需 S16→S32 转换 |
-| plog() 持久化日志 | 写入 /var/upgrade/xiaozhi.log，每次 fsync，崩溃不丢日志 |
+| plog() 持久化日志 | 写入 `/mnt/udisk/zhiban/logs/xiaozhi.log`（T5.36 外置；udisk 未挂载时回退 `/var/upgrade`），每次 fsync，崩溃不丢日志 |
 | 手动测试前需清理 /dev/shm/ | 否则 applib_init 报 errno=17 (EEXIST) |
 
 ---

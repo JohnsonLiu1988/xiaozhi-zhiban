@@ -27,9 +27,12 @@ logger = logging.getLogger("panel.adb_manager")
 ADB_TIMEOUT = 10
 
 SAIR_REMOTE_PATH = "/var/upgrade/sair"
-SAIR_LOG_PATH = "/var/upgrade/xiaozhi.log"
+# T5.36: 日志统一迁到 /mnt/udisk/zhiban/logs，旧路径仅作兼容回退
+SAIR_LOG_PATH = "/mnt/udisk/zhiban/logs/xiaozhi.log"
+SAIR_LOG_PATH_OLD = "/var/upgrade/xiaozhi.log"
 XWEBD_REMOTE_PATH = "/var/upgrade/xwebd"
-XWEBD_LOG_PATH = "/var/upgrade/xwebd.log"
+XWEBD_LOG_PATH = "/mnt/udisk/zhiban/logs/xwebd.log"
+XWEBD_LOG_PATH_OLD = "/var/upgrade/xwebd.log"
 TEST_SH_PATH = "/var/upgrade/test.sh"
 BOOT_WATCHDOG_PATH = "/var/upgrade/boot_watchdog.sh"
 WATCHDOG_GUARD_PATH = "/var/upgrade/watchdog_guard.sh"
@@ -560,7 +563,7 @@ def remove_xwebd(serial=None):
     time.sleep(0.5)
 
     _adb(["shell", f"rm -f {XWEBD_REMOTE_PATH}"], serial=serial)
-    _adb(["shell", f"rm -f {XWEBD_LOG_PATH}"], serial=serial)
+    _adb(["shell", f"rm -f {XWEBD_LOG_PATH} {XWEBD_LOG_PATH_OLD}"], serial=serial)
     _remove_xwebd_autostart(serial)
 
     return {"ok": True, "error": ""}
@@ -883,7 +886,7 @@ def uninstall_sair(serial=None):
     _adb(["shell", f"rm -f {SAIR_REMOTE_PATH}_new"], serial=serial)
     _adb(["shell", f"rm -f {SAIR_REMOTE_PATH}_old"], serial=serial)
     _adb(["shell", "rm -f /var/upgrade/sair_boot.log"], serial=serial)
-    _adb(["shell", "rm -f /var/upgrade/xiaozhi.log"], serial=serial)
+    _adb(["shell", f"rm -f {SAIR_LOG_PATH} {SAIR_LOG_PATH_OLD}"], serial=serial)
     _adb(["shell", "rm -f /var/upgrade/boot_watchdog.sh"], serial=serial)
     _adb(["shell", "rm -rf /var/upgrade/sair_backup"], serial=serial)
     _adb(["shell", "rm -f /tmp/sair_status.json /tmp/sair_config.json /tmp/sair_cmd.json /tmp/sair_diag.json /tmp/sair_diag_request"], serial=serial)
@@ -1080,9 +1083,13 @@ def check_xwebd_env(serial=None):
 def get_device_logs(serial=None, log_type="all", lines=100):
     result = {}
     if log_type in ("all", "sair"):
-        r = _adb(["shell", f"tail -n {lines} {SAIR_LOG_PATH} 2>/dev/null || echo '[log file not found]'"], serial=serial, timeout=10)
+        cmd = (f'LOG={SAIR_LOG_PATH}; [ -f "$LOG" ] || LOG={SAIR_LOG_PATH_OLD}; '
+               f'tail -n {lines} "$LOG" 2>/dev/null || echo \'[log file not found]\'')
+        r = _adb(["shell", cmd], serial=serial, timeout=10)
         result["sair"] = r["stdout"].split("\n") if r["ok"] else []
     if log_type in ("all", "xwebd"):
-        r = _adb(["shell", f"tail -n {lines} {XWEBD_LOG_PATH} 2>/dev/null || echo '[log file not found]'"], serial=serial, timeout=10)
+        cmd = (f'LOG={XWEBD_LOG_PATH}; [ -f "$LOG" ] || LOG={XWEBD_LOG_PATH_OLD}; '
+               f'tail -n {lines} "$LOG" 2>/dev/null || echo \'[log file not found]\'')
+        r = _adb(["shell", cmd], serial=serial, timeout=10)
         result["xwebd"] = r["stdout"].split("\n") if r["ok"] else []
     return {"ok": True, "logs": result}

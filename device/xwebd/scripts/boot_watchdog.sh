@@ -91,7 +91,10 @@ if [ "$count" -ge "$MAX_CRASHES" ]; then
     rm -f /var/upgrade/xwebd_old /var/upgrade/xwebd_new 2>/dev/null
     rm -f /var/upgrade/sair_old /var/upgrade/sair_new 2>/dev/null
     rm -f /var/upgrade/xwebd_persist.conf 2>/dev/null
-    rm -f /var/upgrade/sair_boot.log /var/upgrade/xiaozhi.log 2>/dev/null
+    rm -f /var/upgrade/sair_boot.log /var/upgrade/xiaozhi.log /var/upgrade/xwebd.log 2>/dev/null
+    if grep -q ' /mnt/udisk ' /proc/mounts 2>/dev/null; then
+        rm -f /mnt/udisk/zhiban/logs/xiaozhi.log /mnt/udisk/zhiban/logs/xwebd.log 2>/dev/null
+    fi
     rm -rf /dev/shm/sair* /dev/shm/xwebd* 2>/dev/null
 
     printf '#!/bin/sh\nbusybox telnetd -p 23 -l /bin/sh\nif [ -x /var/upgrade/xwebd ]; then cd /var/upgrade && ./xwebd -d; fi\n/var/upgrade/boot_watchdog.sh\n' > /var/upgrade/test.sh

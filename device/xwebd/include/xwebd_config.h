@@ -24,7 +24,8 @@
 #define XWEBD_FILE_BUF_SIZE   32768   /* 文件传输缓冲区大小(字节) */
 #define XWEBD_REQUEST_TIMEOUT 10      /* 请求超时时间(秒) */
 
-#define XWEBD_LOG_PATH        "/var/upgrade/xwebd.log" /* 日志文件路径 */
+#define XWEBD_LOG_DIR         "/mnt/udisk/zhiban/logs" /* 统一日志目录（T5.36，持久 udisk 分区） */
+#define XWEBD_LOG_PATH        XWEBD_LOG_DIR "/xwebd.log" /* 日志文件路径 */
 #define XWEBD_LOG_MAX_SIZE    (128 * 1024)             /* 日志文件最大大小(128KB)，超过后触发轮转 */
 #define XWEBD_LOG_KEEP_SIZE   (64 * 1024)              /* 日志轮转时保留的尾部大小(64KB) */
 
@@ -46,7 +47,7 @@
 
 #define XWEBD_WATCHDOG_SH    "/var/upgrade/boot_watchdog.sh" /* 开机看门狗脚本路径 */
 #define XWEBD_PERSIST_CONF   "/var/upgrade/xwebd_persist.conf" /* 持久化配置文件路径 */
-#define XWEBD_SAIR_LOG       "/var/upgrade/xiaozhi.log"  /* 助手程序(sair)日志文件路径 */
+#define XWEBD_SAIR_LOG       XWEBD_LOG_DIR "/xiaozhi.log"  /* 助手程序(sair)日志文件路径 */
 #define XWEBD_SAIR_BIN       "/var/upgrade/sair"         /* 助手程序(sair)二进制文件路径(sair为Assistant的二进制文件名，平台约束不可改名) */
 #define XWEBD_SAIR_BACKUP    "/var/upgrade/sair_backup"  /* 助手程序(sair)备份文件路径 */
 

@@ -3,7 +3,7 @@
  * @brief 电池监控插件（《09 方案》B6, 自 sair 外移）
  *
  * 职责(自 main.c charge_log/battery_guard 迁入, 逻辑同源):
- * - charge_log: 60s 采样 电压/电流/查表容量/状态 -> /var/upgrade/charge_log.csv
+ * - charge_log: 60s 采样 电压/电流/查表容量/状态 -> /mnt/udisk/zhiban/logs/charge_log.csv
  *   (>2MB 轮转 .old), 供 PC 端 ∫I·dt 积分定容
  * - 伪低电守卫: 30s 检查, 换电池后查表 cap<=15% 但真实电压>=3.4V 且未充电
  *   时写 /tmp/.fake_low_power 标记(配合 poweroff 守卫脚本拦截误关机)
@@ -11,24 +11,33 @@
  * - 低电自护关机: 2026-08-30 实测原生低电链不触发(查表 cap 38->0 跳变,
  *   深放至 3.12V 硬断电)。连续 2 轮(60s) 电压<=3.35V 且未充电 -> 写
  *   /tmp/sair_cmd.json 走 sair 优雅关机链; 150s 后仍未关机则兜底
- *   system("poweroff")。留痕 /var/upgrade/lowbattery.log
+ *   system("poweroff")。留痕 /mnt/udisk/zhiban/logs/lowbattery.log
  *
  * 端点: GET /status -> 当前电池采样(兼作网关健康探测)
  */
 
 #include "xwplug_common.h"
+#include "zb_log_paths.h"
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <time.h>
 
 #define BATT_SYS "/sys/class/power_supply/battery"
-#define CHARGE_LOG_PATH "/var/upgrade/charge_log.csv"
 #define CHARGE_LOG_MAX  (2 * 1024 * 1024)
 #define FAKE_LOW_FLAG   "/tmp/.fake_low_power"
 #define GUARD_VOLT_UV   3400000
 #define GUARD_LOW_CAP   15
 #define LOWBAT_VOLT_UV  3350000
-#define LOWBAT_LOG      "/var/upgrade/lowbattery.log"
+
+/* T5.36: 统一日志目录（udisk 优先，未挂载回退 /var/upgrade） */
+static char g_charge_log_path[256] = "";
+static char g_lowbat_log_path[256] = "";
+static void log_paths_ensure(void)
+{
+    if (g_charge_log_path[0]) return;
+    zb_log_write_path("charge_log.csv", g_charge_log_path, sizeof(g_charge_log_path));
+    zb_log_write_path("lowbattery.log", g_lowbat_log_path, sizeof(g_lowbat_log_path));
+}
 #define SAIR_CMD_PATH   "/tmp/sair_cmd.json"
 #define EST_FULL_MAH    2864  /* 实测等效满容(2026-08-30 定容) */
 
@@ -66,11 +75,15 @@ static void charge_log_once(void)
     node_str(BATT_SYS "/status", status, sizeof(status));
     if (volt < 0 && cur < 0) return; /* 节点全缺失则不记 */
 
+    log_paths_ensure();
     struct stat st;
-    if (stat(CHARGE_LOG_PATH, &st) == 0 && st.st_size > CHARGE_LOG_MAX)
-        rename(CHARGE_LOG_PATH, CHARGE_LOG_PATH ".old");
+    if (stat(g_charge_log_path, &st) == 0 && st.st_size > CHARGE_LOG_MAX) {
+        char old_path[288];
+        snprintf(old_path, sizeof(old_path), "%s.old", g_charge_log_path);
+        rename(g_charge_log_path, old_path);
+    }
 
-    int fd = open(CHARGE_LOG_PATH, O_WRONLY | O_APPEND | O_CREAT, 0644);
+    int fd = open(g_charge_log_path, O_WRONLY | O_APPEND | O_CREAT, 0644);
     if (fd < 0) return;
     char line[96];
     int len = snprintf(line, sizeof(line), "%ld,%d,%d,%d,%s\n",
@@ -125,7 +138,8 @@ static void lowbattery_guard_once(int *low_streak, int *fired, int *fired_rounds
         *fired = 1;
         int cur = node_int(BATT_SYS "/current_now");
         int cap = node_int(BATT_SYS "/capacity");
-        int fd = open(LOWBAT_LOG, O_WRONLY | O_APPEND | O_CREAT, 0644);
+        log_paths_ensure();
+        int fd = open(g_lowbat_log_path, O_WRONLY | O_APPEND | O_CREAT, 0644);
         if (fd >= 0) {
             char line[96];
             int len = snprintf(line, sizeof(line), "LOWBAT v=%d i=%d cap=%d -> sair poweroff\n", volt, cur, cap);
@@ -145,7 +159,8 @@ static void lowbattery_guard_once(int *low_streak, int *fired, int *fired_rounds
 
     /* 5 轮(150s)后仍在运行 = sair 未执行(崩溃/丢命令), 兜底裸关机 */
     if (++*fired_rounds >= 5) {
-        int fd = open(LOWBAT_LOG, O_WRONLY | O_APPEND | O_CREAT, 0644);
+        log_paths_ensure();
+        int fd = open(g_lowbat_log_path, O_WRONLY | O_APPEND | O_CREAT, 0644);
         if (fd >= 0) {
             write(fd, "FALLBACK poweroff (sair not responsive)\n", 40);
             close(fd);

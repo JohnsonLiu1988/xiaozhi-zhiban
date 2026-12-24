@@ -102,7 +102,7 @@ static void check_config_dir(diag_result_t *r)
 
 static void check_log(diag_result_t *r)
 {
-    int fd = open(PLOG_PATH, O_WRONLY | O_APPEND);
+    int fd = open(plog_get_path(), O_WRONLY | O_APPEND);
     if (fd >= 0)
     {
         close(fd);

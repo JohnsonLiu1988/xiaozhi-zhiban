@@ -93,7 +93,7 @@ plugs = d.get("plugins", []) if isinstance(d, dict) else []
 online = [p.get("name") for p in plugs if p.get("online")]
 check("A11 GET /api/plugins 六插件全在线", st == 200 and len(online) >= 5, f"{st} online={online}")
 
-st, b = http("GET", "/api/files/download?path=/var/upgrade/charge_log.csv")
+st, b = http("GET", "/api/files/download?path=/mnt/udisk/zhiban/logs/charge_log.csv")
 check("A12 GET /api/files/download", st == 200 and len(b) > 100, f"{st} len={len(b)}")
 
 st, b = http("GET", "/api/files/download?path=/etc/passwd")

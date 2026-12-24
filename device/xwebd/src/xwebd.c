@@ -15,6 +15,7 @@
  */
 #include "xwebd_config.h"
 #include "plugin_gateway.h"
+#include "zb_log_paths.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -160,7 +161,9 @@ static void xlog_rotate(void) {
 static void xlog_init(const char *path) {
     pthread_mutex_lock(&g_plog_mutex);
     if (g_plog_fd >= 0) close(g_plog_fd);
-    if (path) { strncpy(g_plog_path, path, sizeof(g_plog_path) - 1); g_plog_path[sizeof(g_plog_path) - 1] = '\0'; }
+    /* T5.36: udisk 优先，未挂载时最多等 3s，仍不可用则回退 /var/upgrade */
+    (void)path;
+    zb_log_write_path("xwebd.log", g_plog_path, sizeof(g_plog_path));
     g_plog_fd = open(g_plog_path, O_WRONLY | O_CREAT | O_APPEND, 0644);
     if (g_plog_fd >= 0) {
         struct stat st;
@@ -872,10 +875,10 @@ static int handle_get_logs(int fd, const char *body, const char *query) {
         if (p) source = atoi(p + 7);
     }
 
-    const char *log_paths[] = {
-        "/var/upgrade/xiaozhi.log",
-        "/var/upgrade/xwebd.log"
-    };
+    char sair_log_path[256], xwebd_log_path[256];
+    zb_log_read_path("xiaozhi.log", sair_log_path, sizeof(sair_log_path));
+    zb_log_read_path("xwebd.log", xwebd_log_path, sizeof(xwebd_log_path));
+    const char *log_paths[] = { sair_log_path, xwebd_log_path };
     const char *log_names[] = {"sair", "xwebd"};
     int log_count = (source >= 1 && source <= 2) ? 1 : 2;
     int start_idx = (source >= 1 && source <= 2) ? source - 1 : 0;
@@ -1757,7 +1760,9 @@ static int handle_get_assistant_logs(int fd, const char *body, const char *query
     }
 
     char buf[XWEBD_RESP_BUF_SIZE];
-    int fd_log = open(XWEBD_SAIR_LOG, O_RDONLY);
+    char sair_log_path[256];
+    zb_log_read_path("xiaozhi.log", sair_log_path, sizeof(sair_log_path));
+    int fd_log = open(sair_log_path, O_RDONLY);
     if (fd_log < 0) return send_json(fd, 200, "{\"logs\":\"\"}");
 
     off_t file_size = lseek(fd_log, 0, SEEK_END);
@@ -1901,12 +1906,22 @@ static int handle_post_assistant_uninstall(int fd, const char *body, const char 
     return 0;
 }
 
+/* T5.36: 同时截断 udisk 与旧路径的同名日志，避免迁移后旧文件残留占空间 */
+static void zb_truncate_log_both(const char *name) {
+    char p[256];
+    snprintf(p, sizeof(p), "%s/%s", ZB_LOG_DIR, name);
+    if (access(p, F_OK) == 0) truncate(p, 0);
+    snprintf(p, sizeof(p), "%s/%s", ZB_OLD_DIR, name);
+    if (access(p, F_OK) == 0) truncate(p, 0);
+}
+
 static int handle_post_assistant_logs_clear(int fd, const char *body, const char *query) {
-    if (access(XWEBD_SAIR_LOG, F_OK) != 0)
+    char p[256];
+    zb_log_read_path("xiaozhi.log", p, sizeof(p));
+    if (access(p, F_OK) != 0)
         return send_json(fd, 200, "{\"ok\":true,\"message\":\"log file not found\"}");
-    if (truncate(XWEBD_SAIR_LOG, 0) == 0)
-        return send_json(fd, 200, "{\"ok\":true}");
-    return send_error(fd, 500, "Failed to clear log file");
+    zb_truncate_log_both("xiaozhi.log");
+    return send_json(fd, 200, "{\"ok\":true}");
 }
 
 static int handle_post_logs_clean(int fd, const char *body, const char *query) {
@@ -1916,24 +1931,17 @@ static int handle_post_logs_clean(int fd, const char *body, const char *query) {
         if (p) source = atoi(p + 7);
     }
 
-    const char *paths[] = {
-        NULL,
-        XWEBD_SAIR_LOG,
-        XWEBD_LOG_PATH
-    };
     const char *names[] = {"", "sair", "xwebd"};
 
     if (source < 1 || source > 2)
         return send_error(fd, 400, "Invalid source (1=sair, 2=xwebd)");
 
-    if (truncate(paths[source], 0) == 0) {
+    zb_truncate_log_both(names[source]);
+    {
         char buf[64];
         snprintf(buf, sizeof(buf), "{\"ok\":true,\"source\":\"%s\"}", names[source]);
         return send_json(fd, 200, buf);
     }
-    char buf[64];
-    snprintf(buf, sizeof(buf), "{\"ok\":false,\"source\":\"%s\",\"error\":\"truncate failed\"}", names[source]);
-    return send_json(fd, 200, buf);
 }
 
 static int handle_post_assistant_upgrade(int fd, const char *body, const char *query) {

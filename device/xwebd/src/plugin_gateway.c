@@ -16,6 +16,7 @@
 
 #include "plugin_gateway.h"
 #include "xwebd_config.h"
+#include "zb_log_paths.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -123,8 +124,10 @@ static pid_t xwplug_spawn(xwplug_t *p)
         return -1;
     }
     if (pid == 0) {
-        /* 插件子进程: 输出重定向到统一日志, 父死随灭 */
-        int logfd = open("/var/upgrade/xwplug.log", O_WRONLY | O_CREAT | O_APPEND, 0644);
+        /* 插件子进程: 输出重定向到统一日志, 父死随灭 (T5.36 udisk 优先) */
+        char log_path[256];
+        zb_log_write_path("xwplug.log", log_path, sizeof(log_path));
+        int logfd = open(log_path, O_WRONLY | O_CREAT | O_APPEND, 0644);
         if (logfd >= 0) { dup2(logfd, 1); dup2(logfd, 2); close(logfd); }
         prctl(PR_SET_PDEATHSIG, SIGKILL);
         execl(p->bin_path, p->bin_path, (char *)NULL);

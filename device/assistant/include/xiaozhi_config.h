@@ -64,7 +64,7 @@
 
 #define DEFAULT_OTA_URL          "https://api.tenclass.net/xiaozhi/ota/"
 #define DEFAULT_WS_URL           "wss://api.tenclass.net/xiaozhi/v1/"
-#define PLOG_PATH                "/var/upgrade/xiaozhi.log"
+#define PLOG_PATH                "/mnt/udisk/zhiban/logs/xiaozhi.log"
 
 #define LISTENING_MODE_AUTOSTOP  0
 #define LISTENING_MODE_REALTIME  1

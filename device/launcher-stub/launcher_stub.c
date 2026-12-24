@@ -26,6 +26,7 @@
 #include "applib_api.h"
 #include "sound_fx.h"
 #include "dash_assets.h"
+#include "zb_log_paths.h"
 
 extern int applib_register_app(const char *appname);
 extern int applib_unregister_app(const char *appname);
@@ -50,7 +51,7 @@ extern int applib_unregister_app(const char *appname);
 #define BG_DIR      RES_ROOT "/background"
 #define BG_DIR_OLD  "/var/upgrade/background"
 #define STUB_LOG_PATH RES_ROOT "/logs/launcher_stub.log"
-#define STUB_VERSION "2.3.51"
+#define STUB_VERSION "2.3.52"
 #define DASH_SHOW_SUBTITLE 0 /* 卡片式 dashboard 暂隐藏语音助手播报字幕；改 1 恢复居中字幕胶囊 */ /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
@@ -1220,7 +1221,9 @@ static int wifi_bars(void)
 
 static void status_sair(char *out, int n)
 {
-    int fd = open("/var/upgrade/xiaozhi.log", O_RDONLY);
+    char log_path[256];
+    zb_log_read_path("xiaozhi.log", log_path, sizeof(log_path));
+    int fd = open(log_path, O_RDONLY);
     out[0] = 0;
     if (fd < 0) { snprintf(out, n, "STATE:-"); return; }
     off_t end = lseek(fd, 0, SEEK_END);
@@ -1565,6 +1568,35 @@ static void bg_mkdir_if_card(void)
         }
         if (fi) fclose(fi);
         if (fo) fclose(fo);
+    }
+}
+
+/* T5.36: 一次性把 /var/upgrade 遗留日志归拢到 udisk/logs，释放代码区空间 */
+static void logs_migrate_once(void)
+{
+    const char *names[] = {
+        "manager_wrapper.log", "launcher_stub.log", "launcher_stub.log.old",
+        "health_stub.log", "xiaozhi.log", "xwebd.log", "xwplug.log",
+        "charge_log.csv", "lowbattery.log", "crash.log", "sair_boot.log",
+        NULL
+    };
+    for (int i = 0; names[i]; i++) {
+        char src[192], dst[192];
+        snprintf(src, sizeof(src), "/var/upgrade/%s", names[i]);
+        snprintf(dst, sizeof(dst), "%s/logs/%s", RES_ROOT, names[i]);
+        struct stat st;
+        if (stat(src, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0) continue;
+        FILE *fi = fopen(src, "rb");
+        FILE *fo = fopen(dst, "ab");
+        if (fi && fo) {
+            char buf[1024];
+            size_t n;
+            while ((n = fread(buf, 1, sizeof(buf), fi)) > 0) fwrite(buf, 1, n, fo);
+            logmsg("log migrated %s -> %s (%ldB)", src, dst, (long)st.st_size);
+        }
+        if (fi) fclose(fi);
+        if (fo) fclose(fo);
+        if (fi && fo) unlink(src);
     }
 }
 
@@ -2119,7 +2151,7 @@ static void bl_set(int v)
 }
 
 /* ---- 内存水位监控（每分钟采样）----
- * 写 /var/upgrade/health_stub.log（>16KB 截断，只保留最近若干行），最后一行格式：
+ * 写 /mnt/udisk/zhiban/logs/health_stub.log（>16KB 截断，只保留最近若干行），最后一行格式：
  *   YYYY-MM-DD HH:MM:SS free=<KB> cached=<KB> sunrec=<KB> sair_rss=<KB> self_rss=<KB> alert=0|1 reasons=<...>
  * 阈值：MemFree<2048KB / sair RSS>15360KB / launcher RSS>4096KB；告警状态变化时另打一条 MEM 日志。 */
 #define HEALTH_PATH RES_ROOT "/logs/health_stub.log"
@@ -6997,6 +7029,7 @@ int main(int argc, char **argv)
         usleep(200000);
     }
     bg_mkdir_if_card();
+    logs_migrate_once();
     if (bl_get() == 0) bl_set(200); /* 上次熄屏未恢复时兜底点亮 */
     gb_ensure(16);
     subf_ensure();
