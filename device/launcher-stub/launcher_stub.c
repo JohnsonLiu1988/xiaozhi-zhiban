@@ -50,7 +50,7 @@ extern int applib_unregister_app(const char *appname);
 #define BG_DIR      RES_ROOT "/background"
 #define BG_DIR_OLD  "/var/upgrade/background"
 #define STUB_LOG_PATH RES_ROOT "/logs/launcher_stub.log"
-#define STUB_VERSION "2.3.50"
+#define STUB_VERSION "2.3.51"
 #define DASH_SHOW_SUBTITLE 0 /* 卡片式 dashboard 暂隐藏语音助手播报字幕；改 1 恢复居中字幕胶囊 */ /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
@@ -6989,6 +6989,13 @@ int main(int argc, char **argv)
     signal(SIGHUP, SIG_IGN);
     signal(SIGPIPE, SIG_IGN);
 
+    /* T5.35: /mnt/udisk 由原厂 manager 异步挂载，启动早期可能尚未就绪；
+     * 最多等 3s 让资源目录可见，避免在旧副本清理后误判资源缺失。 */
+    for (int i = 0; i < 15; i++) {
+        if (access(RES_ROOT "/background/bg.bmp", R_OK) == 0 &&
+            access(RES_ROOT "/data/glyphs.bin", R_OK) == 0) break;
+        usleep(200000);
+    }
     bg_mkdir_if_card();
     if (bl_get() == 0) bl_set(200); /* 上次熄屏未恢复时兜底点亮 */
     gb_ensure(16);
