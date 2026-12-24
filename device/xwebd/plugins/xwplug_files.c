@@ -24,7 +24,7 @@
 
 /* 受保护文件(与 xwebd XWEBD_PROTECT_FILES 同源) */
 static const char *k_protect[] = {
-    "xwebd", "sair", "sair_backup", "launcher", "launcher_backup",
+    "xwebd", "sair", "sair_backup", "launcher_entry", "launcher", "launcher_backup",
     "launcher_new", "boot_watchdog.sh",
     "test.sh", "test.sh.new", "xiaozhi.log", "xwebd_persist.conf", NULL,
 };

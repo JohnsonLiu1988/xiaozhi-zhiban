@@ -1779,7 +1779,7 @@ async function refreshLauncherStatus() {
     if (info) {
         info.textContent = d.pending
             ? '检测到待生效升级包 /var/upgrade/launcher_new，点击「选择文件并更新」可重新校验并应用。'
-            : '上传新的 launcher_new 二进制：校验 ELF 头 → 备份当前版本为 launcher_backup → 替换并重新 bind → 热更新（不重启设备，PID 不变）。连续 3 次启动异常将自动回退原厂。';
+            : '上传新的 launcher_new 二进制：校验 ELF 头 → 备份当前版本为 launcher_backup → 替换 launcher 并热更新（不重启设备，PID 不变）。连续 3 次启动异常将自动回退原厂。';
     }
 }
 
@@ -1826,6 +1826,7 @@ async function doLauncherUpdate(input) {
         var before = await api('/api/launcher/status');
         var beforeData = before.data || before;
         var oldVersion = beforeData.version || '';
+        var oldPid = beforeData.pid || 0;
         toast('上传 launcher_new 中...', 'info');
         var fd = new FormData();
         fd.append('file', file, 'launcher_new');
@@ -1851,7 +1852,8 @@ async function doLauncherUpdate(input) {
                 try {
                     var sr = await api('/api/launcher/status');
                     var sd = sr.data || sr;
-                    if (!sd.error && sd.running && sd.version && sd.version !== oldVersion) {
+                    if (!sd.error && sd.running && sd.version &&
+                        (sd.version !== oldVersion || (i >= 2 && oldPid && sd.pid === oldPid))) {
                         success = true;
                         toast('启动器热更新成功！版本 ' + oldVersion + ' → ' + sd.version +
                               '（PID ' + (sd.pid || '?') + '，未重启设备）', 'success');

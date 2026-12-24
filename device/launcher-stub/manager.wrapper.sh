@@ -54,9 +54,14 @@ touch "$B_HAPPEN"
 
 # ===== S1 injection point =====
 # T5.39: 路径与语音助手对齐 —— /var/upgrade/launcher(运行) / launcher_new(待更新包) / launcher_backup(备份)
-# 兼容旧部署：仅当 launcher 尚不存在时回退到旧 launcher_new，迁移完成后 launcher_new 只作待更新包
-LAUNCHER_BIN="$UPG/launcher"
-[ -x "$LAUNCHER_BIN" ] || LAUNCHER_BIN="$UPG/launcher_new"
+# 开机只 bind 一次固定入口 launcher_entry（它 exec /var/upgrade/launcher）；
+# 运行期间 /var/upgrade/launcher 无 bind 引用，可像 sair 一样 rename 热替换，不叠加 mount。
+# 兼容旧部署：launcher_entry 尚不存在时回退到 launcher / 旧 launcher_new。
+LAUNCHER_BIN="$UPG/launcher_entry"
+if [ ! -x "$LAUNCHER_BIN" ]; then
+    LAUNCHER_BIN="$UPG/launcher"
+    [ -x "$LAUNCHER_BIN" ] || LAUNCHER_BIN="$UPG/launcher_new"
+fi
 if [ -x "$LAUNCHER_BIN" ]; then
     mount --bind "$LAUNCHER_BIN" /usr/bin/launcher && echo "S1 bind launcher OK ($LAUNCHER_BIN)" >> "$LOG" || echo "S1 bind launcher FAILED" >> "$LOG"
 fi

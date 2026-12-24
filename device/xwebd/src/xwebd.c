@@ -2315,18 +2315,9 @@ static int launcher_upgrade_common(int fd, const char *body, int default_hot) {
     }
     chmod(XWEBD_LAUNCHER_BIN, 0755);
 
-    /* 叠加 bind 覆盖 /usr/bin/launcher 的旧 mount（PITFALLS §4.3：rename 会换 inode，
-     * 不重新 bind 则 resp/manager 重拉仍是旧程序；叠加 bind 期间旧 inode 仍由旧进程持有） */
-    char bind_cmd[256];
-    snprintf(bind_cmd, sizeof(bind_cmd), "mount --bind %s /usr/bin/launcher 2>/dev/null",
-             XWEBD_LAUNCHER_BIN);
-    if (system(bind_cmd) != 0) {
-        XLOG_E(TAG, "启动器重新 bind 失败, 尝试恢复备份");
-        unlink(XWEBD_LAUNCHER_BIN);
-        if (access(XWEBD_LAUNCHER_BACKUP, F_OK) == 0)
-            rename(XWEBD_LAUNCHER_BACKUP, XWEBD_LAUNCHER_BIN);
-        return send_error(fd, 500, "Cannot rebind launcher, restored backup");
-    }
+    /* /usr/bin/launcher 在开机时已固定 bind 到 launcher_entry（exec /var/upgrade/launcher），
+     * 运行期无需也不能叠加 bind：叠加 bind 会让备份文件被内核锁定（EBUSY），
+     * 导致第二次更新无法覆盖备份。resp/manager 重拉时经 launcher_entry 自动加载新版本。 */
 
     if (want_hot && launcher_pid > 0 && launcher_custom) {
         char mark[32];
@@ -2335,7 +2326,7 @@ static int launcher_upgrade_common(int fd, const char *body, int default_hot) {
         if (mfd >= 0) { (void)write(mfd, mark, strlen(mark)); close(mfd); }
         const char *cmd = "{\"cmd\":\"upgrade\"}";
         if (send_launcher_cmd(cmd, (int)strlen(cmd)) == 0) {
-            XLOG_I(TAG, "启动器热更新: 已替换二进制并重新 bind, 通过cmd.json+SIGUSR1通知pid %d",
+            XLOG_I(TAG, "启动器热更新: 已替换二进制, 通过cmd.json+SIGUSR1通知pid %d",
                    (int)launcher_pid);
             kill(launcher_pid, SIGUSR1);
             return send_json(fd, 200, "{\"ok\":true,\"method\":\"hot_update\"}");
@@ -2343,7 +2334,7 @@ static int launcher_upgrade_common(int fd, const char *body, int default_hot) {
         unlink(XWEBD_LAUNCHER_HOT_MARK);
     }
 
-    XLOG_I(TAG, "启动器冷更新: 已替换二进制并重新 bind, 重启设备生效");
+    XLOG_I(TAG, "启动器冷更新: 已替换二进制, 重启设备生效");
     send_json(fd, 200, "{\"ok\":true,\"method\":\"cold_update\"}");
     fsync(fd);
     usleep(100000);

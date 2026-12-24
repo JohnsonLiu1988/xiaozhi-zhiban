@@ -613,7 +613,7 @@
             </div>
           <section class="card" id="deployLauncherSection">
             <div class="card-header"><h2>启动器部署</h2><div class="card-actions"><span id="deployLauncherVersion" class="badge">--</span></div></div>
-            <div class="deploy-info" id="launcherDeployInfo" style="font-size:12px;color:var(--text-muted,#889)">上传新的 launcher_new 二进制：校验 ELF 头 → 备份当前版本为 launcher_backup → 替换并重新 bind → 热更新（不重启设备，PID 不变）。连续 3 次启动异常将自动回退原厂。</div>
+            <div class="deploy-info" id="launcherDeployInfo" style="font-size:12px;color:var(--text-muted,#889)">上传新的 launcher_new 二进制：校验 ELF 头 → 备份当前版本为 launcher_backup → 替换 launcher 并热更新（不重启设备，PID 不变）。连续 3 次启动异常将自动回退原厂。</div>
             <div class="btn-row-even" style="margin-top:12px">
               <button class="btn btn-primary" onclick="launcherUpdatePick()">选择文件并更新</button>
               <button class="btn btn-ghost" onclick="refreshLauncherStatus()">刷新状态</button>

@@ -163,7 +163,7 @@ fi
 # ---- 5. 脚本语法与换行 ----
 echo ""
 echo "[5/5] 配套脚本语法与 LF 换行"
-for s in manager.wrapper.sh resp; do
+for s in manager.wrapper.sh launcher_entry.sh resp; do
     if [ -f "$STUB_SRC/$s" ]; then
         if sh -n "$STUB_SRC/$s" 2>/dev/null; then ok "$s 语法通过"; else bad "$s 语法错误"; fi
         if command -v file >/dev/null 2>&1; then
