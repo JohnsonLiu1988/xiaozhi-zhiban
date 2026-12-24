@@ -1,5 +1,8 @@
 var S = {
     mode: 'wired',
+    wlTab: 'dashboard',
+    logQuery: '',
+    logScope: 'all',
     adb: { serial: null, connected: false },
     wl: { host: '', connected: false, xwebd: false, sair: false },
     currentPath: '/var/upgrade',
@@ -327,11 +330,44 @@ function applyMode() {
     if (S.mode === 'wireless') {
         track.classList.add('wireless');
         slider.classList.add('show-wireless');
+        /* 面板自身日志仅属于有线调试模式，无线模式彻底断开 panel.log 读取 */
+        disconnectPanelSSE();
+        syncDeviceLogStreams();
     } else {
         track.classList.remove('wireless');
         slider.classList.remove('show-wireless');
+        if (!S.panelSSE) connectPanelSSE();
+        stopDeviceLogStreams();
     }
     updateViewportHeight();
+}
+
+/* 无线模式模块切换：概览 / 设置 / 日志 / 部署 / 插件 / 系统 */
+function switchWirelessTab(name) {
+    S.wlTab = name;
+    document.querySelectorAll('#wlTabs .wl-tab').forEach(function(btn) {
+        btn.classList.toggle('active', btn.getAttribute('data-wl-tab') === name);
+    });
+    document.querySelectorAll('#wirelessPage .wl-module').forEach(function(mod) {
+        mod.style.display = (mod.id === 'wlMod-' + name) ? '' : 'none';
+    });
+    syncDeviceLogStreams();
+    if (name === 'logs') {
+        ['xwebd', 'assistant', 'launcher'].forEach(function(s) { refreshLogPanel(s, false); });
+    }
+    updateViewportHeight();
+}
+
+function syncDeviceLogStreams() {
+    if (S.mode !== 'wireless' || !S.wl.connected || S.wlTab !== 'logs') {
+        stopDeviceLogStreams();
+        return;
+    }
+    ['xwebd', 'assistant', 'launcher'].forEach(function(s) { connectDeviceSSE(s); });
+}
+
+function stopDeviceLogStreams() {
+    ['xwebd', 'assistant', 'launcher'].forEach(function(s) { disconnectDeviceSSE(s); });
 }
 
 function updateViewportHeight() {
@@ -1331,15 +1367,24 @@ function resetWirelessUI() {
     $('cfgSessionTimeout').value = '';
     $('cfgWakeupCooldown').value = '';
     $('cfgWsPingInterval').value = '';
-    $('cfgLogLevel').value = 'WARN';
-    $('cfgLauncherLogLevel').value = 'WARN';
+    $('cfgLogLevel').value = 'ERROR';
+    $('cfgLauncherLogLevel').value = 'ERROR';
     $('cfgUploadMax').value = '10';
+    $('launcherInstalled').textContent = '--';
+    $('launcherVersion').textContent = '--';
+    $('deployLauncherVersion').textContent = '--';
+    $('deployXwebdVersion').textContent = '--';
+    $('deployAssistantVersion').textContent = '--';
+    ['ovXwebdMeta', 'ovAssistantMeta', 'ovLauncherMeta'].forEach(function(id) {
+        if ($(id)) $(id).textContent = '--';
+    });
     $('diagContainer').innerHTML = '<div class="empty-state">点击「运行自检」检测设备是否满足语音助手运行环境</div>';
     $('fileContainer').innerHTML = '<div class="empty-state">等待连接设备...</div>';
     $('logXwebd').innerHTML = '<div class="empty-state">等待连接设备...</div>';
     $('logAssistant').innerHTML = '<div class="empty-state">等待连接设备...</div>';
     $('logLauncher').innerHTML = '<div class="empty-state">等待连接设备...</div>';
-    $('logPanel').innerHTML = '<div class="empty-state">暂无日志</div>';
+    if ($('logPanel')) $('logPanel').innerHTML = '<div class="empty-state">暂无日志</div>';
+    if ($('logPanelWired')) $('logPanelWired').innerHTML = '<div class="empty-state">暂无日志</div>';
     $('xwebdSvcList').innerHTML = '<div class="empty-state">等待连接设备...</div>';
     $('cfgPrecache').checked = false;
     S.svcData = null;
@@ -1425,16 +1470,12 @@ function updateSairLocks() {
 function startPolling() {
     stopPolling();
     S.timers.status = setInterval(refreshStatus, 5000);
-    connectDeviceSSE('xwebd');
-    connectDeviceSSE('assistant');
-    connectDeviceSSE('launcher');
+    syncDeviceLogStreams();
 }
 
 function stopPolling() {
     if (S.timers.status) { clearInterval(S.timers.status); S.timers.status = null; }
-    disconnectDeviceSSE('xwebd');
-    disconnectDeviceSSE('assistant');
-    disconnectDeviceSSE('launcher');
+    stopDeviceLogStreams();
 }
 
 function refreshAll() {
@@ -1442,16 +1483,17 @@ function refreshAll() {
     refreshAssistantStatus();
     refreshXwebdStatus();
     refreshXwebdServices();
+    refreshLauncherStatus();
     refreshPlugins();
     refreshProcesses();
     refreshFiles();
     refreshBacklight();
     refreshUsbMode();
     refreshBatteryDetail();
-    refreshLogPanel('panel', false);
-    refreshLogPanel('xwebd', false);
-    refreshLogPanel('assistant', false);
-    refreshLogPanel('launcher', false);
+    if (S.mode === 'wired') refreshLogPanel('panel', false);
+    if (S.mode === 'wireless' && S.wlTab === 'logs') {
+        ['xwebd', 'assistant', 'launcher'].forEach(function(s) { refreshLogPanel(s, false); });
+    }
     refreshConfig();
 }
 
@@ -1673,6 +1715,10 @@ async function refreshAssistantStatus() {
         updateSairLocks();
         if (S.wl.sair) refreshConfig();
     }
+    var ovA = $('ovAssistantMeta');
+    if (ovA) ovA.textContent = label + (d.version ? ' · v' + d.version : '') + (d.pid ? ' · PID ' + d.pid : '');
+    var depV = $('deployAssistantVersion');
+    if (depV) depV.textContent = d.version || '--';
     var notInstalledEl = $('assistantNotInstalledOverlay');
     if (notInstalledEl) {
         var showOverlay = !d.installed || d.native_running;
@@ -1687,20 +1733,116 @@ async function refreshAssistantStatus() {
 
 async function refreshXwebdStatus() {
     if (!S.wl.connected) return;
+    var running = false;
     try {
         var vr = await api('/api/xwebd/version');
         if (!vr.error && vr.version) {
             S.xwebdVersion = vr.version;
             $('xwebdVersion').textContent = 'v' + vr.version;
+            var depX = $('deployXwebdVersion');
+            if (depX) depX.textContent = 'v' + vr.version;
         }
     } catch(e) {}
     try {
         var sr = await api('/api/services');
         if (!sr.error && sr.telnet) {
+            running = true;
             $('xwebdStatus').textContent = '运行中';
             updateConnStatus('xwebdConnStatus', true);
         }
     } catch(e) {}
+    var ovX = $('ovXwebdMeta');
+    if (ovX) ovX.textContent = (running ? '运行中' : '未运行') + (S.xwebdVersion ? ' · v' + S.xwebdVersion : '');
+}
+
+/* 启动器状态：版本、日志级别、待生效升级包 */
+async function refreshLauncherStatus() {
+    if (!S.wl.connected) return;
+    var r = await api('/api/launcher/status');
+    if (r.error) return;
+    var d = r.data || r;
+    var ver = d.version || '--';
+    var inst = d.installed ? '已注入' : '未安装';
+    var li = $('launcherInstalled');
+    if (li) li.textContent = inst;
+    var lv = $('launcherVersion');
+    if (lv) lv.textContent = ver;
+    var dlv = $('deployLauncherVersion');
+    if (dlv) dlv.textContent = ver;
+    var ovL = $('ovLauncherMeta');
+    if (ovL) ovL.textContent = inst + ' · v' + ver + ' · 日志 ' + (d.log_level || '--');
+    var status = $('launcherConnStatus');
+    if (status) {
+        status.innerHTML = '<span class="conn-dot ' + (d.installed ? 'connected' : 'disconnected') + '"></span>' + inst;
+    }
+    var info = $('launcherDeployInfo');
+    if (info) {
+        info.textContent = d.pending
+            ? '检测到待生效升级包 /var/upgrade/launcher_new.new，点击「选择文件并更新」可重新校验并应用。'
+            : '上传新的 launcher_new 二进制：校验 ELF 头 → 备份当前版本为 launcher_new.bak → 替换并重启生效。连续 3 次启动异常将自动回退原厂。';
+    }
+}
+
+async function saveLauncherConfig() {
+    var sel = $('cfgLauncherLogLevel');
+    if (!sel) return;
+    var r = await api('/api/xwebd/config', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ launcher_log_level: sel.value }),
+    });
+    if (r.ok || !r.error) toast('启动器日志级别已保存', 'success');
+    else toast('保存失败', 'error');
+}
+
+async function restoreLauncherDefaults() {
+    if (!await showConfirm('确定将启动器日志级别恢复为默认值 ERROR？', {icon: '🔄'})) return;
+    $('cfgLauncherLogLevel').value = 'ERROR';
+    await saveLauncherConfig();
+}
+
+function openLauncherLogs() {
+    switchWirelessTab('logs');
+    var sel = $('logSearchScope');
+    if (sel) { sel.value = 'launcher'; applyLogSearch(); }
+    var c = $('logLauncher');
+    if (c) c.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+}
+
+function launcherUpdatePick() {
+    var f = $('launcherUpdateFile');
+    if (f) f.click();
+}
+
+async function doLauncherUpdate(input) {
+    var file = input.files && input.files[0];
+    if (!file) return;
+    if (!await showConfirm('确定上传并更新启动器？将校验 ELF 头、备份当前版本并重启设备。', {icon: '🚀'})) {
+        input.value = '';
+        return;
+    }
+    toast('上传启动器二进制中...', 'info');
+    var fd = new FormData();
+    fd.append('file', file, 'launcher_new.new');
+    try {
+        var ur = await fetch('/api/files/upload?path=' + encodeURIComponent('/var/upgrade'), { method: 'POST', body: fd });
+        var ud = await ur.json();
+        if (!ud.ok) { toast('上传失败: ' + (ud.error || '未知错误'), 'error'); input.value = ''; return; }
+        var r = await api('/api/launcher/update', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: '{}',
+        });
+        if (r.ok || !r.error) {
+            toast('启动器已更新，设备正在重启...', 'success');
+            wirelessWaitForReconnect();
+        } else {
+            toast('更新失败: ' + (r.error || '未知错误'), 'error');
+        }
+    } catch (e) {
+        toast('更新异常: ' + (e && e.message || e), 'error');
+    }
+    input.value = '';
 }
 
 /* ==================== xwebd 服务与功能（原服务状态卡拆解并入各卡） ====================
@@ -2484,7 +2626,6 @@ async function saveXwebdConfig() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
             log_level: $('cfgLogLevel').value,
-            launcher_log_level: $('cfgLauncherLogLevel').value,
             upload_max_mb: parseInt($('cfgUploadMax').value) || 10,
         }),
     });
@@ -2495,7 +2636,7 @@ async function saveXwebdConfig() {
 async function restoreAssistantDefaults() {
     if (!await showConfirm('确定恢复助手配置为默认值？（使用时长限制一并重置）', {icon: '🔄'})) return;
     $('cfgMcpEndpoint').value = '';
-    $('cfgSairLogLevel').value = 'WARN';
+    $('cfgSairLogLevel').value = 'ERROR';
     $('cfgListeningMode').value = 'autostop';
     $('cfgAecMode').value = 'local';
     updateAecVisibility();
@@ -2518,7 +2659,7 @@ async function restoreAssistantDefaults() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
             mcp_endpoint: '',
-            log_level: 'WARN',
+            log_level: 'ERROR',
             listening_mode: 'autostop',
             aec_mode: 'local',
             listen_timeout: 120000,
@@ -2546,8 +2687,7 @@ async function restoreAssistantDefaults() {
 
 async function restoreXwebdDefaults() {
     if (!await showConfirm('确定恢复面板内核配置为默认值？', {icon: '🔄'})) return;
-    $('cfgLogLevel').value = 'WARN';
-    $('cfgLauncherLogLevel').value = 'WARN';
+    $('cfgLogLevel').value = 'ERROR';
     $('cfgUploadMax').value = '10';
     await saveXwebdConfig();
 }
@@ -3058,7 +3198,7 @@ function getLogContainerId(source) {
     if (source === 'xwebd') return 'logXwebd';
     if (source === 'assistant') return 'logAssistant';
     if (source === 'launcher') return 'logLauncher';
-    return S.mode === 'wired' ? 'logPanelWired' : 'logPanel';
+    return 'logPanelWired';
 }
 
 function getDeviceLogSourceNum(source) {
@@ -3079,10 +3219,82 @@ function getDeviceLogAutoRefreshId(source) {
     return 'autoRefreshAssistant';
 }
 
+function getLogSearchTerms() {
+    return (S.logQuery || '').trim().toLowerCase().split(/\s+/).filter(Boolean);
+}
+
+function logEntryText(l) {
+    return typeof l === 'string' ? stripAnsi(l) : stripAnsi(l.text || l.message || '');
+}
+
+function escapeRegExp(s) {
+    return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function highlightTerms(html, terms) {
+    if (!terms.length) return html;
+    var re = new RegExp('(' + terms.map(escapeRegExp).join('|') + ')', 'gi');
+    return html.split(/(<[^>]+>)/g).map(function(p) {
+        return p.charAt(0) === '<' ? p : p.replace(re, '<mark class="log-hit">$1</mark>');
+    }).join('');
+}
+
+function logLevelMatch(l, level) {
+    if (!level) return true;
+    if (l && typeof l === 'object' && l.level) {
+        var lv = l.level;
+        return lv === level || (level === 'E' && lv === 'CRITICAL') || (level === 'W' && lv === 'WARNING');
+    }
+    var t = logEntryText(l);
+    if (level === 'E') return t.indexOf('[E]') >= 0 || t.indexOf('ERROR') >= 0 || t.indexOf('CRITICAL') >= 0;
+    if (level === 'W') return t.indexOf('[W]') >= 0 || t.indexOf('WARNING') >= 0 || t.indexOf('WARN') >= 0;
+    if (level === 'I') return t.indexOf('[I]') >= 0 || t.indexOf('INFO') >= 0;
+    if (level === 'D') return t.indexOf('[D]') >= 0 || t.indexOf('DEBUG') >= 0;
+    return true;
+}
+
+function logEntryHtml(l, terms) {
+    var html;
+    if (typeof l === 'string') {
+        html = renderLogLine(l);
+    } else {
+        var cls = 'log-info';
+        if (l.level === 'ERROR' || l.level === 'E' || l.level === 'CRITICAL') cls = 'log-error';
+        else if (l.level === 'WARN' || l.level === 'W' || l.level === 'WARNING') cls = 'log-warn';
+        else if (l.level === 'DEBUG' || l.level === 'D') cls = 'log-debug';
+        var src = l.source ? '<span class="log-source">[' + escapeHtml(l.source) + ']</span> ' : '';
+        html = src + '<span class="' + cls + '">' + escapeHtml(stripAnsi(l.text || l.message || '')) + '</span>';
+    }
+    return highlightTerms(html, terms);
+}
+
+function updateLogSearchCount(count) {
+    var el = $('logSearchCount');
+    if (el) el.textContent = (S.logQuery || '').trim() ? ('命中 ' + count + ' 行') : '';
+}
+
+function applyLogSearch() {
+    var inp = $('logSearchInput');
+    var scope = $('logSearchScope');
+    S.logQuery = inp ? inp.value : '';
+    S.logScope = scope ? scope.value : 'all';
+    if (S.mode !== 'wireless' || S.wlTab !== 'logs') return;
+    ['xwebd', 'assistant', 'launcher'].forEach(function(s) { renderLogPanel(getLogContainerId(s), null, s); });
+}
+
+function resetLogSearch() {
+    var inp = $('logSearchInput');
+    if (inp) inp.value = '';
+    var scope = $('logSearchScope');
+    if (scope) scope.value = 'all';
+    applyLogSearch();
+}
+
 async function refreshLogPanel(source, flash) {
     var containerId = getLogContainerId(source);
     if (source === 'panel') {
-        var levelEl = S.mode === 'wired' ? $('logLevelPanelWired') : $('logLevelPanel');
+        if (S.mode !== 'wired') return;
+        var levelEl = $('logLevelPanelWired');
         var level = levelEl ? levelEl.value : '';
         var url = '/api/panel/logs?lines=80';
         if (level) url += '&level=' + level;
@@ -3093,7 +3305,7 @@ async function refreshLogPanel(source, flash) {
         var levelEl = $(getDeviceLogLevelId(source));
         var level = levelEl ? levelEl.value : '';
         var sourceNum = getDeviceLogSourceNum(source);
-        var url = '/api/logs?lines=80&source=' + sourceNum;
+        var url = '/api/logs?lines=200&source=' + sourceNum;
         if (level) url += '&level=' + level;
         var r = await api(url);
         renderLogPanel(containerId, r, source);
@@ -3104,13 +3316,18 @@ async function refreshLogPanel(source, flash) {
 function renderLogPanel(containerId, r, source) {
     var container = $(containerId);
     if (!container) return;
-    if (r.error) {
+    var ls = LOG[source];
+    if (r && r.error) {
+        ls.rawLines = [];
         container.innerHTML = '<div class="empty-state">获取失败: ' + escapeHtml(r.error) + '</div>';
+        updateLogSearchCount(0);
         return;
     }
-    var d = r.data || r;
-    var allLines = d.lines || d.logs || [];
-    var ls = LOG[source];
+    if (r) {
+        var d = r.data || r;
+        ls.rawLines = d.lines || d.logs || [];
+    }
+    var allLines = ls.rawLines || [];
     var skipCount = 0;
     if (ls.clearLine >= 0) {
         skipCount = Math.min(ls.clearLine, allLines.length);
@@ -3118,25 +3335,29 @@ function renderLogPanel(containerId, r, source) {
     }
     ls.lastCount = allLines.length;
     var lines = allLines.slice(skipCount);
-    if (!lines.length) {
-        container.innerHTML = '<div class="empty-state">暂无日志</div>';
-        return;
-    }
+    var terms = getLogSearchTerms();
+    var levelEl = $(getDeviceLogLevelId(source));
+    var level = (source === 'panel') ? (S.mode === 'wired' ? $('logLevelPanelWired') : null) : levelEl;
+    var levelVal = level ? level.value : '';
+    var inScope = S.logScope === 'all' || S.logScope === source;
+    var hits = 0;
     var html = '';
     lines.forEach(function(l) {
-        if (typeof l === 'string') {
-            html += '<div class="log-line">' + renderLogLine(l) + '</div>';
-        } else {
-            var cls = 'log-info';
-            if (l.level === 'ERROR' || l.level === 'E' || l.level === 'CRITICAL') cls = 'log-error';
-            else if (l.level === 'WARN' || l.level === 'W' || l.level === 'WARNING') cls = 'log-warn';
-            else if (l.level === 'DEBUG' || l.level === 'D') cls = 'log-debug';
-            var src = l.source ? '<span class="log-source">[' + l.source + ']</span> ' : '';
-            html += '<div class="log-line ' + cls + '">' + src + escapeHtml(stripAnsi(l.text || l.message || '')) + '</div>';
-        }
+        if (!logLevelMatch(l, levelVal)) return;
+        var text = logEntryText(l);
+        if (terms.length && (!inScope || !terms.every(function(t) { return text.toLowerCase().indexOf(t) >= 0; }))) return;
+        hits++;
+        html += '<div class="log-line">' + logEntryHtml(l, terms) + '</div>';
     });
-    container.innerHTML = html;
-    requestAnimationFrame(function() { container.scrollTop = container.scrollHeight; });
+    if (terms.length && !inScope) {
+        container.innerHTML = '<div class="empty-state">当前搜索范围不包含此日志源</div>';
+    } else if (!lines.length || (terms.length && !hits)) {
+        container.innerHTML = '<div class="empty-state">' + (terms.length ? '无匹配日志' : '暂无日志') + '</div>';
+    } else {
+        container.innerHTML = html;
+        requestAnimationFrame(function() { container.scrollTop = container.scrollHeight; });
+    }
+    updateLogSearchCount(hits);
 }
 
 function clearLogPanel(source) {
@@ -3147,6 +3368,7 @@ function clearLogPanel(source) {
         flashEl(container);
     }
     LOG[source].clearLine = LOG[source].lastCount;
+    LOG[source].rawLines = [];
     if (source === 'panel') {
         disconnectPanelSSE();
         setTimeout(connectPanelSSE, 500);
@@ -3160,7 +3382,7 @@ async function cleanLogPanel(source) {
         if (r.ok) {
             LOG.panel.clearLine = -1;
             LOG.panel.lastCount = 0;
-            var container = $('logPanel');
+            var container = $(getLogContainerId('panel'));
             if (container) container.innerHTML = '<div class="empty-state">日志已清理</div>';
             toast('面板日志已清理', 'success');
         } else toast('清理失败', 'error');
@@ -3171,6 +3393,7 @@ async function cleanLogPanel(source) {
         if (r.ok) {
             LOG[source].clearLine = -1;
             LOG[source].lastCount = 0;
+            LOG[source].rawLines = [];
             var container = $(getLogContainerId(source));
             if (container) container.innerHTML = '<div class="empty-state">日志已清理</div>';
             var srcName = source === 'xwebd' ? '面板内核' : (source === 'launcher' ? '启动器' : '语音助手');
@@ -3184,10 +3407,10 @@ function connectPanelSSE() {
     try {
         S.panelSSE = new EventSource('/api/panel/logs/stream');
         S.panelSSE.onmessage = function(e) {
-            var autoEl = S.mode === 'wired' ? $('autoRefreshPanelWired') : $('autoRefreshPanel');
+            var autoEl = $('autoRefreshPanelWired');
             if (!autoEl || !autoEl.checked) return;
             var data = JSON.parse(e.data);
-            var containerId = S.mode === 'wired' ? 'logPanelWired' : 'logPanel';
+            var containerId = 'logPanelWired';
             var container = $(containerId);
             if (!container) return;
             var emptyState = container.querySelector('.empty-state');
@@ -3211,7 +3434,7 @@ function connectPanelSSE() {
 function startPanelLogPoll() {
     if (S.timers.panelLogPoll) return;
     S.timers.panelLogPoll = setInterval(function() {
-        var autoEl = S.mode === 'wired' ? $('autoRefreshPanelWired') : $('autoRefreshPanel');
+        var autoEl = $('autoRefreshPanelWired');
         if (autoEl && autoEl.checked) refreshLogPanel('panel', false);
     }, 3000);
 }
@@ -3239,22 +3462,27 @@ function connectDeviceSSE(source) {
             if (!autoEl || !autoEl.checked) return;
             try {
                 var data = JSON.parse(e.data);
-                var containerId = getLogContainerId(source);
-                var container = $(containerId);
-                if (!container) return;
-                var emptyState = container.querySelector('.empty-state');
-                if (emptyState) emptyState.remove();
-                var cls = 'log-info';
-                if (data.level === 'ERROR' || data.level === 'E') cls = 'log-error';
-                else if (data.level === 'WARN' || data.level === 'W') cls = 'log-warn';
-                else if (data.level === 'DEBUG' || data.level === 'D') cls = 'log-debug';
-                var src = data.source ? '<span class="log-source">[' + data.source + ']</span> ' : '';
-                var div = document.createElement('div');
-                div.className = 'log-line ' + cls;
-                div.innerHTML = src + escapeHtml(stripAnsi(data.text || ''));
-                container.appendChild(div);
-                if (container.children.length > 500) container.removeChild(container.firstChild);
-                container.scrollTop = container.scrollHeight;
+                if (data.type === 'init') return;
+                var ls = LOG[source];
+                if (!ls.rawLines) ls.rawLines = [];
+                ls.rawLines.push(data);
+                if (ls.rawLines.length > 500) ls.rawLines.shift();
+                if (S.mode !== 'wireless' || S.wlTab !== 'logs') return;
+                var levelEl = $(getDeviceLogLevelId(source));
+                if ((S.logQuery || '').trim() || (levelEl && levelEl.value)) {
+                    renderLogPanel(getLogContainerId(source), null, source);
+                } else {
+                    var container = $(getLogContainerId(source));
+                    if (!container) return;
+                    var emptyState = container.querySelector('.empty-state');
+                    if (emptyState) emptyState.remove();
+                    var div = document.createElement('div');
+                    div.className = 'log-line';
+                    div.innerHTML = logEntryHtml(data, []);
+                    container.appendChild(div);
+                    if (container.children.length > 500) container.removeChild(container.firstChild);
+                    container.scrollTop = container.scrollHeight;
+                }
             } catch(ex) {}
         };
         es.onerror = function() {
@@ -3634,8 +3862,10 @@ document.addEventListener('DOMContentLoaded', function() {
         toast('监听模式已切换为 ' + label + '，点击「保存配置」生效', 'info');
     });
 
-    connectPanelSSE();
-    refreshLogPanel('panel', false);
+    if (S.mode === 'wired') {
+        connectPanelSSE();
+        refreshLogPanel('panel', false);
+    }
     window.addEventListener('resize', updateViewportHeight);
 
     // 滚动 bug 修复: viewport 高度此前只在模式切换/个别数据回调时重算,

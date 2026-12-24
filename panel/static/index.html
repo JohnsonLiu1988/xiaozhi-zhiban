@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>小智 · 智伴</title>
-<link rel="stylesheet" href="/style.css?v=35">
+<link rel="stylesheet" href="/style.css?v=36">
 </head>
 <body>
 <canvas id="particles"></canvas>
@@ -206,8 +206,18 @@
       <!-- ==================== 无线模式 ==================== -->
       <div class="panel-page" id="wirelessPage">
         <div class="panel-page-inner">
-        <div class="grid-2col">
-          <section class="card" id="deviceSection">
+          <div class="wl-tabs" id="wlTabs">
+            <button class="wl-tab active" data-wl-tab="dashboard" onclick="switchWirelessTab('dashboard')">概览</button>
+            <button class="wl-tab" data-wl-tab="settings" onclick="switchWirelessTab('settings')">设置</button>
+            <button class="wl-tab" data-wl-tab="logs" onclick="switchWirelessTab('logs')">日志</button>
+            <button class="wl-tab" data-wl-tab="deploy" onclick="switchWirelessTab('deploy')">部署</button>
+            <button class="wl-tab" data-wl-tab="plugins" onclick="switchWirelessTab('plugins')">插件</button>
+            <button class="wl-tab" data-wl-tab="system" onclick="switchWirelessTab('system')">系统</button>
+          </div>
+
+          <div class="wl-module" id="wlMod-dashboard">
+            <div class="grid-2col">
+<section class="card" id="deviceSection">
             <div class="card-header"><h2>设备状态</h2></div>
             <div class="connect-bar" style="margin-bottom:14px">
               <span id="connStatus" class="status-pill offline"><span class="status-dot offline"></span>离线</span>
@@ -242,29 +252,55 @@
               <span>设备频繁重启时使用：高频轮询设备连接，一旦上线立即恢复出厂设置</span>
             </div>
             <div class="section-overlay" id="deviceOverlay" style="display:none"><div class="spinner"></div></div>
+          </section>          <section class="card" id="serviceSummaryCard">
+            <div class="card-header"><h2>服务概览</h2></div>
+            <div class="svc-overview-list">
+              <div class="svc-overview-item">
+                <div>
+                  <span class="svc-overview-name">面板内核 (xwebd)</span>
+                  <div class="svc-overview-meta" id="ovXwebdMeta">--</div>
+                </div>
+                <button class="btn btn-ghost btn-xs" onclick="switchWirelessTab('settings')">配置</button>
+              </div>
+              <div class="svc-overview-item">
+                <div>
+                  <span class="svc-overview-name">语音助手 (sair)</span>
+                  <div class="svc-overview-meta" id="ovAssistantMeta">--</div>
+                </div>
+                <button class="btn btn-ghost btn-xs" onclick="switchWirelessTab('settings')">配置</button>
+              </div>
+              <div class="svc-overview-item">
+                <div>
+                  <span class="svc-overview-name">启动器 (launcher_stub)</span>
+                  <div class="svc-overview-meta" id="ovLauncherMeta">--</div>
+                </div>
+                <button class="btn btn-ghost btn-xs" onclick="switchWirelessTab('settings')">配置</button>
+              </div>
+            </div>
+            <div class="settings-group-title">快捷操作</div>
+            <div class="btn-row-even">
+              <button class="btn btn-ghost" onclick="switchWirelessTab('logs')">查看日志</button>
+              <button class="btn btn-ghost" onclick="switchWirelessTab('deploy')">更新部署</button>
+              <button class="btn btn-ghost" onclick="switchWirelessTab('system')">进程 / 文件</button>
+            </div>
           </section>
+            </div>
+          </div>
 
-          <section class="card" id="xwebdSection">
+          <div class="wl-module" id="wlMod-settings" style="display:none">
+            <div class="grid-2col">
+<section class="card" id="xwebdSection">
             <div class="card-header"><h2>面板内核管理</h2><div class="card-actions"><span class="conn-status" id="xwebdConnStatus"><span class="conn-dot disconnected"></span>未连接</span></div></div>
             <div class="service-status">
               <span id="xwebdStatus" class="stat-value">--</span>
               <span id="xwebdVersion" class="badge">--</span>
             </div>
             <div class="form-group">
-              <label class="form-label">面板内核日志级别 <span class="tip-ico" data-tip="xwebd 写入日志文件的最低级别，默认 WARN 并持久化，重启后保持。排查问题时用 DEBUG。" tabindex="-1">!</span></label>
+              <label class="form-label">面板内核日志级别 <span class="tip-ico" data-tip="xwebd 写入日志文件的最低级别，默认 ERROR 并持久化，重启后保持。排查问题时用 DEBUG。" tabindex="-1">!</span></label>
               <select id="cfgLogLevel" class="select">
                 <option value="DEBUG">调试 (DEBUG)</option>
                 <option value="INFO">信息 (INFO)</option>
-                <option value="WARN" selected>警告 (WARN)</option>
-                <option value="ERROR">错误 (ERROR)</option>
-              </select>
-            </div>
-            <div class="form-group">
-              <label class="form-label">启动器日志级别 <span class="tip-ico" data-tip="launcher_stub 写入日志文件的最低级别，默认 WARN 并持久化，重启后保持。排查界面/触摸问题时用 DEBUG。" tabindex="-1">!</span></label>
-              <select id="cfgLauncherLogLevel" class="select">
-                <option value="DEBUG">调试 (DEBUG)</option>
-                <option value="INFO">信息 (INFO)</option>
-                <option value="WARN" selected>警告 (WARN)</option>
+                <option value="ERROR" selected>错误 (ERROR)</option>
                 <option value="ERROR">错误 (ERROR)</option>
               </select>
             </div>
@@ -276,43 +312,37 @@
               <button class="btn btn-accent" onclick="saveXwebdConfig()" style="flex:1">保存配置</button>
               <button class="btn btn-ghost" onclick="restoreXwebdDefaults()" style="flex:1">恢复默认值</button>
             </div>
-            <div class="btn-row-even" style="margin-top:12px">
-              <button id="btnXwebdUpdate" class="btn btn-accent" onclick="doXwebdUpdate()">更新</button>
-              <button id="btnXwebdRestart" class="btn btn-ghost" onclick="doXwebdRestart()">重启</button>
-              <button id="btnXwebdRemove" class="btn btn-danger" onclick="doXwebdRemove()">卸载</button>
-            </div>
             <div class="settings-group-title">服务与功能</div>
             <div class="svc-list" id="xwebdSvcList">
               <div class="empty-state">等待连接设备...</div>
             </div>
             <div class="section-overlay" id="xwebdOverlay" style="display:none"><div class="spinner"></div></div>
-          </section>
-        </div>
-
-        <!-- 第二排: 插件管理 + 助手环境自检 (fill-row: 卡片等高, 滚动区填满) -->
-        <div class="grid-2col fill-row">
-          <section class="card">
-            <div class="card-header"><h2>插件管理</h2><div class="card-actions"><button class="btn btn-ghost btn-sm" onclick="refreshPlugins()">刷新</button><button class="btn btn-primary btn-sm" onclick="showPluginInstall()">安装插件</button></div></div>
-            <div class="plugin-list" id="plugList">
-              <div class="empty-state">等待连接设备...</div>
+          </section>          <section class="card" id="launcherSection">
+            <div class="card-header"><h2>启动器管理</h2><div class="card-actions"><span class="conn-status" id="launcherConnStatus"><span class="conn-dot connected"></span>已注入</span></div></div>
+            <div class="service-status">
+              <span id="launcherInstalled" class="stat-value">--</span>
+              <span id="launcherVersion" class="badge">--</span>
             </div>
-            <div class="plugin-tip">插件按需安装、独立进程运行：单个插件崩溃不影响系统，卸载后相关面板功能自动回落到内置实现</div>
-          </section>
-
-          <section class="card">
-            <div class="card-header">
-              <h2>助手环境自检</h2>
-              <div class="card-actions">
-                <button class="btn btn-primary btn-sm" onclick="runDiag()" id="btnDiag">运行自检</button>
-              </div>
+            <div class="form-group">
+              <label class="form-label">启动器日志级别 <span class="tip-ico" data-tip="launcher_stub 写入日志文件的最低级别，默认 ERROR 并持久化，重启后保持。排查界面/触摸问题时调为 DEBUG。" tabindex="-1">!</span></label>
+              <select id="cfgLauncherLogLevel" class="select">
+                <option value="DEBUG">调试 (DEBUG)</option>
+                <option value="INFO">信息 (INFO)</option>
+                <option value="WARN">警告 (WARN)</option>
+                <option value="ERROR" selected>错误 (ERROR)</option>
+              </select>
             </div>
-            <div id="diagContainer" class="diag-container">
-              <div class="empty-state">点击「运行自检」检测设备是否满足语音助手运行环境</div>
+            <div style="display:flex;gap:8px;margin-bottom:12px">
+              <button class="btn btn-accent" onclick="saveLauncherConfig()" style="flex:1">保存配置</button>
+              <button class="btn btn-ghost" onclick="restoreLauncherDefaults()" style="flex:1">恢复默认值</button>
+            </div>
+            <div class="btn-row-even">
+              <button class="btn btn-ghost" onclick="openLauncherLogs()">查看日志</button>
+              <button class="btn btn-primary" onclick="switchWirelessTab('deploy')">更新启动器</button>
             </div>
           </section>
-        </div>
-
-        <section class="card" id="assistantSection" style="margin-bottom:16px">
+            </div>
+<section class="card" id="assistantSection" style="margin-bottom:16px">
           <div class="card-header"><h2>语音助手管理</h2><div class="card-actions"><span class="conn-status" id="assistantConnStatus"><span class="conn-dot disconnected"></span>未连接</span></div></div>
           <div class="assistant-layout">
             <div class="assistant-body">
@@ -410,7 +440,7 @@
                 <summary>更多选项（进阶）</summary>
                 <div class="fold-body">
                   <div class="form-group">
-                    <label class="form-label">日志级别 <span class="tip-ico" data-tip="助手进程写入日志的最低级别，默认 WARN 并持久化，重启后保持。排查问题时用 DEBUG。" tabindex="-1">!</span></label>
+                    <label class="form-label">日志级别 <span class="tip-ico" data-tip="助手进程写入日志的最低级别，默认 ERROR 并持久化，重启后保持。排查问题时用 DEBUG。" tabindex="-1">!</span></label>
                     <select id="cfgSairLogLevel" class="select">
                       <option value="">不修改</option>
                       <option value="DEBUG">调试 (DEBUG)</option>
@@ -459,74 +489,28 @@
                 <button class="btn btn-accent sair-required" onclick="doWakeup()">唤醒</button>
                 <button class="btn btn-ghost sair-required" onclick="doAbort()">中止对话</button>
               </div>
-              <div class="btn-row-even">
-                <button class="btn btn-primary sair-required" id="btn-activate" onclick="doActivate()" disabled>激活</button>
-                <button class="btn btn-primary" onclick="doDeploy()" id="btnDeploy">部署</button>
-                <button class="btn btn-accent" onclick="doHotUpdate()">热更新</button>
-                <button id="btnUpdate" class="btn btn-ghost" onclick="doUpdate()">冷更新</button>
-                <button class="btn btn-danger" onclick="doUninstall()">卸载</button>
-              </div>
-              <div id="upgradeProgress" class="progress-wrap" style="display:none;margin-top:12px">
-                <div class="progress-bar"><div id="upgradeBar" class="progress-fill" style="width:0%"></div></div>
-                <span id="upgradeLabel" class="progress-label">上传中... 0%</span>
-              </div>
             </div>
           </div>
           <div class="section-overlay" id="assistantOverlay" style="display:none"><div class="spinner"></div><div class="overlay-text" id="assistantOverlayText"></div></div>
           <div class="section-overlay not-installed-overlay" id="assistantNotInstalledOverlay" style="display:none"><div class="overlay-text" id="notInstalledText">未安装语音助手</div><button class="btn btn-primary" onclick="doDeploy()" style="margin-top:12px">部署语音助手</button></div>
         </section>
+          </div>
 
-        <!-- 第三排: 进程管理 + 文件管理 -->
-        <div class="grid-2col">
-          <section class="card">
-            <div class="card-header"><h2>进程管理</h2><span id="processSummary" class="process-summary"></span><div class="card-actions"><button class="btn btn-ghost btn-sm" onclick="refreshProcesses()">刷新</button></div></div>
-            <div id="processContainer" class="process-container">
-              <div class="empty-state">等待连接设备...</div>
-            </div>
-            <div class="section-overlay" id="processOverlay" style="display:none"><div class="spinner"></div></div>
-          </section>
-
-          <section class="card">
-            <div class="card-header">
-              <h2>文件管理</h2>
-              <div class="card-actions">
-                <button class="btn btn-ghost btn-sm" onclick="refreshFilesWithFlash()">刷新</button>
-                <button class="btn btn-accent btn-sm" onclick="triggerUpload()">上传</button>
-                <input type="file" id="uploadFile" class="file-input" onchange="doUpload()" multiple>
-              </div>
-            </div>
-            <div id="fileContainer" class="file-container">
-              <div class="empty-state">等待连接设备...</div>
-            </div>
-          </section>
-        </div>
-
-        <section class="card">
+          <div class="wl-module" id="wlMod-logs" style="display:none">
+<section class="card">
           <div class="card-header"><h2>日志</h2></div>
+                    <div class="log-search-bar">
+            <input type="text" id="logSearchInput" class="input-text log-search-input" placeholder="搜索日志关键词（空格分隔多个词，不区分大小写）" oninput="applyLogSearch()">
+            <select id="logSearchScope" class="log-filter-xs" onchange="applyLogSearch()">
+              <option value="all">全部三路</option>
+              <option value="xwebd">面板内核</option>
+              <option value="assistant">语音助手</option>
+              <option value="launcher">启动器</option>
+            </select>
+            <span id="logSearchCount" class="log-search-count"></span>
+            <button class="btn btn-ghost btn-xs" onclick="resetLogSearch()">清空</button>
+          </div>
           <div class="log-triple">
-            <div class="log-panel">
-              <div class="log-panel-header">
-                <span class="log-panel-title">面板</span>
-                <div class="log-panel-btns">
-                  <button class="btn btn-ghost btn-xs" onclick="refreshLogPanel('panel', true)">刷新</button>
-                  <button class="btn btn-ghost btn-xs" onclick="clearLogPanel('panel')">清屏</button>
-                  <button class="btn btn-danger btn-xs" onclick="cleanLogPanel('panel')">清理</button>
-                </div>
-              </div>
-              <div class="log-panel-options">
-                <label class="auto-refresh-xs"><input type="checkbox" id="autoRefreshPanel" checked> 自动</label>
-                <select id="logLevelPanel" onchange="refreshLogPanel('panel', true)" class="log-filter-xs">
-                  <option value="">全部</option>
-                  <option value="E">错误</option>
-                  <option value="W">警告</option>
-                  <option value="I">信息</option>
-                  <option value="D">调试</option>
-                </select>
-              </div>
-              <div id="logPanel" class="log-container">
-                <div class="empty-state">暂无日志</div>
-              </div>
-            </div>
             <div class="log-panel">
               <div class="log-panel-header">
                 <span class="log-panel-title">面板内核</span>
@@ -598,6 +582,90 @@
             </div>
           </div>
         </section>
+          </div>
+
+          <div class="wl-module" id="wlMod-deploy" style="display:none">
+            <div class="grid-2col">
+          <section class="card" id="deployXwebdSection">
+            <div class="card-header"><h2>面板内核部署</h2><div class="card-actions"><span id="deployXwebdVersion" class="badge">--</span></div></div>
+            <div class="deploy-info" style="font-size:12px;color:var(--text-muted,#889)">更新 xwebd 二进制并冷重启生效；卸载将恢复系统自带内核。</div>
+            <div class="btn-row-even" style="margin-top:12px">
+              <button id="btnXwebdUpdate" class="btn btn-accent" onclick="doXwebdUpdate()">更新</button>
+              <button id="btnXwebdRestart" class="btn btn-ghost" onclick="doXwebdRestart()">重启</button>
+              <button id="btnXwebdRemove" class="btn btn-danger" onclick="doXwebdRemove()">卸载</button>
+            </div>
+          </section>
+          <section class="card" id="deployAssistantSection">
+            <div class="card-header"><h2>语音助手部署</h2><div class="card-actions"><span id="deployAssistantVersion" class="badge">--</span></div></div>
+            <div class="deploy-info" style="font-size:12px;color:var(--text-muted,#889)">支持热更新（不重启）、冷更新（重启生效）与卸载；首次使用需先部署并激活。</div>
+              <div class="btn-row-even">
+                <button class="btn btn-primary sair-required" id="btn-activate" onclick="doActivate()" disabled>激活</button>
+                <button class="btn btn-primary" onclick="doDeploy()" id="btnDeploy">部署</button>
+                <button class="btn btn-accent" onclick="doHotUpdate()">热更新</button>
+                <button id="btnUpdate" class="btn btn-ghost" onclick="doUpdate()">冷更新</button>
+                <button class="btn btn-danger" onclick="doUninstall()">卸载</button>
+              </div>
+              <div id="upgradeProgress" class="progress-wrap" style="display:none;margin-top:12px">
+                <div class="progress-bar"><div id="upgradeBar" class="progress-fill" style="width:0%"></div></div>
+                <span id="upgradeLabel" class="progress-label">上传中... 0%</span>
+              </div>
+          </section>
+            </div>
+          <section class="card" id="deployLauncherSection">
+            <div class="card-header"><h2>启动器部署</h2><div class="card-actions"><span id="deployLauncherVersion" class="badge">--</span></div></div>
+            <div class="deploy-info" id="launcherDeployInfo" style="font-size:12px;color:var(--text-muted,#889)">上传新的 launcher_new 二进制：校验 ELF 头 → 备份当前版本为 launcher_new.bak → 替换并重启生效。连续 3 次启动异常将自动回退原厂。</div>
+            <div class="btn-row-even" style="margin-top:12px">
+              <button class="btn btn-primary" onclick="launcherUpdatePick()">选择文件并更新</button>
+              <button class="btn btn-ghost" onclick="refreshLauncherStatus()">刷新状态</button>
+            </div>
+            <input type="file" id="launcherUpdateFile" style="display:none" onchange="doLauncherUpdate(this)">
+          </section>
+
+          </div>
+
+          <div class="wl-module" id="wlMod-plugins" style="display:none">
+            <div class="grid-2col fill-row">
+<section class="card">
+            <div class="card-header"><h2>插件管理</h2><div class="card-actions"><button class="btn btn-ghost btn-sm" onclick="refreshPlugins()">刷新</button><button class="btn btn-primary btn-sm" onclick="showPluginInstall()">安装插件</button></div></div>
+            <div class="plugin-list" id="plugList">
+              <div class="empty-state">等待连接设备...</div>
+            </div>
+            <div class="plugin-tip">插件按需安装、独立进程运行：单个插件崩溃不影响系统，卸载后相关面板功能自动回落到内置实现</div>
+          </section><section class="card">
+            <div class="card-header">
+              <h2>助手环境自检</h2>
+              <div class="card-actions">
+                <button class="btn btn-primary btn-sm" onclick="runDiag()" id="btnDiag">运行自检</button>
+              </div>
+            </div>
+            <div id="diagContainer" class="diag-container">
+              <div class="empty-state">点击「运行自检」检测设备是否满足语音助手运行环境</div>
+            </div>
+          </section>            </div>
+          </div>
+
+          <div class="wl-module" id="wlMod-system" style="display:none">
+            <div class="grid-2col">
+<section class="card">
+            <div class="card-header"><h2>进程管理</h2><span id="processSummary" class="process-summary"></span><div class="card-actions"><button class="btn btn-ghost btn-sm" onclick="refreshProcesses()">刷新</button></div></div>
+            <div id="processContainer" class="process-container">
+              <div class="empty-state">等待连接设备...</div>
+            </div>
+            <div class="section-overlay" id="processOverlay" style="display:none"><div class="spinner"></div></div>
+          </section><section class="card">
+            <div class="card-header">
+              <h2>文件管理</h2>
+              <div class="card-actions">
+                <button class="btn btn-ghost btn-sm" onclick="refreshFilesWithFlash()">刷新</button>
+                <button class="btn btn-accent btn-sm" onclick="triggerUpload()">上传</button>
+                <input type="file" id="uploadFile" class="file-input" onchange="doUpload()" multiple>
+              </div>
+            </div>
+            <div id="fileContainer" class="file-container">
+              <div class="empty-state">等待连接设备...</div>
+            </div>
+          </section>            </div>
+          </div>
         </div>
       </div>
 
@@ -688,15 +756,14 @@
       </div>
       <div class="help-section">
         <h3>无线模式功能导览</h3>
+        <p class="form-hint" style="margin-bottom:8px">按「概览 / 设置 / 日志 / 部署 / 插件 / 系统」六个模块组织，日志默认级别为 ERROR，排障时可在「设置」中临时调高并持久化。</p>
         <ul>
-          <li><strong>设备状态</strong> — 型号/CPU/内存/磁盘等系统信息、音量滑条、重启/关机/清理垃圾。清理垃圾会清空日志文件、旧版本备份与临时文件，不删程序本体</li>
-          <li><strong>面板内核管理</strong> — 内核版本、日志采集级别与上传大小限制配置、更新/重启/卸载内核、Telnet 开关</li>
-          <li><strong>插件管理</strong> — 设备上的独立进程插件，按需安装、崩溃不拖垮系统。「安装插件」自动列出本项目已构建的插件包及其说明，勾选即可安装；不再需要手动选文件。电池详情、灯控、USB 模式等插件功能都显示在对应插件条目内</li>
-          <li><strong>助手环境自检</strong> — 检测语音助手运行环境（库文件、音频服务、ASR 引擎、WiFi 等）与运行时健康状态（配置读写、看门狗、WebSocket、电池）</li>
-          <li><strong>进程管理</strong> — 设备进程清单与内存占用，核心进程受保护，可选进程可启停</li>
-          <li><strong>文件管理</strong> — 浏览设备目录，上传/下载/删除文件。系统文件受保护不可删除</li>
-          <li><strong>语音助手管理</strong> — 见下方「语音助手配置」与「更新方式」</li>
-          <li><strong>日志</strong> — 三路日志实时查看：面板（本电脑）、面板内核（xwebd）、语音助手（sair），可按级别过滤、清屏、清理</li>
+          <li><strong>概览</strong> — 连接设备、型号/CPU/内存/磁盘等系统信息、音量滑条、重启/关机/清理垃圾、三路服务状态摘要与模块快捷入口。清理垃圾会清空日志文件、旧版本备份与临时文件，不删程序本体</li>
+          <li><strong>设置</strong> — 三路服务配置并列：面板内核（xwebd 日志级别、上传大小限制、Telnet 开关）、启动器（launcher_stub 版本与日志级别）、语音助手（见下方「语音助手配置」）</li>
+          <li><strong>日志</strong> — 仅设备侧三路日志：面板内核（xwebd）、语音助手（sair）、启动器（launcher_stub）。支持关键词搜索（空格分隔多词、命中高亮）、日志源范围限定、级别过滤、自动刷新、清屏与清理；不展示电脑端面板日志</li>
+          <li><strong>部署</strong> — 三路二进制更新：面板内核更新/重启/卸载、语音助手部署/热更新/冷更新/卸载、启动器上传 ELF 校验备份后冷更新</li>
+          <li><strong>插件</strong> — 设备上的独立进程插件与助手环境自检。「安装插件」自动列出本项目已构建的插件包及其说明，勾选即可安装；电池详情、灯控、USB 模式等插件功能都显示在对应插件条目内</li>
+          <li><strong>系统</strong> — 进程管理（核心进程受保护，可选进程可启停）与文件管理（浏览/上传/下载/删除，系统文件受保护）</li>
         </ul>
       </div>
       <div class="help-section">
@@ -765,6 +832,6 @@
   </div>
 </div>
 
-<script src="/app.js?v=54"></script>
+<script src="/app.js?v=55"></script>
 </body>
 </html>
