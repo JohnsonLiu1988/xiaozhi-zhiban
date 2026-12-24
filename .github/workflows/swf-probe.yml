@@ -48,6 +48,7 @@ jobs:
           #include <stdio.h>
           #include <stdlib.h>
           #include <string.h>
+          #include <dlfcn.h>
           #include <unistd.h>
           #include <fcntl.h>
           #include <sys/stat.h>
@@ -61,7 +62,13 @@ jobs:
           int main(int argc, char **argv)
           {
               const char *path = argc > 1 ? argv[1] : "/usr/local/resource/swf/recognize.swf";
-              int steps = argc > 2 ? atoi(argv[2]) : 6;
+              int steps = argc > 2 ? atoi(argv[2]) : 10;
+              void *gh = dlopen("/usr/lib/libgui.so", RTLD_NOW);
+              if (gh) {
+                  int (*gi)(void) = (int (*)(void))dlsym(gh, "gui_so_init");
+                  printf("gui_so_init=%d\n", gi ? gi() : -99);
+                  fflush(stdout);
+              }
               void *ctx = easy_swf_open(0, 0);
               printf("easy_swf_open = %p\n", ctx);
               fflush(stdout);
