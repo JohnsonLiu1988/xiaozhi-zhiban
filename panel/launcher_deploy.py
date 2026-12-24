@@ -8,7 +8,8 @@ launcher_deploy.py — 启动器（launcher-stub）部署 / 回滚 / 原厂切�
   - 设备文件操作（md5/cp/cat/kill）复用 adb_manager._adb 走 adb shell。
 
 设备路径约定（T5.39 与语音助手对齐，见 docs/LAUNCHER_REPLACE_TODO.md）：
-  /var/upgrade/launcher            当前 launcher 二进制（开机 bind 到 /usr/bin/launcher，对齐 /var/upgrade/sair）
+  /var/upgrade/launcher_entry      固定启动入口（开机 bind 到 /usr/bin/launcher，内部 exec /var/upgrade/launcher）
+  /var/upgrade/launcher            当前 launcher 二进制（对齐 /var/upgrade/sair，运行期可自由 rename 热替换）
   /var/upgrade/launcher_new        CI 构建产物 / 待更新包（对齐 /var/upgrade/sair_new）
   /var/upgrade/launcher.tmp        上传暂存
   /var/upgrade/launcher_backup     旧版备份（回滚用，对齐 /var/upgrade/sair_backup）
