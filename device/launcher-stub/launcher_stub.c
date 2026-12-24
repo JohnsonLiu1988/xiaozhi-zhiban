@@ -38,7 +38,7 @@ extern int applib_unregister_app(const char *appname);
 #define SUBTITLE_MAX 240
 #define SUB_PX_DEFAULT 24
 #define BG_DIR "/var/upgrade/background"
-#define STUB_VERSION "2.3.46"
+#define STUB_VERSION "2.3.47"
 #define DASH_SHOW_SUBTITLE 0 /* 卡片式 dashboard 暂隐藏语音助手播报字幕；改 1 恢复居中字幕胶囊 */ /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
@@ -1342,9 +1342,6 @@ static uint64_t g_vol_last_ts = 0;
 static int g_vol_evt = 0; /* 有新音量事件（区别于 OSD 显隐切换），用于活动检测 */
 static uint64_t g_key_last_ts = 0; /* T5.6: /tmp/key_activity 上次时间戳 */
 static int g_key_evt = 0;          /* T5.6: 有新按键活动（HOME 等），用于熄屏态点亮 */
-/* 设备端 WiFi 弹窗入口：sair 每次 HOME 按下都会写 /tmp/key_activity "home <ts>"，
- * 1s 内两次即双击打开弹窗（比直读 event2 更可靠，已由 T5.6 真机验证） */
-static uint64_t g_home_last_ms = 0;
 static volatile int g_native_dialog_active = 0; /* 弹窗期间视为活动，禁止 stub 熄屏 */
 static void wifi_dlg_open(void);
 static char g_wifi_dlg_ssid[24]; /* 设置中心 WiFi 卡副标题复用 */
@@ -1415,20 +1412,8 @@ static void key_activity_poll(void)
                 g_tp_down = 0; g_tp_pressed = 0; g_tp_start_valid = 0;
                 g_tp_pending_down = 0; g_tp_pending_up = 0; g_tp_moved_since_sync = 0;
                 logmsg("key activity (%s)", src);
-                if (strcmp(src, "home") == 0) {
-                    if (g_home_last_ms && now - g_home_last_ms <= 1000) {
-                        g_home_last_ms = 0;
-                        if (!g_native_dialog_active) {
-                            /* 第二下的 key_evt 已用于「打开」，别让它再被同一轮
-                             * wifi_dlg_tick() 当成关闭手势，否则弹窗开了立刻关 */
-                            g_key_evt = 0;
-                            wifi_dlg_open();
-                            logmsg("wifi dialog opened by HOME double tap");
-                        }
-                    } else {
-                        g_home_last_ms = now;
-                    }
-                }
+                /* T5.33: 移除 HOME 双击进无线设置，避免与长按进设置中心冲突；
+                 * 短按 HOME 只负责返回主屏/关闭覆盖层，长按 0.5s 统一进设置中心。 */
             }
         }
     }
@@ -6450,7 +6435,6 @@ static void *ui_thread(void *arg)
         lit_card_tick();            /* T5.5 识字页笔顺动画（无自动超时） */
         /* 识字/查词页：短按 HOME 直接返回 dashboard（去掉 X 按钮，与 HOME 不重叠） */
         if (key_evt && (g_lit_active || g_word_active)) {
-            g_home_last_ms = 0; /* 避免随后的 HOME 长按被误判为双击进 WiFi */
             if (g_lit_active) lit_close("home");
             if (g_word_active) word_card_close("home");
         }
