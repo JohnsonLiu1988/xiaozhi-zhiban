@@ -92,7 +92,7 @@ jobs:
           }
           EOF
           CC="toolchain/arm-buildroot-linux-uclibcgnueabi_sdk-buildroot/bin/arm-buildroot-linux-uclibcgnueabi-gcc"
-          $CC -Os -march=armv5te -mfloat-abi=soft -o /tmp/swf_probe /tmp/swf_probe.c -L/tmp -leasy_swf -Wl,-rpath,/usr/lib
+          $CC -Os -march=armv5te -mfloat-abi=soft -o /tmp/swf_probe /tmp/swf_probe.c -L/tmp -leasy_swf -Wl,--allow-shlib-undefined -Wl,-rpath,/usr/lib
           file /tmp/swf_probe
           mkdir -p /tmp/probe_out && cp /tmp/swf_probe /tmp/probe_out/
 
