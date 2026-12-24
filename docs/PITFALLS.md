@@ -317,6 +317,16 @@ struct input_event { struct { long tv_sec; long tv_usec; } time;
 - **验收**：重启后 `test.sh` 自动拉起 xwebd（pid 156/155）、8080 监听（`:1F90`），Mac 侧 `GET /api/system`、`GET /api/assistant/status`（`running=true`，sair 4.1.6-dev.518）、`GET /api/plugins`（6 插件全 online）均正常；`/var/upgrade` 剩余 219 KB（98%）。
 - **教训**：紧急回退会连 sair 带 xwebd 一起删；补回 sair 后必须核对 `xwebd` 与 `plugins/` 是否完整，并重启验证自动拉起。空间紧张（<250 KB）时也更容易触发异常，注意先备份再清缓存。
 
+### 4.20 拆机后时间复位、RTC 写入延迟与 `/var/upgrade` 空间卡部署 ✅（2026-12-24，2.3.49）
+
+- **现象**：拆机后 RTC 掉电，设备与屏保时间回到 `2018-01-01 00:15 UTC`；同时 `/var/upgrade` 仅剩 140 KB，`adb push launcher_new`（612 KB）直接报 `No space left on device` 并**先 unlink 掉旧 `launcher_new`**，运行中的进程还在内存、一重启就丢 launcher。
+- **时区约定（关键，参照 `zhiban-ui/src/main.c` 与 `/usr/lib/libsystime_api.so`）**：本机内核 RTC 存**北京时间语义 epoch**，全局 `TZ=UTC0` 避免 libc 再做 +8h 双重偏移；网络对时取 HTTP `Date` 头 UTC epoch 后 `+28800` 写入 `clock_settime(CLOCK_REALTIME)`，再 `hwclock -w` 写回 RTC。**不要**用 `date -u` 或 `TZ=CST-8` 混写，否则会出现 8 小时跳变。
+- **ATC2603C RTC 写入延迟**：`hwclock -w` 返回 0 后立刻 `hwclock -r` 仍可能读到 1–2s 前的旧值，但随后会落地（重启验证保持）。三处写入统一改为 `hwclock -w; sleep 1; hwclock -w` 二次补写，避免 `date -s` 后立刻 reboot 丢对时。
+- **开机自动对时时机**：launcher 启动后 `time(NULL) < 1577836800`（2020-01-01）判定 RTC 未对时，6s 后后台 HTTP Date 对时（等 WiFi 就绪）；`ui_thread` 每分钟重试直至成功。开机 6s 那次常因 WiFi 未连上而失败，属正常，靠重试兜底。
+- **空间与部署**：`df` 显示可用 555 KB 时实际还有 603 KB 未释放，原因是 launcher 进程仍 mmap 着已删除的 `background/gb2312_24.bin`（当前字幕已隐藏 `DASH_SHOW_SUBTITLE 0`，`subf_ensure()` 找不到会优雅回退 16px）；停掉 launcher 后簇释放到 1.1 MB。空间紧张时优先 `adb push` 新二进制到 `/tmp`（tmpfs 27 MB），再 `dd conv=notrunc` 原地覆盖 `/var/upgrade/sair`（只增几 KB）；若报 `Text file busy` 先 `kill -9 resp` + `kill -9 launcher` 再 push。`dosfsck -n` 只读检查可区分孤儿簇与未释放映射。
+- **字库覆盖**：`dash_assets.h` 是固定字符子集的编译进二进制字库，新增中文文案必须同步补 `scripts/gen_dash_assets.py` 的 `SMALL_CP` / `TITLE_CHARS` 并重生成，否则渲染为空格（首次验收「日期与 间」缺「时」即由此而来）。
+- **教训**：拆机/断电场景要同时验「系统时间」与 `hwclock -r` 与**重启后保持**三处；空间 <1 MB 的设备上 `adb push` 不是原子操作，先清可再生的日志/映射并检查 `df`，再停进程部署。
+
 ## 5. 待补充（后续任务踩坑请追加）
 
 - （暂无）
