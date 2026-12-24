@@ -89,6 +89,7 @@ static int g_plog_level = ZB_LL_DEFAULT; /* T5.37: 默认 WARN，启动时从 pe
 static pthread_mutex_t g_plog_mutex = PTHREAD_MUTEX_INITIALIZER;
 static off_t g_plog_size = 0;
 static char g_plog_path[256] = XWEBD_LOG_PATH;
+static void save_persist_conf(void);
 static struct timespec g_plog_last_sync = {0, 0};
 
 static int g_watchdog_crash_count = 0;
