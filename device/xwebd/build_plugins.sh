@@ -14,7 +14,7 @@ CC=${CC:-arm-buildroot-linux-uclibcgnueabi-gcc}
 export PATH="$SDK_PATH/bin:$PATH"
 SYSROOT="$SDK_PATH/arm-buildroot-linux-uclibcgnueabi/sysroot"
 
-CFLAGS="-Wall -Os -g0 -mcpu=cortex-a5 -mfloat-abi=soft -no-pie --sysroot=$SYSROOT -I$SCRIPT_DIR/plugins -I$SCRIPT_DIR/include -I$SCRIPT_DIR/../../common"
+CFLAGS="-Wall -Os -g0 -mcpu=cortex-a5 -mfloat-abi=soft -no-pie --sysroot=$SYSROOT -I$SCRIPT_DIR/plugins -I$SCRIPT_DIR/include -I$SCRIPT_DIR/../common"
 
 STRIP=${STRIP:-arm-buildroot-linux-uclibcgnueabi-strip}
 

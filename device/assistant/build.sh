@@ -17,7 +17,7 @@ CJSON_DIR="$PROJECT_DIR/lib/cJSON"
 OPUS_DIR="$PROJECT_DIR/lib/opus"
 LIB_DIR="$PROJECT_DIR/lib_sf"
 
-COMMON_CFLAGS="-Wall -Os -g0 -mcpu=cortex-a5 -mfloat-abi=soft -no-pie --sysroot=$SYSROOT -I$PROJECT_DIR/include -I$REVERSE_INCLUDE -I$MBEDTLS_DIR/include -I$CJSON_DIR -I$OPUS_DIR/include -I$PROJECT_DIR/../../common -D_GNU_SOURCE -DFIXED_POINT=1"
+COMMON_CFLAGS="-Wall -Os -g0 -mcpu=cortex-a5 -mfloat-abi=soft -no-pie --sysroot=$SYSROOT -I$PROJECT_DIR/include -I$REVERSE_INCLUDE -I$MBEDTLS_DIR/include -I$CJSON_DIR -I$OPUS_DIR/include -I$PROJECT_DIR/../common -D_GNU_SOURCE -DFIXED_POINT=1"
 
 STUB_DIR="$BUILD_DIR/stubs"
 mkdir -p "$BUILD_DIR" "$STUB_DIR"

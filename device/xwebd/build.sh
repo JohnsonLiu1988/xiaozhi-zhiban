@@ -11,7 +11,7 @@ CC=${CC:-arm-buildroot-linux-uclibcgnueabi-gcc}
 export PATH="$SDK_PATH/bin:$PATH"
 SYSROOT="$SDK_PATH/arm-buildroot-linux-uclibcgnueabi/sysroot"
 
-COMMON_CFLAGS="-Wall -Os -g0 -mcpu=cortex-a5 -mfloat-abi=soft -no-pie --sysroot=$SYSROOT -I$PROJECT_DIR/include -I$PROJECT_DIR/../../common -D_GNU_SOURCE"
+COMMON_CFLAGS="-Wall -Os -g0 -mcpu=cortex-a5 -mfloat-abi=soft -no-pie --sysroot=$SYSROOT -I$PROJECT_DIR/include -I$PROJECT_DIR/../common -D_GNU_SOURCE"
 
 mkdir -p "$BUILD_DIR"
 
