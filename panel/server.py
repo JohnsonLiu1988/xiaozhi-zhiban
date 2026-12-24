@@ -104,9 +104,16 @@ def _parse_multipart(headers, rfile):
         body = part[header_end + 4:]
         if body.endswith(b"\r\n"):
             body = body[:-2]
+        disp_line = ""
+        for line in header.split("\r\n"):
+            if line.lower().startswith("content-disposition:"):
+                disp_line = line.split(":", 1)[1]
+                break
+        if not disp_line:
+            continue
         name = None
         filename = None
-        for seg in header.split(";"):
+        for seg in disp_line.split(";"):
             seg = seg.strip()
             if seg.startswith("name="):
                 name = seg.split("=", 1)[1].strip('" ')
@@ -1037,7 +1044,7 @@ def _api_files_upload(handler, xwebd, body, query):
         upload_data = parsed["data"]
         filename = parsed["filename"]
         logger.info("文件上传到设备: %s -> %s", filename, target_path)
-        url = f"http://{xwebd.host}:{xwebd.port}/api/files/upload?path={url_quote(target_path, safe='')}"
+        url = f"http://{xwebd.host}:{xwebd.port}/api/upload?path={url_quote(target_path, safe='')}"
         req = Request(url, data=upload_data, headers={'Content-Type': 'application/octet-stream', 'X-Filename': filename})
         try:
             with urlopen(req, timeout=60) as resp:

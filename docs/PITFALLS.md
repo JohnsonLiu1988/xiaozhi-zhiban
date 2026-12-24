@@ -348,6 +348,15 @@ struct input_event { struct { long tv_sec; long tv_usec; } time;
 - **部署踩坑**：`cat tmp > launcher_new` 报 `Text file busy` 时，除了 `kill -9 resp/launcher`， patched manager 也会抢先重拉 launcher；实测应先确认 `pidof launcher` 为空（必要时重复 kill resp+launcher），再在同一条 `adb shell` 内立即 `cat >` 原地覆盖并 reboot。
 - **验收**：三路默认 WARN；设置 xwebd=INFO、sair=DEBUG、launcher=DEBUG 后重启全部保持，`launcher_stub.log` 出现 `[D]` 行；`/api/logs?source=3` 与 `clean?source=3` 正常；恢复 WARN 重启后 launcher 日志保持空（不写 INFO/DEBUG），`/var/upgrade` 17%、`/mnt/udisk` 13%。
 
+### 4.24 T5.38 默认 ERROR、面板日志参数与无线面板模块化重构 ✅（2026-12-24，2.3.54）
+- **默认级别收敛**：`zb_log_level.h` 的 `ZB_LL_DEFAULT` 改为 `ERROR`，xwebd / sair / launcher_stub 三路无配置时全部 ERROR；面板 `log_config.py` 默认 `ERROR` 并改为 `RotatingFileHandler`（1MB×3，此前 `panel.log` 单文件已涨到 10.4MB），`control_panel.py` 新增 `--log-level`（DEBUG/INFO/WARN/ERROR，环境变量 `XIAOZHI_PANEL_LOG_LEVEL` 可覆盖）；三路「恢复默认值」统一 ERROR。
+- **无线面板信息架构**：无线模式由 7 排平铺改为 6 模块 tab（概览 / 设置 / 日志 / 部署 / 插件 / 系统），有线模式保持不变。启动器从「面板内核管理」拆出独立「启动器管理」与「启动器部署」卡，与语音助手平级；概览增加三路服务摘要与快捷入口。
+- **日志与性能**：无线模式彻底移除「面板」本地日志，`connectPanelSSE()` 仅在有线模式启动；设备日志 SSE 与 `/api/logs?lines=200` 仅在「日志」tab 激活时拉取（懒加载）。日志搜索为前端视图状态（空格多词 AND、命中 `<mark>` 高亮、日志源范围、级别过滤），自动刷新重绘保持搜索词与过滤一致。
+- **启动器无线更新**：xwebd 新增 `GET /api/launcher/status` 与 `POST /api/launcher/update`（校验 `\x7fELF` 魔数 + 大小 >4096 → 备份 `launcher_new.bak` → 原子替换 `launcher_new` → 重启生效；连续 3 次启动异常由 `manager.wrapper.sh` 的 `DISABLE_B` 兜底），面板透传同名接口并提供选择文件→上传→更新流程；`launcher_new`、`launcher_new.bak` 加入 `XWEBD_PROTECT_FILES`。
+- **面板上传两处历史 bug（本次真机暴露）**：① `_parse_multipart()` 把整个 header 多行按 `;` 切分，`filename` 混入 `\r\nContent-Type: ...`，导致 `X-Filename` 头非法；现只解析 `Content-Disposition` 单行。② `_api_files_upload()` 转发给 xwebd 时误用 `/api/files/upload`（要求 multipart），而实际发的是 `application/octet-stream` + `X-Filename`，应转发 `/api/upload`。两处修复后经面板上传 624KB 启动器二进制成功。
+- **部署踩坑**：覆盖 `launcher_new` 时若 `cat tmp > launcher_new` 报 `Text file busy`，该重定向已先把目标截断为 0 字节；必须先确认覆盖成功再 `rm -f *.tmp`，否则要重新 push tmp 恢复（本次已恢复并核对 md5 一致）。
+- **验收**：CI 51563374991 绿；清空三个持久级别文件后重启三路默认 ERROR，设 INFO/DEBUG 后重启全部保持，恢复 ERROR 生效；`GET /api/launcher/status` 与非法 ELF 拒绝（400）、正常上传+更新+重启+备份闭环均通过；面板 `--log-level DEBUG` 输出 DEBUG 访问日志，默认启动无 DEBUG；`panel.log` 轮转为 `panel.log.1`（10MB）与 `panel.log`（<1KB）。
+
 ## 5. 待补充（后续任务踩坑请追加）
 
 - （暂无）
