@@ -4,7 +4,7 @@
 > 分析对象：智伴 1X（GS705B）当前定制系统 vs. 同硬件竞品 `zhiban-ui`、`xiaohua-os` 与上游 `xiaozhi-zhiban-1x`
 > 结论先行：**不建议一次性推倒重来；建议先做「分区重排 + 资产外置 + 进程/守护收敛」的架构纠偏（路线 A），可用极低风险把 `/var/upgrade` 从 89% 降到约 17%，并彻底消除部署爆盘。若后续仍需单体化，再按路线 B 分阶段替换。**
 >
-> **实施状态（2026-12-24）**：路线 **A0 + A1 已落地并真机验收通过**（launcher 2.3.51）——`/var/upgrade` 从 8.99 MB（89%）降至 1.79 MB（18%），可用 8.29 MB；只读资源与 launcher 日志迁至 `/mnt/udisk/zhiban/`，保留 `/var/upgrade` 兜底与 3s 挂载就绪等待。A2（部署原子化与备份式回退）与 A3（`pure_launcher` 裁撤原厂服务）待后续按观察结果推进。
+> **实施状态（2026-12-24）**：路线 **A0 + A1 已落地并真机验收通过**（launcher 2.3.52）——`/var/upgrade` 从 8.99 MB（89%）降至 1.75 MB（17%），可用 8.33 MB，零 `.log` 文件；只读资源与**全量日志**（`xiaozhi.log`/`xwebd.log`/`xwplug.log`/`charge_log.csv`/`manager_wrapper.log`/`health_stub.log` 等）统一迁至 `/mnt/udisk/zhiban/`，保留 `/var/upgrade` 兜底与挂载就绪等待（核对 `/proc/mounts` + 最多 3s）。面板默认无线 IP `192.168.88.116` 启动即连。A2（部署原子化与备份式回退）与 A3（`pure_launcher` 裁撤原厂服务）待后续按观察结果推进。
 
 ---
 

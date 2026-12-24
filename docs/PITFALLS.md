@@ -331,7 +331,14 @@ struct input_event { struct { long tv_sec; long tv_usec; } time;
 - **分区事实**：`/var/upgrade` = `/dev/nand0p5`（10MB VFAT，bind 到 `/usr/bin/launcher` 与 `/usr/bin/manager`），`/mnt/udisk` = `/dev/nand0p6`（57MB VFAT，持久、掉电不丢，真机写入探针重启后保留）；`/etc/init.d/rcS` 只在 `UPGRADE` 挂载失败时 `mkfs`，不会格式化 `UDISK`。`/mnt/card` 与 `/tmp` 才是易失的。
 - **时序坑（实测）**：`/mnt/udisk` 由原厂 manager 异步挂载，launcher 启动早期可能尚未挂载完成。2.3.50 在 `main()` 预热 `lit_load()/lit_stroke_load()/lit_audio_load()` 与 `gb_ensure(16)` 时走了 `/var/upgrade` 兜底路径，虽未白屏，但随后删除旧副本时这 4 个映射仍以 `(deleted)` 形态占着约 4.7MB VFAT 簇，`df` 只从 89% 降到 68%。**修复**：在 `bg_mkdir_if_card()` 与资源预加载前轮询等待 `access(RES_ROOT "/background/bg.bmp")` 与 `access(RES_ROOT "/data/glyphs.bin")` 最多 3s（15×200ms），2.3.51 重启后 `maps` 为 `udisk:10 old:0`，`/var/upgrade` 稳定 18%。
 - **部署顺序**：先 `cp -a` 资源到 udisk（保留 `/var/upgrade` 旧副本兜底）→ 部署新 launcher 并重启 → 确认 `background loaded /mnt/udisk/...` 与 `lit app opened` → 再删旧副本与根目录重复插件；一旦 udisk 未挂载，代码仍自动回退旧路径。
-- **日志契约**：`launcher_stub.log` / `health_stub.log` 已迁 `/mnt/udisk/zhiban/logs/`；`xiaozhi.log` / `xwebd.log` 仍留 `/var/upgrade`（xwebd `/api/logs` 与面板契约依赖），不在本轮迁移范围。
+- **日志契约**：`launcher_stub.log` / `health_stub.log` 已迁 `/mnt/udisk/zhiban/logs/`；`xiaozhi.log` / `xwebd.log` 在 T5.36 进一步完成迁移（见 §4.22）。
+
+### 4.22 T5.36 全量日志迁移与面板无线连接
+- **「面板无法无线连接」排查结论**：先查设备事实而非直接补文件——`/var/upgrade/xwebd` 存在、`./xwebd -d` 双进程在线、`/proc/net/tcp` 监听 `00000000:1F90`（0.0.0.0:8080）、主机 `curl http://192.168.88.116:8080/api/system` 200；面板 `/api/connect` 也返回 `xwebd_connected: true`。真正原因是 `panel/config.py` 的 `DEFAULT_DEVICE_HOST` 默认为空，`create_server()` 只在 `device_host` 非空时 `check_connection()`，面板重启后处于未连接态。改默认 `192.168.88.116` 后启动即自动连上，设备重启后亦自动恢复。
+- **挂载判定不能只看目录存在**：原厂 manager 异步挂载 `/mnt/udisk`，未挂载时 `/mnt/udisk` 目录本身可能存在，直接 `mkdir -p /mnt/udisk/zhiban/logs` 会写到 rootfs。公共头 `device/common/zb_log_paths.h` 先核对 `/proc/mounts` 中的 ` /mnt/udisk ` 行，再建目录；最多等 3s，仍不可用回退 `/var/upgrade`。sair `plog_init()`、xwebd `xlog_init()`、插件网关与电池插件均走该解析，避免启动时序竞态。
+- **公共头 include 路径**：`device/common/` 相对各组件目录是 `../common` 而非 `../../common`（首次 CI 报 `zb_log_paths.h: No such file or directory`）；四个 `build.sh` 已统一修正。
+- **xwebd 日志清理的两个坑**：① `/api/logs/clean?source=1` 原来按 `names[1]="sair"` 拼成 `sair.log`，而真实文件名是 `xiaozhi.log`；现用独立 `files[] = {"", "xiaozhi.log", "xwebd.log"}` 映射。② 设备 busybox 无 `truncate` 命令，且 VFAT 上同进程另一个 `O_APPEND` fd 持有时外部 `truncate()`/`O_TRUNC` 会导致原 fd 后续写入不再落盘；改为清理自身 `xwebd.log` 前先 `close(g_plog_fd)`，再 `open(O_TRUNC)`，最后 `xlog_init(NULL)` 重开。sair 的 `xiaozhi.log` 由另一进程持有，外部 `O_TRUNC` 后仍可继续写。
+- **迁移与回退**：`launcher_stub.c` 的 `logs_migrate_once()` 在 udisk 就绪后把 `/var/upgrade` 旧日志追加到 `RES_ROOT/logs/` 并删除旧文件（实测自动迁移 5 个共 50KB）；`boot_watchdog.sh` 紧急回退与面板卸载/刷机接口同步清理新旧两处日志。最终 `/var/upgrade` 零 `.log` 文件，占用 17%（可用 8.3MB）。
 
 ## 5. 待补充（后续任务踩坑请追加）
 

@@ -1,7 +1,7 @@
 # 文档索引
 
 > 建立日期：2026-12-22　｜　用途：一页看清所有文档的分类、状态与用途，避免遗漏或重复踩坑。
-> 设备当前版本：**launcher 2.3.51 / sair 4.1.6-dev.538**（见 `LAUNCHER_REPLACE_TODO.md`）。
+> 设备当前版本：**launcher 2.3.52 / sair 4.1.6-dev.553 / xwebd 1.6.0-dev.684**（见 `LAUNCHER_REPLACE_TODO.md`）。
 
 ---
 
@@ -73,6 +73,7 @@
 | `T5.5-dashboard-lit-icon.png` / `T5.5-lit-tian.png` / `T5.5-lit-paper.png` | 识字应用入口 / 「天 tiān」石墨 / 纸白主题 |
 | `T5.34-settings-clock-card.png` / `T5.34-time-page-light.png` / `T5.34-time-page-dark.png` / `T5.34-time-synced.png` | T5.34 设置页「日期与时间」卡 / 明暗主题时间设置子页 / 网络对时结果 |
 | `T5.35-dashboard-udisk.png` / `T5.35-dashboard-dark-udisk.png` / `T5.35-settings-udisk.png` / `T5.35-settings-dark-udisk.png` / `T5.35-time-udisk.png` / `T5.35-lit-udisk.png` / `T5.35-word-result-udisk.png` | T5.35 资源外置到 `/mnt/udisk/zhiban` 后明暗 dashboard、设置页、时间子页、识字与查词音标真机验收 |
+| `T5.36-dashboard-logs-udisk.png` | T5.36 全量日志外置与面板自动无线连接后 dashboard 真机验收 |
 | [`design-src/`](screenshots/design-src/) | 设计稿源文件 `.miora`（非截图，供对照） |
 
 ---
