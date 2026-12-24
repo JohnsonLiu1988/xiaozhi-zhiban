@@ -42,8 +42,15 @@ extern int applib_unregister_app(const char *appname);
 #define FB_LCD_ENABLE_IOCTL 0x4611 /* 厂商 swc_enable_lcd(1) 用的开屏 ioctl，参数 0=enable */
 #define SUBTITLE_MAX 240
 #define SUB_PX_DEFAULT 24
-#define BG_DIR "/var/upgrade/background"
-#define STUB_VERSION "2.3.49"
+/* T5.35 A1: 只读资源与日志外置到持久 UDISK 分区（/dev/nand0p6, 57MB），
+ * /var/upgrade(nand0p5, 10MB) 只保留必须被 PATH/bind 覆盖的可执行文件与启动配置。
+ * 所有资源读取遵循「/mnt/udisk/zhiban 优先 → /var/upgrade 兜底」，
+ * 即使 udisk 未挂载或被 USB LUN 占用也不会白屏。 */
+#define RES_ROOT    "/mnt/udisk/zhiban"
+#define BG_DIR      RES_ROOT "/background"
+#define BG_DIR_OLD  "/var/upgrade/background"
+#define STUB_LOG_PATH RES_ROOT "/logs/launcher_stub.log"
+#define STUB_VERSION "2.3.50"
 #define DASH_SHOW_SUBTITLE 0 /* 卡片式 dashboard 暂隐藏语音助手播报字幕；改 1 恢复居中字幕胶囊 */ /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
 
 static int g_pan_warned = 0;
@@ -67,14 +74,39 @@ static void logmsg(const char *fmt, ...)
     n += m;
     if (n > (int)sizeof(line) - 2) n = (int)sizeof(line) - 2;
     line[n++] = '\n';
+    static int g_log_dir_ready = 0;
+    if (!g_log_dir_ready) {
+        mkdir(RES_ROOT, 0755);
+        mkdir(RES_ROOT "/logs", 0755);
+        g_log_dir_ready = 1;
+    }
     /* 长稳防日志无限增长：超过 64KB 把当前日志滚到 .old */
     struct stat ls;
-    if (stat("/var/upgrade/launcher_stub.log", &ls) == 0 && ls.st_size > 65536)
-        rename("/var/upgrade/launcher_stub.log", "/var/upgrade/launcher_stub.log.old");
-    int fd = open("/var/upgrade/launcher_stub.log", O_WRONLY | O_CREAT | O_APPEND, 0644);
+    if (stat(STUB_LOG_PATH, &ls) == 0 && ls.st_size > 65536)
+        rename(STUB_LOG_PATH, STUB_LOG_PATH ".old");
+    int fd = open(STUB_LOG_PATH, O_WRONLY | O_CREAT | O_APPEND, 0644);
     if (fd < 0) return;
     write(fd, line, n);
     close(fd);
+}
+
+/* T5.35: 只读资源路径解析 —— udisk 优先，/var/upgrade 兜底。
+ * rel 为相对于 RES_ROOT 或 /var/upgrade 的路径，如 "background/bg.bmp"。
+ * 返回 1=udisk, 0=旧路径, -1=均不存在。 */
+static int res_path(const char *rel, char *out, size_t n)
+{
+    snprintf(out, n, "%s/%s", RES_ROOT, rel);
+    if (access(out, R_OK) == 0) return 1;
+    snprintf(out, n, "/var/upgrade/%s", rel);
+    if (access(out, R_OK) == 0) return 0;
+    return -1;
+}
+
+static int res_open(const char *rel)
+{
+    char p[192];
+    if (res_path(rel, p, sizeof(p)) < 0) return -1;
+    return open(p, O_RDONLY);
 }
 
 /* ---- 5x7 ASCII font (clock/status/ascii subtitle) ---- */
@@ -214,17 +246,18 @@ static int gb_load_file(const char *path, int want_px)
     return 0;
 }
 
-/* 确保加载目标字号字库：SD 卡 /mnt/card/fonts 优先，其次 /var/upgrade；失败回退 16px */
+/* 确保加载目标字号字库：SD 卡 /mnt/card/fonts 优先，其次 udisk /var/upgrade；失败回退 16px */
 static void gb_ensure(int want_px)
 {
     if (g_gb && g_gb_px == want_px) return;
-    char path[128];
+    char path[192], rel[64];
     snprintf(path, sizeof(path), "/mnt/card/fonts/gb2312_%d.bin", want_px);
     if (gb_load_file(path, want_px) == 0) return;
-    snprintf(path, sizeof(path), "/var/upgrade/gb2312_%d.bin", want_px);
-    if (gb_load_file(path, want_px) == 0) return;
+    snprintf(rel, sizeof(rel), "gb2312_%d.bin", want_px);
+    if (res_path(rel, path, sizeof(path)) >= 0 && gb_load_file(path, want_px) == 0) return;
     if (want_px != 16 && (!g_gb || g_gb_px != 16)) {
-        if (gb_load_file("/var/upgrade/gb2312_16.bin", 16) != 0)
+        if (res_path("gb2312_16.bin", path, sizeof(path)) < 0 ||
+            gb_load_file(path, 16) != 0)
             logmsg("gb font unavailable want=%d errno=%d", want_px, errno);
         else
             logmsg("gb font fallback px=16 (want=%d)", want_px);
@@ -267,9 +300,9 @@ static int g_subf_px = 0;
 static void subf_ensure(void)
 {
     if (g_subf) return;
-    char path[128];
-    snprintf(path, sizeof(path), "%s/gb2312_%d.bin", BG_DIR, SUB_PX_DEFAULT);
-    int fd = open(path, O_RDONLY);
+    char rel[64];
+    snprintf(rel, sizeof(rel), "background/gb2312_%d.bin", SUB_PX_DEFAULT);
+    int fd = res_open(rel);
     if (fd < 0) return;
     struct stat st;
     if (fstat(fd, &st) != 0 || st.st_size < 24) { close(fd); return; }
@@ -334,6 +367,7 @@ static int ipa_font_load(void)
 {
     if (g_ipaf) return 0;
     const char *paths[] = {
+        RES_ROOT "/background/ipa_24.bin",
         "/var/upgrade/background/ipa_24.bin",
         "/var/upgrade/ipa_24.bin",
         "/mnt/card/fonts/ipa_24.bin",
@@ -1507,10 +1541,31 @@ static void bg_slot_unload(struct bg_slot *s)
 
 static void bg_mkdir_if_card(void)
 {
-    /* /var/upgrade 是持久分区，直接建资源目录；字体目录保留 SD/upgrade 两处兼容 */
+    /* T5.35: udisk 是持久分区，资源与日志落这里；/var/upgrade 仅留兜底 */
+    mkdir(RES_ROOT, 0755);
     mkdir(BG_DIR, 0755);
     mkdir(SAVER_DIR, 0755);
+    mkdir(RES_ROOT "/data", 0755);
+    mkdir(RES_ROOT "/logs", 0755);
+    mkdir(RES_ROOT "/tts_cache", 0755);
     if (access("/mnt/card", F_OK) == 0) mkdir("/mnt/card/fonts", 0755);
+    /* 一次性迁移旧配置（不覆盖 udisk 上已有配置） */
+    const char *cfgs[] = {"theme.txt", "standby.txt"};
+    for (size_t i = 0; i < sizeof(cfgs)/sizeof(cfgs[0]); i++) {
+        char src[192], dst[192];
+        snprintf(src, sizeof(src), "%s/%s", BG_DIR_OLD, cfgs[i]);
+        snprintf(dst, sizeof(dst), "%s/%s", BG_DIR, cfgs[i]);
+        if (access(dst, F_OK) == 0 || access(src, R_OK) != 0) continue;
+        FILE *fi = fopen(src, "rb"), *fo = fopen(dst, "wb");
+        if (fi && fo) {
+            char buf[512];
+            size_t n;
+            while ((n = fread(buf, 1, sizeof(buf), fi)) > 0) fwrite(buf, 1, n, fo);
+            logmsg("config migrated %s -> %s", src, dst);
+        }
+        if (fi) fclose(fi);
+        if (fo) fclose(fo);
+    }
 }
 
 /* 扫描屏保照片目录（按文件名排序），返回是否有变化 */
@@ -1579,7 +1634,16 @@ static void saver_rescan(void)
 static void bg_slot_reload(struct bg_slot *s, const char *path)
 {
     struct stat st;
-    if (stat(path, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 54) return;
+    char fb[192];
+    if (stat(path, &st) != 0) {
+        const char *pref = RES_ROOT "/background/";
+        size_t plen = strlen(pref);
+        if (strncmp(path, pref, plen) != 0) return;
+        snprintf(fb, sizeof(fb), "%s/%s", BG_DIR_OLD, path + plen);
+        path = fb;
+        if (stat(path, &st) != 0) return;
+    }
+    if (!S_ISREG(st.st_mode) || st.st_size < 54) return;
     if (s->map && strcmp(s->path, path) == 0 && st.st_mtime == s->mtime && st.st_size == s->size)
         return;
     int fd = open(path, O_RDONLY);
@@ -2058,7 +2122,7 @@ static void bl_set(int v)
  * 写 /var/upgrade/health_stub.log（>16KB 截断，只保留最近若干行），最后一行格式：
  *   YYYY-MM-DD HH:MM:SS free=<KB> cached=<KB> sunrec=<KB> sair_rss=<KB> self_rss=<KB> alert=0|1 reasons=<...>
  * 阈值：MemFree<2048KB / sair RSS>15360KB / launcher RSS>4096KB；告警状态变化时另打一条 MEM 日志。 */
-#define HEALTH_PATH "/var/upgrade/health_stub.log"
+#define HEALTH_PATH RES_ROOT "/logs/health_stub.log"
 #define HEALTH_MAX_SIZE 16384
 #define HEALTH_FREE_WARN 2048
 #define HEALTH_SAIR_WARN 15360
@@ -4940,9 +5004,9 @@ static void word_card_draw(void)
 }
 
 /* ---- 发音播放：设备原生 libmusic_player_api（§2.4 已验证可播有道 MP3） ----
- * 缓存到 /var/upgrade/tts_cache/（限 20 个文件，超出删最旧），
+ * 缓存到 udisk /mnt/udisk/zhiban/tts_cache/（限 20 个文件，超出删最旧），
  * 播完用 mp_get_cur_time 停滞判定（沿用 sair platform_power.c 的实测结论）。 */
-#define WORD_CACHE_DIR "/var/upgrade/tts_cache"
+#define WORD_CACHE_DIR RES_ROOT "/tts_cache"
 #define WORD_CACHE_MAX 20
 typedef void *(*mp_open_fn)(void);
 typedef int (*mp_handle_fn)(void *);
@@ -5332,9 +5396,9 @@ static void countdown_compute(const struct tm *now, struct cd_item *spring, stru
  * strokes.bin: 24B 头 + 303×12B 索引 + 逐笔中心线点列 + 303×24B 拼音拆分表
  * lit_audio.bin: 16B 头 + N×24B 索引 + 声母/带调韵母/整字 MP3（离线 TTS）
  * 解码由 scripts/gen_lit_strokes.py + gen_lit_audio.py 生成，stub 只读 mmap。 */
-#define LIT_DATA_PATH   "/var/upgrade/data/glyphs.bin"
-#define LIT_STROKES_PATH "/var/upgrade/data/strokes.bin"
-#define LIT_AUDIO_PATH  "/var/upgrade/data/lit_audio.bin"
+#define LIT_DATA_PATH   RES_ROOT "/data/glyphs.bin"
+#define LIT_STROKES_PATH RES_ROOT "/data/strokes.bin"
+#define LIT_AUDIO_PATH  RES_ROOT "/data/lit_audio.bin"
 #define LIT_TMP_MP3     "/tmp/lit_seg.mp3"
 #define LIT_COUNT_MAX 303
 #define LIT_MS 300000
@@ -5384,7 +5448,7 @@ struct lit_entry {
 static int lit_load(void)
 {
     if (g_lit_map) return 1;
-    int fd = open(LIT_DATA_PATH, O_RDONLY);
+    int fd = res_open("data/glyphs.bin");
     if (fd < 0) return 0;
     struct stat st;
     if (fstat(fd, &st) != 0 || st.st_size < 32) { close(fd); return 0; }
@@ -5408,7 +5472,7 @@ static int lit_load(void)
 static int lit_stroke_load(void)
 {
     if (g_stroke_map) return 1;
-    int fd = open(LIT_STROKES_PATH, O_RDONLY);
+    int fd = res_open("data/strokes.bin");
     if (fd < 0) { logmsg("lit strokes unavailable"); return 0; }
     struct stat st;
     if (fstat(fd, &st) != 0 || st.st_size < 64) { close(fd); return 0; }
@@ -5436,7 +5500,7 @@ static int lit_stroke_load(void)
 static int lit_audio_load(void)
 {
     if (g_audio_map) return 1;
-    int fd = open(LIT_AUDIO_PATH, O_RDONLY);
+    int fd = res_open("data/lit_audio.bin");
     if (fd < 0) { logmsg("lit audio unavailable"); return 0; }
     struct stat st;
     if (fstat(fd, &st) != 0 || st.st_size < 64) { close(fd); return 0; }
