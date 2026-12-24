@@ -309,6 +309,14 @@ struct input_event { struct { long tv_sec; long tv_usec; } time;
 - **验收**：CI 51490321813，部署 sair `4.1.6-dev.518+11f577e`；`/tmp/xiaozhi_wakeup_trigger` 干净唤醒稳定 `Connecting -> Listening`（session=80cc365a），crash 0，launcher 2.3.43 在线。
 - **教训**：toggle 型按键 IPC 必须防抖，否则硬件抖动/手指停留会伪装成"服务失效"；诊断先查 `[STATE]` 与 `0x39` 时间线，别急着重启核心服务。
 
+### 4.19 无线面板连接被拒（8080 Connection refused）：紧急回退删了 xwebd ✅（2026-12-24）
+
+- **现象**：面板无线连接 `192.168.88.116` 报 `GET /api/system: [Errno 61] Connection refused`、`POST /api/connect 502`。
+- **根因**：WiFi 本身正常（6-801，-46 dBm），但 `/var/upgrade/xwebd` 文件不存在、8080 无监听。查 `.boot_recovery_log` 有两次 `RECOVERY: crash_count=3, uptime=4.10/4.15`——`boot_watchdog.sh` 在连续 3 次短命启动时触发紧急回退，**同时删除 `/var/upgrade/sair` 与 `/var/upgrade/xwebd`** 并把 `test.sh` 重置为最小版；后续只恢复了 sair，漏补了 xwebd。`test.sh` 里 `if [ -x /var/upgrade/xwebd ]; then cd /var/upgrade && ./xwebd -d; fi` 仍在，但文件缺失故静默跳过。
+- **修复**：从 CI `firmware` 产物恢复 `/var/upgrade/xwebd`（71644 B）与 6 个插件 `xwplug-{battery,demo,files,lights,procs,usb}` 到 `/var/upgrade/plugins/`，`chmod 755`，`cd /var/upgrade && ./xwebd -d` 启动。
+- **验收**：重启后 `test.sh` 自动拉起 xwebd（pid 156/155）、8080 监听（`:1F90`），Mac 侧 `GET /api/system`、`GET /api/assistant/status`（`running=true`，sair 4.1.6-dev.518）、`GET /api/plugins`（6 插件全 online）均正常；`/var/upgrade` 剩余 219 KB（98%）。
+- **教训**：紧急回退会连 sair 带 xwebd 一起删；补回 sair 后必须核对 `xwebd` 与 `plugins/` 是否完整，并重启验证自动拉起。空间紧张（<250 KB）时也更容易触发异常，注意先备份再清缓存。
+
 ## 5. 待补充（后续任务踩坑请追加）
 
 - （暂无）
