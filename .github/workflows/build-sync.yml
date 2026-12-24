@@ -124,6 +124,7 @@ jobs:
           name: launcher-stub
           path: |
             device/launcher-stub/build/launcher_new
+            device/launcher-stub/build/version.h
             device/launcher-stub/build/manager.wrapper.sh
             device/launcher-stub/build/resp
             device/launcher-stub/build/gb2312_16.bin
@@ -143,7 +144,7 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add device/assistant/prebuilt device/xwebd/prebuilt
+          git add device/assistant/prebuilt device/launcher-stub/prebuilt device/xwebd/prebuilt
           if git diff --cached --quiet; then
             echo "无产物变化, 跳过提交"
           else
@@ -166,6 +167,12 @@ jobs:
           cp -f device/assistant/.version main-sync/device/assistant/.version
           cp -f device/xwebd/build/xwebd main-sync/device/xwebd/prebuilt/xwebd
           cp -f device/xwebd/.version main-sync/device/xwebd/.version
+          if [ -f device/launcher-stub/build/launcher_new ]; then
+            mkdir -p main-sync/device/launcher-stub/prebuilt
+            cp -f device/launcher-stub/build/launcher_new main-sync/device/launcher-stub/prebuilt/launcher_new
+            cp -f device/launcher-stub/build/version.h main-sync/device/launcher-stub/prebuilt/version.h
+            cp -f device/launcher-stub/.version main-sync/device/launcher-stub/.version
+          fi
           mkdir -p main-sync/device/xwebd/build/plugins
           rsync -a --delete device/xwebd/build/plugins/ main-sync/device/xwebd/build/plugins/
           # 工作流文件同步到 main(默认分支): 让 Actions 页出现 Run workflow 按钮
@@ -178,7 +185,7 @@ jobs:
           cd main-sync
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -A panel device/assistant/.version device/assistant/prebuilt device/xwebd/.version device/xwebd/prebuilt device/xwebd/build/plugins .github
+          git add -A panel device/assistant/.version device/assistant/prebuilt device/launcher-stub/.version device/launcher-stub/prebuilt device/xwebd/.version device/xwebd/prebuilt device/xwebd/build/plugins .github
           if git diff --cached --quiet; then
             echo "main 无变化, 跳过提交"
           else

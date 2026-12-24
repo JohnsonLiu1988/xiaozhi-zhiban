@@ -2,13 +2,14 @@
 # 发布脚本：升版 → 更新 CHANGELOG → 提交 → 打 tag
 #
 # 用法：
-#   scripts/release.sh <assistant|xwebd> <major|minor|patch> [--push]
-#   scripts/release.sh <assistant|xwebd> <x.y.z>             [--push]
+#   scripts/release.sh <assistant|xwebd|launcher> <major|minor|patch> [--push]
+#   scripts/release.sh <assistant|xwebd|launcher> <x.y.z>             [--push]
 #   scripts/release.sh --help
 #
 # 示例：
 #   scripts/release.sh assistant patch        # 4.1.5 -> 4.1.6
 #   scripts/release.sh xwebd 2.0.0            # 显式指定版本
+#   scripts/release.sh launcher patch         # 2.3.54 -> 2.3.55
 #   scripts/release.sh assistant minor --push # 升版并推送分支与 tag
 #
 # 约定：在 develop 分支执行；脚本只提交 .version 与 CHANGELOG.md，
@@ -29,7 +30,7 @@ usage() {
   scripts/release.sh --help
 
 参数：
-  module   assistant | xwebd
+  module   assistant | xwebd | launcher
   bump     major | minor | patch | x.y.z（显式版本必须大于当前版本）
   --push   提交后同时推送 develop 与 tag，由 CI 编译并创建 GitHub Release
 
@@ -38,6 +39,7 @@ usage() {
   scripts/release.sh assistant minor          # 4.1.5 -> 4.2.0（兼容性新增功能）
   scripts/release.sh xwebd major              # 1.6.0 -> 2.0.0（不兼容变更）
   scripts/release.sh xwebd 1.7.3              # 显式指定版本
+  scripts/release.sh launcher patch           # 2.3.54 -> 2.3.55（启动器修复）
   scripts/release.sh assistant patch --push   # 升版并推送，CI 自动发布
 
 执行前提：
@@ -79,7 +81,8 @@ BUMP="${ARGS[1]}"
 case "$MODULE" in
     assistant) TAG_PREFIX="assistant" ;;
     xwebd)     TAG_PREFIX="xwebd" ;;
-    *) die "未知模块 '$MODULE'（可选 assistant / xwebd）" ;;
+    launcher)  TAG_PREFIX="launcher" ;;
+    *) die "未知模块 '$MODULE'（可选 assistant / xwebd / launcher）" ;;
 esac
 
 VERSION_FILE="device/$MODULE/.version"

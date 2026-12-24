@@ -24,13 +24,14 @@
 
 /* 受保护文件(与 xwebd XWEBD_PROTECT_FILES 同源) */
 static const char *k_protect[] = {
-    "xwebd", "sair", "sair_backup", "boot_watchdog.sh",
+    "xwebd", "sair", "sair_backup", "launcher", "launcher_backup",
+    "launcher_new", "boot_watchdog.sh",
     "test.sh", "test.sh.new", "xiaozhi.log", "xwebd_persist.conf", NULL,
 };
 /* 清理时截断而非删除 */
 static const char *k_truncate[] = { "xwebd.log", NULL };
 /* 清理时直接删除 */
-static const char *k_cleanup[] = { "sair_new", ".upload_pid", ".api_token", NULL };
+static const char *k_cleanup[] = { "sair_new", "launcher_new", ".upload_pid", ".api_token", NULL };
 
 static int is_in_list(const char **list, const char *name)
 {

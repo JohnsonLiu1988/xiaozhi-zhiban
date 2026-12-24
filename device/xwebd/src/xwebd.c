@@ -608,34 +608,61 @@ static int handle_get_config(int fd, const char *body, const char *query) {
     return send_json(fd, 200, buf);
 }
 
-/* 启动器状态：版本、日志级别、是否安装、是否有待生效升级包 */
+/* 启动器状态：版本、日志级别、进程/安装/待升级状态（对齐 /api/assistant/status） */
 static int handle_get_launcher_status(int fd, const char *body, const char *query) {
     char ver[64] = "", line[128];
-    FILE *fp = fopen("/var/upgrade/.launcher_version", "r");
-    if (fp) {
-        if (fgets(line, sizeof(line), fp)) {
-            int i = 0, j = 0;
-            while (line[i] && j < (int)sizeof(ver) - 1) {
-                char c = line[i++];
-                if ((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') ||
-                    (c >= 'A' && c <= 'Z') || c == '.' || c == '_' || c == '-')
-                    ver[j++] = c;
-                else if (c == '\n' || c == '\r') break;
-            }
-            ver[j] = '\0';
+    /* 优先读运行中进程上报的 /tmp/launcher_status.json（对齐 /tmp/sair_status.json） */
+    int sfd = open(XWEBD_LAUNCHER_STATUS, O_RDONLY);
+    if (sfd >= 0) {
+        ssize_t n = read(sfd, line, sizeof(line) - 1);
+        close(sfd);
+        if (n > 0) {
+            line[n] = '\0';
+            parse_json_str(line, "version", ver, sizeof(ver));
         }
-        fclose(fp);
+    }
+    if (!ver[0]) {
+        FILE *fp = fopen(XWEBD_LAUNCHER_VER, "r");
+        if (fp) {
+            if (fgets(line, sizeof(line), fp)) {
+                int i = 0, j = 0;
+                while (line[i] && j < (int)sizeof(ver) - 1) {
+                    char c = line[i++];
+                    if ((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') ||
+                        (c >= 'A' && c <= 'Z') || c == '.' || c == '_' || c == '-')
+                        ver[j++] = c;
+                    else if (c == '\n' || c == '\r') break;
+                }
+                ver[j] = '\0';
+            }
+            fclose(fp);
+        }
     }
     struct stat st;
-    int installed = (stat(XWEBD_BASE_DIR "/launcher_new", &st) == 0);
-    int pending = (access(XWEBD_BASE_DIR "/launcher_new.new", F_OK) == 0);
+    int installed = (stat(XWEBD_LAUNCHER_BIN, &st) == 0);
+    int pending = (access(XWEBD_LAUNCHER_PENDING, F_OK) == 0);
+    int backup = (access(XWEBD_LAUNCHER_BACKUP, F_OK) == 0);
+    pid_t pid = find_pid_by_name("launcher");
+    int running = 0;
+    if (pid > 0) {
+        char exe[256] = "", link[64];
+        snprintf(link, sizeof(link), "/proc/%d/exe", pid);
+        int n = readlink(link, exe, sizeof(exe) - 1);
+        if (n > 0) {
+            exe[n] = '\0';
+            running = (strstr(exe, "/usr/bin/launcher") != NULL ||
+                       strstr(exe, XWEBD_LAUNCHER_BIN) != NULL);
+        }
+    }
     int level = zb_log_level_load(ZB_LAUNCHER_LOG_LEVEL_CONF, ZB_LL_DEFAULT);
-    char buf[256];
+    char buf[320];
     snprintf(buf, sizeof(buf),
-             "{\"installed\":%s,\"version\":\"%s\",\"log_level\":\"%s\",\"size\":%ld,\"pending\":%s,\"path\":\"" XWEBD_BASE_DIR "/launcher_new\"}",
-             installed ? "true" : "false", ver[0] ? ver : "unknown",
-             zb_log_level_name(level), installed ? (long)st.st_size : 0L,
-             pending ? "true" : "false");
+             "{\"installed\":%s,\"running\":%s,\"pid\":%d,\"version\":\"%s\",\"log_level\":\"%s\",\"size\":%ld,\"pending\":%s,\"backup\":%s,\"path\":\"%s\"}",
+             installed ? "true" : "false", running ? "true" : "false", (int)pid,
+             ver[0] ? ver : "unknown", zb_log_level_name(level),
+             installed ? (long)st.st_size : 0L,
+             pending ? "true" : "false", backup ? "true" : "false",
+             XWEBD_LAUNCHER_BIN);
     return send_json(fd, 200, buf);
 }
 
@@ -2221,9 +2248,21 @@ static int handle_get_assistant_diag(int fd, const char *body, const char *query
     return send_json(fd, 200, "{\"ok_count\":0,\"fail_count\":1,\"total\":1,\"summary\":\"诊断信息不可用\",\"items\":[{\"name\":\"诊断\",\"ok\":false,\"message\":\"无法读取诊断信息\"}]}");
 }
 
-/* 启动器无线更新：校验上传的 ELF 二进制 → 备份旧版 → 原子替换 launcher_new → 重启生效 */
-static int handle_post_launcher_update(int fd, const char *body, const char *query) {
-    char src_path[PATH_MAX] = XWEBD_BASE_DIR "/launcher_new.new";
+/* 写启动器命令文件（对齐 send_sair_cmd） */
+static int send_launcher_cmd(const char *cmd_json, int cmd_len) {
+    char tmp_path[] = "/tmp/launcher_cmd.json.tmp";
+    int tfd = open(tmp_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (tfd < 0) return -1;
+    if (write(tfd, cmd_json, cmd_len) != cmd_len) { close(tfd); unlink(tmp_path); return -1; }
+    close(tfd);
+    if (rename(tmp_path, XWEBD_LAUNCHER_CMD) != 0) { unlink(tmp_path); return -1; }
+    return 0;
+}
+
+/* 启动器升级：校验 launcher_new → 备份 launcher→launcher_backup → 替换 launcher → 重新 bind
+ * → 热更新(cmd.json+SIGUSR1+execv，PID 不变、不重启设备) 或冷更新(reboot)；与 /api/assistant/upgrade 对齐 */
+static int launcher_upgrade_common(int fd, const char *body, int default_hot) {
+    char src_path[PATH_MAX] = XWEBD_LAUNCHER_PENDING;
     char path_val[PATH_MAX] = "";
     if (body && *body && parse_json_str(body, "path", path_val, sizeof(path_val)) == 0 && path_val[0]) {
         char resolved[PATH_MAX];
@@ -2233,7 +2272,7 @@ static int handle_post_launcher_update(int fd, const char *body, const char *que
     }
 
     int sfd = open(src_path, O_RDONLY);
-    if (sfd < 0) return send_error(fd, 404, "launcher_new.new not found, upload first");
+    if (sfd < 0) return send_error(fd, 404, "launcher_new not found, upload first");
     unsigned char magic[4];
     struct stat st;
     int ok = (read(sfd, magic, 4) == 4 &&
@@ -2242,24 +2281,85 @@ static int handle_post_launcher_update(int fd, const char *body, const char *que
     close(sfd);
     if (!ok) return send_error(fd, 400, "Invalid launcher binary (ELF header check failed)");
 
-    const char *cur = XWEBD_BASE_DIR "/launcher_new";
-    const char *bak = XWEBD_BASE_DIR "/launcher_new.bak";
-    unlink(bak);
-    if (access(cur, F_OK) == 0 && rename(cur, bak) != 0)
-        return send_error(fd, 500, "Cannot backup current launcher");
-    if (rename(src_path, cur) != 0) {
-        if (access(bak, F_OK) == 0) rename(bak, cur);
-        return send_error(fd, 500, "Cannot replace launcher_new, restored backup");
+    int want_hot = default_hot;
+    if (body && *body) {
+        char method[16] = "";
+        if (parse_json_str(body, "method", method, sizeof(method)) == 0) {
+            if (strcmp(method, "cold") == 0) want_hot = 0;
+            else if (strcmp(method, "hot") == 0) want_hot = 1;
+        }
     }
-    chmod(cur, 0755);
 
-    XLOG_I(TAG, "启动器无线更新: 已替换 %s (备份 %s), 重启设备生效", cur, bak);
+    /* 替换前识别运行中的自定义 launcher（与 sair_custom 判定对齐） */
+    pid_t launcher_pid = find_pid_by_name("launcher");
+    int launcher_custom = 0;
+    if (launcher_pid > 0) {
+        char exe_path[256] = "", link[64];
+        snprintf(link, sizeof(link), "/proc/%d/exe", launcher_pid);
+        int n = readlink(link, exe_path, sizeof(exe_path) - 1);
+        if (n > 0) {
+            exe_path[n] = '\0';
+            launcher_custom = (strstr(exe_path, "/usr/bin/launcher") != NULL ||
+                               strstr(exe_path, XWEBD_LAUNCHER_BIN) != NULL);
+        }
+    }
+
+    unlink(XWEBD_LAUNCHER_BACKUP);
+    if (access(XWEBD_LAUNCHER_BIN, F_OK) == 0 &&
+        rename(XWEBD_LAUNCHER_BIN, XWEBD_LAUNCHER_BACKUP) != 0)
+        return send_error(fd, 500, "Cannot backup current launcher");
+    if (rename(src_path, XWEBD_LAUNCHER_BIN) != 0) {
+        if (access(XWEBD_LAUNCHER_BACKUP, F_OK) == 0)
+            rename(XWEBD_LAUNCHER_BACKUP, XWEBD_LAUNCHER_BIN);
+        return send_error(fd, 500, "Cannot replace launcher, restored backup");
+    }
+    chmod(XWEBD_LAUNCHER_BIN, 0755);
+
+    /* 叠加 bind 覆盖 /usr/bin/launcher 的旧 mount（PITFALLS §4.3：rename 会换 inode，
+     * 不重新 bind 则 resp/manager 重拉仍是旧程序；叠加 bind 期间旧 inode 仍由旧进程持有） */
+    char bind_cmd[256];
+    snprintf(bind_cmd, sizeof(bind_cmd), "mount --bind %s /usr/bin/launcher 2>/dev/null",
+             XWEBD_LAUNCHER_BIN);
+    if (system(bind_cmd) != 0) {
+        XLOG_E(TAG, "启动器重新 bind 失败, 尝试恢复备份");
+        unlink(XWEBD_LAUNCHER_BIN);
+        if (access(XWEBD_LAUNCHER_BACKUP, F_OK) == 0)
+            rename(XWEBD_LAUNCHER_BACKUP, XWEBD_LAUNCHER_BIN);
+        return send_error(fd, 500, "Cannot rebind launcher, restored backup");
+    }
+
+    if (want_hot && launcher_pid > 0 && launcher_custom) {
+        char mark[32];
+        snprintf(mark, sizeof(mark), "%d", (int)launcher_pid);
+        int mfd = open(XWEBD_LAUNCHER_HOT_MARK, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (mfd >= 0) { (void)write(mfd, mark, strlen(mark)); close(mfd); }
+        const char *cmd = "{\"cmd\":\"upgrade\"}";
+        if (send_launcher_cmd(cmd, (int)strlen(cmd)) == 0) {
+            XLOG_I(TAG, "启动器热更新: 已替换二进制并重新 bind, 通过cmd.json+SIGUSR1通知pid %d",
+                   (int)launcher_pid);
+            kill(launcher_pid, SIGUSR1);
+            return send_json(fd, 200, "{\"ok\":true,\"method\":\"hot_update\"}");
+        }
+        unlink(XWEBD_LAUNCHER_HOT_MARK);
+    }
+
+    XLOG_I(TAG, "启动器冷更新: 已替换二进制并重新 bind, 重启设备生效");
     send_json(fd, 200, "{\"ok\":true,\"method\":\"cold_update\"}");
     fsync(fd);
     usleep(100000);
     sync();
     reboot(RB_AUTOBOOT);
     return 0;
+}
+
+/* 新版接口：默认热更新（对齐 /api/assistant/upgrade，可传 method=cold） */
+static int handle_post_launcher_upgrade(int fd, const char *body, const char *query) {
+    return launcher_upgrade_common(fd, body, 1);
+}
+
+/* 旧接口兼容别名：默认冷更新（历史 /api/launcher/update 语义），亦支持 method=hot */
+static int handle_post_launcher_update(int fd, const char *body, const char *query) {
+    return launcher_upgrade_common(fd, body, 0);
 }
 
 /* ===== 路由表 ===== */
@@ -2324,6 +2424,7 @@ static const route_t g_routes[] = {
     {"POST",   "/api/assistant/uninstall",   handle_post_assistant_uninstall},
     {"POST",   "/api/assistant/logs/clear",  handle_post_assistant_logs_clear},
     {"POST",   "/api/self-update",           handle_post_self_update},
+    {"POST",   "/api/launcher/upgrade",      handle_post_launcher_upgrade},
     {"POST",   "/api/launcher/update",       handle_post_launcher_update},
     /* 插件管理(B0 框架, 见 plugin_gateway.c) */
     {"GET",    "/api/plugins",              xwplug_handle_list},

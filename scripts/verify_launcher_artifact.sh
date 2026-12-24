@@ -41,6 +41,18 @@ else
     exit 1
 fi
 
+# 版本头文件（与 assistant/xwebd 一致，由 .version + git 元数据生成）
+VERSION_H="$ARTIFACT_DIR/version.h"
+if [ -f "$VERSION_H" ]; then
+    if grep -q 'LAUNCHER_VERSION' "$VERSION_H"; then
+        ok "version.h 存在: $(cat "$VERSION_H")"
+    else
+        bad "version.h 缺少 LAUNCHER_VERSION 宏"
+    fi
+else
+    info "version.h 不存在（旧产物可忽略）"
+fi
+
 # ---- 2. ELF 架构 / ABI ----
 echo ""
 echo "[2/5] ELF 架构 / ABI（必须 ARM EABI soft-float）"

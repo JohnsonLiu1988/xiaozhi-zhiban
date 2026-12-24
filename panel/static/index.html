@@ -613,7 +613,7 @@
             </div>
           <section class="card" id="deployLauncherSection">
             <div class="card-header"><h2>启动器部署</h2><div class="card-actions"><span id="deployLauncherVersion" class="badge">--</span></div></div>
-            <div class="deploy-info" id="launcherDeployInfo" style="font-size:12px;color:var(--text-muted,#889)">上传新的 launcher_new 二进制：校验 ELF 头 → 备份当前版本为 launcher_new.bak → 替换并重启生效。连续 3 次启动异常将自动回退原厂。</div>
+            <div class="deploy-info" id="launcherDeployInfo" style="font-size:12px;color:var(--text-muted,#889)">上传新的 launcher_new 二进制：校验 ELF 头 → 备份当前版本为 launcher_backup → 替换并重新 bind → 热更新（不重启设备，PID 不变）。连续 3 次启动异常将自动回退原厂。</div>
             <div class="btn-row-even" style="margin-top:12px">
               <button class="btn btn-primary" onclick="launcherUpdatePick()">选择文件并更新</button>
               <button class="btn btn-ghost" onclick="refreshLauncherStatus()">刷新状态</button>
@@ -761,7 +761,7 @@
           <li><strong>概览</strong> — 连接设备、型号/CPU/内存/磁盘等系统信息、音量滑条、重启/关机/清理垃圾、三路服务状态摘要与模块快捷入口。清理垃圾会清空日志文件、旧版本备份与临时文件，不删程序本体</li>
           <li><strong>设置</strong> — 三路服务配置并列：面板内核（xwebd 日志级别、上传大小限制、Telnet 开关）、启动器（launcher_stub 版本与日志级别）、语音助手（见下方「语音助手配置」）</li>
           <li><strong>日志</strong> — 仅设备侧三路日志：面板内核（xwebd）、语音助手（sair）、启动器（launcher_stub）。支持关键词搜索（空格分隔多词、命中高亮）、日志源范围限定、级别过滤、自动刷新、清屏与清理；不展示电脑端面板日志</li>
-          <li><strong>部署</strong> — 三路二进制更新：面板内核更新/重启/卸载、语音助手部署/热更新/冷更新/卸载、启动器上传 ELF 校验备份后冷更新</li>
+          <li><strong>部署</strong> — 三路二进制更新：面板内核更新/重启/卸载、语音助手部署/热更新/冷更新/卸载、启动器上传 launcher_new 校验 ELF 后热更新（不重启设备，PID 不变）</li>
           <li><strong>插件</strong> — 设备上的独立进程插件与助手环境自检。「安装插件」自动列出本项目已构建的插件包及其说明，勾选即可安装；电池详情、灯控、USB 模式等插件功能都显示在对应插件条目内</li>
           <li><strong>系统</strong> — 进程管理（核心进程受保护，可选进程可启停）与文件管理（浏览/上传/下载/删除，系统文件受保护）</li>
         </ul>

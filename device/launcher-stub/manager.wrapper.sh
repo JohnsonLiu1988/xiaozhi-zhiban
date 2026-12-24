@@ -53,8 +53,12 @@ touch "$B_HAPPEN"
 ( sleep 4 && touch "$B_ALIVE" ) >/dev/null 2>&1 &
 
 # ===== S1 injection point =====
-if [ -x "$UPG/launcher_new" ]; then
-    mount --bind "$UPG/launcher_new" /usr/bin/launcher && echo "S1 bind launcher OK" >> "$LOG" || echo "S1 bind launcher FAILED" >> "$LOG"
+# T5.39: 路径与语音助手对齐 —— /var/upgrade/launcher(运行) / launcher_new(待更新包) / launcher_backup(备份)
+# 兼容旧部署：仅当 launcher 尚不存在时回退到旧 launcher_new，迁移完成后 launcher_new 只作待更新包
+LAUNCHER_BIN="$UPG/launcher"
+[ -x "$LAUNCHER_BIN" ] || LAUNCHER_BIN="$UPG/launcher_new"
+if [ -x "$LAUNCHER_BIN" ]; then
+    mount --bind "$LAUNCHER_BIN" /usr/bin/launcher && echo "S1 bind launcher OK ($LAUNCHER_BIN)" >> "$LOG" || echo "S1 bind launcher FAILED" >> "$LOG"
 fi
 # ===== S2 injection point =====
 if [ -f "$UPG/manager_patched" ]; then

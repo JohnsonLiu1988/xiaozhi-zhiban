@@ -776,10 +776,18 @@ def _api_launcher_status(handler, xwebd, body, query):
     return xwebd._request("GET", "/api/launcher/status")
 
 
+@_api_route("POST", "/api/launcher/upgrade")
+@_requires_xwebd
+def _api_launcher_upgrade(handler, xwebd, body, query):
+    """启动器热/冷更新（对齐 /api/assistant/upgrade，默认 hot，可传 method=cold）"""
+    logger.warning("启动器无线升级: body=%s", body)
+    return xwebd._request("POST", "/api/launcher/upgrade", data=body or {})
+
+
 @_api_route("POST", "/api/launcher/update")
 @_requires_xwebd
 def _api_launcher_update(handler, xwebd, body, query):
-    logger.warning("启动器无线更新: body=%s", body)
+    logger.warning("启动器无线更新(兼容入口): body=%s", body)
     return xwebd._request("POST", "/api/launcher/update", data=body or {})
 
 

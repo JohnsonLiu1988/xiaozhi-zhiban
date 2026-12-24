@@ -1,12 +1,13 @@
 name: release
 
-# 推送 assistant-vX.Y.Z / xwebd-vX.Y.Z tag 时触发：
+# 推送 assistant-vX.Y.Z / xwebd-vX.Y.Z / launcher-vX.Y.Z tag 时触发：
 # 从 tag 检出源码编译 -> 校验 version.h -> 用 CHANGELOG 条目创建 GitHub Release
 on:
   push:
     tags:
       - "assistant-v[0-9]*"
       - "xwebd-v[0-9]*"
+      - "launcher-v[0-9]*"
 
 permissions:
   contents: write
@@ -46,10 +47,25 @@ jobs:
           cd arm-buildroot-linux-uclibcgnueabi_sdk-buildroot
           bash ./relocate-sdk.sh
 
+      - name: 准备 launcher stub 链接库
+        if: steps.tag.outputs.module == 'launcher'
+        env:
+          DEVICE_LIBS_MAIN_B64: ${{ secrets.DEVICE_LIBS_MAIN_B64 }}
+          DEVICE_LIBS_AUX_B64: ${{ secrets.DEVICE_LIBS_AUX_B64 }}
+        run: |
+          [ -n "$DEVICE_LIBS_MAIN_B64" ] && [ -n "$DEVICE_LIBS_AUX_B64" ] || { echo "::error::缺少 launcher 链接库 secrets"; exit 1; }
+          mkdir -p device/launcher-stub/libs
+          printf '%s' "$DEVICE_LIBS_MAIN_B64" | base64 -d | tar -xJ -C device/launcher-stub/libs
+          printf '%s' "$DEVICE_LIBS_AUX_B64"  | base64 -d | tar -xJ -C device/launcher-stub/libs
+
       - name: 编译发布产物
         run: |
           if [ "${{ steps.tag.outputs.module }}" = "assistant" ]; then
             bash device/assistant/build.sh
+          elif [ "${{ steps.tag.outputs.module }}" = "launcher" ]; then
+            SDK_PATH="$PWD/toolchain/arm-buildroot-linux-uclibcgnueabi_sdk-buildroot" \
+            LIB_DIR="$PWD/device/launcher-stub/libs" \
+              bash device/launcher-stub/build.sh
           else
             bash device/xwebd/build.sh
             bash device/xwebd/build_plugins.sh
@@ -62,6 +78,9 @@ jobs:
           if [ "${{ steps.tag.outputs.module }}" = "assistant" ]; then
             header="device/assistant/build/version.h"
             macro="XIAOZHI_VERSION"
+          elif [ "${{ steps.tag.outputs.module }}" = "launcher" ]; then
+            header="device/launcher-stub/build/version.h"
+            macro="LAUNCHER_VERSION"
           else
             header="device/xwebd/build/version.h"
             macro="XWEBD_VERSION"
@@ -84,6 +103,8 @@ jobs:
         run: |
           if [ "${{ steps.tag.outputs.module }}" = "assistant" ]; then
             files=(device/assistant/build/sair device/assistant/build/version.h)
+          elif [ "${{ steps.tag.outputs.module }}" = "launcher" ]; then
+            files=(device/launcher-stub/build/launcher_new device/launcher-stub/build/version.h)
           else
             files=(device/xwebd/build/xwebd device/xwebd/build/version.h)
             shopt -s nullglob

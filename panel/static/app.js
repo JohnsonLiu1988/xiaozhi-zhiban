@@ -1778,8 +1778,8 @@ async function refreshLauncherStatus() {
     var info = $('launcherDeployInfo');
     if (info) {
         info.textContent = d.pending
-            ? '检测到待生效升级包 /var/upgrade/launcher_new.new，点击「选择文件并更新」可重新校验并应用。'
-            : '上传新的 launcher_new 二进制：校验 ELF 头 → 备份当前版本为 launcher_new.bak → 替换并重启生效。连续 3 次启动异常将自动回退原厂。';
+            ? '检测到待生效升级包 /var/upgrade/launcher_new，点击「选择文件并更新」可重新校验并应用。'
+            : '上传新的 launcher_new 二进制：校验 ELF 头 → 备份当前版本为 launcher_backup → 替换并重新 bind → 热更新（不重启设备，PID 不变）。连续 3 次启动异常将自动回退原厂。';
     }
 }
 
@@ -1817,32 +1817,59 @@ function launcherUpdatePick() {
 async function doLauncherUpdate(input) {
     var file = input.files && input.files[0];
     if (!file) return;
-    if (!await showConfirm('确定上传并更新启动器？将校验 ELF 头、备份当前版本并重启设备。', {icon: '🚀'})) {
+    if (!await showConfirm('确定上传并热更新启动器？将校验 ELF 头、备份当前版本为 launcher_backup 并原地替换；不重启设备，PID 不变。', {icon: '🚀'})) {
         input.value = '';
         return;
     }
-    toast('上传启动器二进制中...', 'info');
-    var fd = new FormData();
-    fd.append('file', file, 'launcher_new.new');
+    S.busy = true;
     try {
+        var before = await api('/api/launcher/status');
+        var beforeData = before.data || before;
+        var oldVersion = beforeData.version || '';
+        toast('上传 launcher_new 中...', 'info');
+        var fd = new FormData();
+        fd.append('file', file, 'launcher_new');
         var ur = await fetch('/api/files/upload?path=' + encodeURIComponent('/var/upgrade'), { method: 'POST', body: fd });
         var ud = await ur.json();
-        if (!ud.ok) { toast('上传失败: ' + (ud.error || '未知错误'), 'error'); input.value = ''; return; }
-        var r = await api('/api/launcher/update', {
+        if (!ud.ok) { toast('上传失败: ' + (ud.error || '未知错误'), 'error'); return; }
+        var r = await api('/api/launcher/upgrade', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: '{}',
+            body: JSON.stringify({ method: 'hot' }),
         });
         if (r.ok || !r.error) {
-            toast('启动器已更新，设备正在重启...', 'success');
-            wirelessWaitForReconnect();
+            var method = r.method || (r.data && r.data.method) || 'hot_update';
+            if (method !== 'hot_update') {
+                toast('启动器已更新，设备正在重启...', 'success');
+                wirelessWaitForReconnect();
+                return;
+            }
+            toast('热更新指令已发送，等待启动器重启...', 'info');
+            var success = false;
+            for (var i = 0; i < 12; i++) {
+                await new Promise(function(resolve) { setTimeout(resolve, 1000); });
+                try {
+                    var sr = await api('/api/launcher/status');
+                    var sd = sr.data || sr;
+                    if (!sd.error && sd.running && sd.version && sd.version !== oldVersion) {
+                        success = true;
+                        toast('启动器热更新成功！版本 ' + oldVersion + ' → ' + sd.version +
+                              '（PID ' + (sd.pid || '?') + '，未重启设备）', 'success');
+                        break;
+                    }
+                } catch (e) {}
+            }
+            if (!success) toast('热更新已触发，请刷新状态确认', 'info');
+            refreshLauncherStatus();
         } else {
             toast('更新失败: ' + (r.error || '未知错误'), 'error');
         }
     } catch (e) {
         toast('更新异常: ' + (e && e.message || e), 'error');
+    } finally {
+        S.busy = false;
+        input.value = '';
     }
-    input.value = '';
 }
 
 /* ==================== xwebd 服务与功能（原服务状态卡拆解并入各卡） ====================

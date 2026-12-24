@@ -51,10 +51,19 @@
 #define XWEBD_SAIR_BIN       "/var/upgrade/sair"         /* 助手程序(sair)二进制文件路径(sair为Assistant的二进制文件名，平台约束不可改名) */
 #define XWEBD_SAIR_BACKUP    "/var/upgrade/sair_backup"  /* 助手程序(sair)备份文件路径 */
 
+/* 启动器路径（T5.39：与语音助手命名/路径/热更新逻辑对齐） */
+#define XWEBD_LAUNCHER_BIN       "/var/upgrade/launcher"             /* 运行二进制（bind 到 /usr/bin/launcher，对齐 sair） */
+#define XWEBD_LAUNCHER_PENDING   "/var/upgrade/launcher_new"         /* 待更新包（对齐 sair_new） */
+#define XWEBD_LAUNCHER_BACKUP    "/var/upgrade/launcher_backup"      /* 旧版备份（对齐 sair_backup） */
+#define XWEBD_LAUNCHER_VER       "/var/upgrade/.launcher_version"    /* 版本标记（对齐 .xiaozhi_version） */
+#define XWEBD_LAUNCHER_STATUS    "/tmp/launcher_status.json"         /* 运行状态/版本（对齐 /tmp/sair_status.json） */
+#define XWEBD_LAUNCHER_CMD       "/tmp/launcher_cmd.json"            /* 热更新命令（对齐 /tmp/sair_cmd.json） */
+#define XWEBD_LAUNCHER_HOT_MARK  "/var/upgrade/.launcher_hot_update" /* 热更新启动 PID 标记 */
+
 /* 受保护文件列表: 这些文件禁止通过API删除，以\0分隔 */
-#define XWEBD_PROTECT_FILES  "xwebd\0sair\0sair_backup\0launcher_new\0launcher_new.bak\0boot_watchdog.sh\0test.sh\0test.sh.new\0xiaozhi.log\0xwebd_persist.conf\0.launcher_log_level\0.sair_log_level\0"
+#define XWEBD_PROTECT_FILES  "xwebd\0sair\0sair_backup\0launcher\0launcher_backup\0launcher_new\0launcher_new.bak\0boot_watchdog.sh\0test.sh\0test.sh.new\0xiaozhi.log\0xwebd_persist.conf\0.launcher_log_level\0.sair_log_level\0"
 /* 清理时截断(清空内容)而非删除的文件列表，以\0分隔 */
 /* 清理时直接删除的文件名模式列表，以\0分隔 */
-#define XWEBD_CLEANUP_PATTERNS "sair_new\0.upload_pid\0.api_token\0"
+#define XWEBD_CLEANUP_PATTERNS "sair_new\0launcher_new\0.upload_pid\0.api_token\0"
 
 #endif

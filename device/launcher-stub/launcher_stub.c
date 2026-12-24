@@ -28,6 +28,7 @@
 #include "dash_assets.h"
 #include "zb_log_paths.h"
 #include "zb_log_level.h"
+#include "version.h" /* LAUNCHER_VERSION: 由 .version + git 元数据生成，与 assistant/xwebd 一致 */
 
 extern int applib_register_app(const char *appname);
 extern int applib_unregister_app(const char *appname);
@@ -52,13 +53,125 @@ extern int applib_unregister_app(const char *appname);
 #define BG_DIR      RES_ROOT "/background"
 #define BG_DIR_OLD  "/var/upgrade/background"
 #define STUB_LOG_PATH RES_ROOT "/logs/launcher_stub.log"
-#define STUB_VERSION "2.3.54"
-#define DASH_SHOW_SUBTITLE 0 /* 卡片式 dashboard 暂隐藏语音助手播报字幕；改 1 恢复居中字幕胶囊 */ /* 固定版本号：启动时写入 /var/upgrade/.launcher_version，面板据此校验部署 */
+#define DASH_SHOW_SUBTITLE 0 /* 卡片式 dashboard 暂隐藏语音助手播报字幕；改 1 恢复居中字幕胶囊 */
+/* 版本路径与语音助手对齐：
+ *   /var/upgrade/.launcher_version  版本标记（对齐 .xiaozhi_version）
+ *   /var/upgrade/launcher           运行二进制（bind 到 /usr/bin/launcher，对齐 sair）
+ *   /var/upgrade/launcher_new       待更新包（对齐 sair_new）
+ *   /var/upgrade/launcher_backup    旧版备份（对齐 sair_backup）
+ *   /tmp/launcher_cmd.json          热更新命令（对齐 /tmp/sair_cmd.json）
+ *   /tmp/launcher_status.json       运行状态/版本（对齐 /tmp/sair_status.json）
+ */
 
 static int g_pan_warned = 0;
 
 static volatile sig_atomic_t g_run = 1;
 static void on_term(int sig) { (void)sig; g_run = 0; }
+
+/* T5.39: 热更新信号与命令通道，与语音助手一致（cmd.json + SIGUSR1 + execv，PID 不变） */
+static struct sigaction g_old_sigusr1_sa;
+static volatile sig_atomic_t g_hot_update_pending = 0;
+
+static void sigusr1_handler(int sig)
+{
+    g_hot_update_pending = 1;
+    /* applib 自身使用 SIGUSR1 驱动定时器，必须链式调用旧处理器 */
+    if (g_old_sigusr1_sa.sa_handler &&
+        g_old_sigusr1_sa.sa_handler != SIG_IGN &&
+        g_old_sigusr1_sa.sa_handler != SIG_DFL)
+        g_old_sigusr1_sa.sa_handler(sig);
+}
+
+static void stub_install_sigusr1(void)
+{
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sigemptyset(&sa.sa_mask);
+    sa.sa_handler = sigusr1_handler;
+    sa.sa_flags = 0; /* 不设 SA_RESTART，避免阻塞在 get_msg 时无法及时响应 */
+    sigaction(SIGUSR1, &sa, &g_old_sigusr1_sa);
+    sigset_t set;
+    sigemptyset(&set);
+    sigaddset(&set, SIGUSR1);
+    sigprocmask(SIG_UNBLOCK, &set, NULL);
+}
+
+/* 读取 /tmp/launcher_cmd.json，仅当 cmd=upgrade 时执行 execv 自替换 */
+static void do_launcher_hot_update(void)
+{
+    const char *bin = "/var/upgrade/launcher";
+    char cmd_buf[256] = {0};
+    int fd = open("/tmp/launcher_cmd.json", O_RDONLY);
+    if (fd >= 0) {
+        ssize_t n = read(fd, cmd_buf, sizeof(cmd_buf) - 1);
+        close(fd);
+        if (n > 0) cmd_buf[n] = '\0';
+    }
+    if (!strstr(cmd_buf, "upgrade")) {
+        LOG_W("hot update: no upgrade cmd in /tmp/launcher_cmd.json, ignored");
+        return;
+    }
+    if (access(bin, X_OK) != 0) {
+        LOG_E("hot update: %s not executable, ignored", bin);
+        return;
+    }
+    unlink("/tmp/launcher_cmd.json");
+    unlink("/tmp/launcher_status.json");
+    LOG_I("hot update: execv %s pid=%d ver=%s", bin, (int)getpid(), LAUNCHER_VERSION);
+
+    g_run = 0;
+    usleep(60000); /* 等 UI 线程退出，避免写 fb 竞态 */
+    int max_fd = sysconf(_SC_OPEN_MAX);
+    if (max_fd > 4096) max_fd = 4096;
+    for (int i = 3; i < max_fd; i++) close(i);
+
+    char *new_argv[] = { (char *)bin, NULL };
+    execv(bin, new_argv);
+    LOG_E("hot update: execv failed (%s)", strerror(errno));
+    _exit(1);
+}
+
+/* 写运行状态文件，供 xwebd /api/launcher/status 读取（对齐 /tmp/sair_status.json） */
+static void launcher_write_status(int hot)
+{
+    int fd = open("/tmp/launcher_status.json", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) return;
+    char buf[192];
+    int n = snprintf(buf, sizeof(buf), "{\"version\":\"%s\",\"pid\":%d,\"hot_update\":%s}\n",
+                     LAUNCHER_VERSION, (int)getpid(), hot ? "true" : "false");
+    if (n > 0) (void)write(fd, buf, (size_t)n);
+    close(fd);
+}
+
+/* 启动版本标记与版本变更日志清理（对齐 sair main.c 的 .xiaozhi_version 处理） */
+static void launcher_version_init(int hot)
+{
+    const char *ver_file = "/var/upgrade/.launcher_version";
+    char old_ver[64] = {0};
+    FILE *fp = fopen(ver_file, "r");
+    if (fp) {
+        if (fgets(old_ver, sizeof(old_ver), fp)) {
+            int len = (int)strlen(old_ver);
+            while (len > 0 && (old_ver[len - 1] == '\n' || old_ver[len - 1] == '\r'))
+                old_ver[--len] = '\0';
+        }
+        fclose(fp);
+    }
+    if (strcmp(old_ver, LAUNCHER_VERSION) != 0) {
+        int lfd = open(STUB_LOG_PATH, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (lfd >= 0) close(lfd);
+        LOG_I("version changed %s -> %s, old log cleared",
+              old_ver[0] ? old_ver : "(none)", LAUNCHER_VERSION);
+        fp = fopen(ver_file, "w");
+        if (fp) {
+            fprintf(fp, "%s\n", LAUNCHER_VERSION);
+            fclose(fp);
+        }
+    } else if (hot) {
+        LOG_I("hot update boot: version unchanged %s", LAUNCHER_VERSION);
+    }
+    launcher_write_status(hot);
+}
 
 /* 统一日志级别（默认 ERROR），支持 /var/upgrade/.launcher_log_level 热重载 */
 static int g_stub_log_level = ZB_LL_DEFAULT;
@@ -3211,9 +3324,11 @@ static void settings_draw(void)
         if (read_trim("/var/upgrade/.launcher_version", vlab, sizeof(vlab)) <= 0) snprintf(vlab, sizeof(vlab), "?");
         if (read_trim("/var/upgrade/.xiaozhi_version", vv, sizeof(vv)) <= 0) snprintf(vv, sizeof(vv), "?");
         dash_text(ox + 70, 384, "关于本机", INK, 0);
-        snprintf(line, sizeof(line), "launcher %s", vlab);
+        char *lplus = strchr(vlab, '+'); /* 去掉 git hash 后缀，避免长版本号溢出卡片 */
+        if (lplus) *lplus = 0;
+        snprintf(line, sizeof(line), "launcher %.18s", vlab);
         dash_tiny_text(ox + 70, 412, line, MUTED);
-        char *plus = strchr(vv, '+'); /* 去掉 git hash 后缀，避免长版本号溢出卡片 */
+        char *plus = strchr(vv, '+');
         if (plus) *plus = 0;
         snprintf(line, sizeof(line), "sair %.18s", vv);
         dash_tiny_text(ox + 70, 430, line, MUTED);
@@ -7030,19 +7145,29 @@ int main(int argc, char **argv)
     if (!name || !name[0]) name = "launcher";
     stub_log_level_reload();
 
-    /* 固定版本标记：供面板展示与部署后校验（老版本无此文件，回滚后显示未知） */
+    /* 热更新启动识别：xwebd 在执行 execv 前写入目标 PID（与 sair 的 app_running_list 判定等价） */
+    int hot_update = 0;
     {
-        int vfd = open("/var/upgrade/.launcher_version", O_WRONLY | O_CREAT | O_TRUNC, 0644);
-        if (vfd >= 0) {
-            write(vfd, STUB_VERSION "\n", (size_t)strlen(STUB_VERSION) + 1);
-            close(vfd);
+        char mark[32] = {0};
+        int mfd = open("/var/upgrade/.launcher_hot_update", O_RDONLY);
+        if (mfd >= 0) {
+            ssize_t n = read(mfd, mark, sizeof(mark) - 1);
+            close(mfd);
+            if (n > 0) mark[n] = '\0';
+            char expected[32];
+            snprintf(expected, sizeof(expected), "%d", (int)getpid());
+            hot_update = (strncmp(mark, expected, sizeof(expected) - 1) == 0);
+            unlink("/var/upgrade/.launcher_hot_update");
         }
     }
+    /* 版本标记 + 状态文件（对齐 sair 的 .xiaozhi_version / sair_status.json） */
+    launcher_version_init(hot_update);
     /* T5.34: 内核 RTC 存北京时间，TZ=UTC0 避免 libc 再做 +8h 偏移（与 zhiban-ui 一致） */
     setenv("TZ", "UTC0", 1);
     tzset();
     srand((unsigned)time(NULL) ^ ((unsigned)getpid() << 8));
-    LOG_I("boot pid=%d ver=%s argc=%d name=%s argv0=%s", (int)getpid(), STUB_VERSION, argc, name, argc > 0 ? argv[0] : "(null)");
+    LOG_I("boot pid=%d ver=%s hot=%d argc=%d name=%s argv0=%s",
+          (int)getpid(), LAUNCHER_VERSION, hot_update, argc, name, argc > 0 ? argv[0] : "(null)");
     mkdir("/dev/mqueue", 0755);
     mount("none", "/dev/mqueue", "mqueue", 0, NULL);
 
@@ -7050,6 +7175,7 @@ int main(int argc, char **argv)
     signal(SIGINT, on_term);
     signal(SIGHUP, SIG_IGN);
     signal(SIGPIPE, SIG_IGN);
+    stub_install_sigusr1(); /* applib_init 前先装，applib_init 后会再装一次并链式保留其 timer 处理器 */
 
     /* T5.35: /mnt/udisk 由原厂 manager 异步挂载，启动早期可能尚未就绪；
      * 最多等 3s 让资源目录可见，避免在旧副本清理后误判资源缺失。 */
@@ -7093,15 +7219,23 @@ int main(int argc, char **argv)
 
     int ret = applib_init(argc, argv);
     LOG_I("applib_init(argc=%d argv0=%s)=%d errno=%d", argc, argc > 0 ? argv[0] : "(null)", ret, errno);
+    stub_install_sigusr1(); /* applib_init 可能覆盖 SIGUSR1，重注册并链式调用旧处理器 */
     if (!ret) {
         LOG_E("applib_init failed, stay alive without applib");
-        while (g_run) sleep(1);
+        while (g_run) {
+            if (g_hot_update_pending) { g_hot_update_pending = 0; do_launcher_hot_update(); }
+            sleep(1);
+        }
         return 0;
     }
     fx_boot_start(); /* T5.8: 开机问候语音（applib 就绪后起播） */
 
     unsigned char buf[2048];
     while (g_run) {
+        if (g_hot_update_pending) {
+            g_hot_update_pending = 0;
+            do_launcher_hot_update();
+        }
         int n = get_msg(buf);
         if (n > 0) {
             /* get_msg 返回 1=收到消息（非长度），buf 有效载荷 1032 字节 */
