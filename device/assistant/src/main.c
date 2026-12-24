@@ -162,6 +162,10 @@ static uint64_t g_last_end_evt_ms = 0;
 /* 唤醒广播(0x235)专用时间戳: msg_server 收到后契约性回发 AI_STOP(0x3EC),
  * 打断场景该回环杀死刚建立的新会话, AI_STOP 处理器以此时间戳开窗忽略 */
 static uint64_t g_last_awake_bcast_ms = 0;
+/* 0x39 顶部触摸键连续消息防抖: 手指停留/触摸区抖动会连续广播 0x39,
+ * 会话态下无防抖会立刻 toggle 关闭刚建立的会话, 随后的唤醒又落在冷却窗内,
+ * 表现为"语音助手失效". 唤醒后 1s 内或上次关闭后 1.5s 内忽略重复关闭. */
+static uint64_t g_last_039_close_ms = 0;
 static uint64_t get_time_ms(void); /* 前向声明: 定义在下方, 本包装需先用 */
 
 static int sair_broadcast(void *msg)
@@ -1916,6 +1920,14 @@ static void proc_sys_msg(void *msg_ptr)
         xiaozhi_state_t cur_039 = state_machine_get_state(&g_app.sm);
         if (cur_039 == kStateListening || cur_039 == kStateConnecting || cur_039 == kStateSpeaking)
         {
+            uint64_t now_close = get_time_ms();
+            if (now_close - g_app.last_button_wakeup_ms < 1000 ||
+                now_close - g_last_039_close_ms < 1500)
+            {
+                PLOG_D("IPC", "唤醒按钮 0x39: 防抖忽略(唤醒后<1s或关闭<1.5s)");
+                break;
+            }
+            g_last_039_close_ms = now_close;
             PLOG_I("IPC", "唤醒按钮 0x39: 当前 %s, 关闭会话", state_machine_get_state_name(cur_039));
             g_app.pending_key_top_close = 1;
             if (g_app.self_pipe[1] >= 0)
