@@ -6855,7 +6855,8 @@ static void fx_draw_charge_overlay(void)
 static int charge_state_poll(int key_evt, int ticks, int *active_out)
 {
     int need = 0;
-    if ((ticks % 10) == 0) {
+    /* 开机动画/熄屏期间延后状态采样，避免插线充电被开机动画吞掉且不补播 */
+    if ((ticks % 10) == 0 && g_boot_until_ms == 0 && !g_screen_off) {
         int st = battery_charge_state();
         if (st != g_charge_state) {
             LOG_I("charge state %d -> %d pct=%d", g_charge_state, st, battery_pct());
