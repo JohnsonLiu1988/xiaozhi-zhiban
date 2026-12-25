@@ -2908,6 +2908,28 @@ static int wait_for_network(int timeout_sec)
     return -1;
 }
 
+/* 语音唤醒开关（T5.43，持久化文件 /var/upgrade/.voice_wakeup，缺省 on）。
+ * 关闭时跳过 wakeup_init：不加载 libsair_asr.so、不启动 duilite 1ms 轮询
+ * 与 50ms 帧推理（待机功耗主因）；录音线程与 audio_recorder_module 保留，
+ * 故按键/面板唤醒的语音对讲仍可正常收音。切换开关经 sair 热重启(execv)生效。 */
+#define VOICE_WAKEUP_CONF "/var/upgrade/.voice_wakeup"
+static int voice_wakeup_enabled(void)
+{
+    char buf[32] = {0};
+    FILE *fp = fopen(VOICE_WAKEUP_CONF, "r");
+    if (!fp)
+        return 1;
+    if (fgets(buf, sizeof(buf), fp))
+    {
+        size_t n = strlen(buf);
+        while (n > 0 && (buf[n - 1] == '\n' || buf[n - 1] == '\r' ||
+                         buf[n - 1] == ' ' || buf[n - 1] == '\t'))
+            buf[--n] = 0;
+    }
+    fclose(fp);
+    return strcmp(buf, "off") != 0;
+}
+
 int main(int argc, char *argv[])
 {
     int ret;
@@ -3224,6 +3246,10 @@ int main(int argc, char *argv[])
         }
     }
 
+    /* 语音唤醒开关（设备端设置中心 /var/upgrade/.voice_wakeup） */
+    app->voice_wakeup_enabled = voice_wakeup_enabled();
+    PLOG_I("INIT", "语音唤醒开关: %s", app->voice_wakeup_enabled ? "on" : "off");
+
     api_server_write_config();
 
     /* 初始化音频分发器 */
@@ -3245,9 +3271,16 @@ int main(int argc, char *argv[])
     }
     heap_check("post-recorder-early");
 
-    /* 初始化唤醒词检测模块 */
-    ret = wakeup_init(&app->wakeup, &app->audio_disp, on_wakeup_event, app);
-    PLOG_I("INIT", "wakeup_init 返回值=%d", ret);
+    /* 初始化唤醒词检测模块（关闭时跳过 duilite ASR 引擎，省待机功耗） */
+    if (app->voice_wakeup_enabled)
+    {
+        ret = wakeup_init(&app->wakeup, &app->audio_disp, on_wakeup_event, app);
+        PLOG_I("INIT", "wakeup_init 返回值=%d", ret);
+    }
+    else
+    {
+        PLOG_I("INIT", "语音唤醒已关闭，跳过 wakeup_init（按键/面板唤醒仍可用）");
+    }
     heap_check("post-wakeup");
 
     /* 初始化触摸按键模块 */
@@ -3562,7 +3595,8 @@ int main(int argc, char *argv[])
         /* Idle状态下启动唤醒词检测（延迟1.5秒冷却） */
         {
             xiaozhi_state_t cur_state = state_machine_get_state(&app->sm);
-            if (cur_state == kStateIdle && app->wakeup.initialized && !app->wakeup.started)
+            if (cur_state == kStateIdle && app->voice_wakeup_enabled &&
+                app->wakeup.initialized && !app->wakeup.started)
             {
                 if (!app->wakeup_cooldown_done)
                 {

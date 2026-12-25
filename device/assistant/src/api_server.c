@@ -136,7 +136,7 @@ void api_server_write_config(void)
         "\"wakeup_cooldown\":%llu,\"ws_ping_interval\":%llu,"
         "\"mcp_endpoint\":\"%s\",\"listening_mode\":\"%s\",\"aec_mode\":\"%s\","
         "\"boot_push_disable\":%d,\"screen_off_idle_sec\":%d,\"volume\":%d,"
-        "\"dns_cache_ttl_min\":%d,"
+        "\"dns_cache_ttl_min\":%d,\"voice_wakeup\":%d,"
         "\"use_limit\":{\"enable\":%d,\"minutes\":%d,\"spent_sec\":%ld,"
         "\"remain_sec\":%ld,\"locked\":%d,\"delay_until\":%ld,\"delay_tool\":%d,"
         "\"sched\":{\"enable\":%d,\"days\":%d,\"spans\":\"%s\",\"in_span\":%d}}}\n",
@@ -156,6 +156,7 @@ void api_server_write_config(void)
         atoi(so_buf),
         vol,
         dns_ttl_min,
+        g_app.voice_wakeup_enabled,
         use_limit_get_enable(),
         use_limit_get_minutes(),
         use_limit_spent_sec(),

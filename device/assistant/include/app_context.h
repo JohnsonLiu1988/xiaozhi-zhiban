@@ -98,6 +98,7 @@ typedef struct app_context_t {
     int aec_mode;          /* AEC方案: 0=本地NLMS(默认) 1=云端(timestamp配对) */
     int precache_enabled;
     char custom_ws_url[512];
+    int voice_wakeup_enabled;  /* 语音唤醒开关: 0=关闭(跳过duilite引擎) 1=开启(默认) */
 } app_context_t;
 
 #endif

@@ -2636,6 +2636,8 @@ static int g_set_back_x0=0, g_set_back_y0=0, g_set_back_x1=0, g_set_back_y1=0;
 static int g_set_other_x0=0, g_set_other_y0=0, g_set_other_x1=0, g_set_other_y1=0;
 /* S5 主题卡热区（点击切换石墨/纸白） */
 static int g_set_theme_x0=0, g_set_theme_y0=0, g_set_theme_x1=0, g_set_theme_y1=0;
+/* T5.43 语音唤醒开关卡热区 */
+static int g_set_wakeup_x0=0, g_set_wakeup_y0=0, g_set_wakeup_x1=0, g_set_wakeup_y1=0;
 /* S3 音量/亮度 +- 热区 */
 static int g_set_vol_minus_x0=0,g_set_vol_minus_y0=0,g_set_vol_minus_x1=0,g_set_vol_minus_y1=0;
 static int g_set_vol_plus_x0=0, g_set_vol_plus_y0=0, g_set_vol_plus_x1=0, g_set_vol_plus_y1=0;
@@ -3200,6 +3202,44 @@ static void settings_toggle_theme(void)
     LOG_I("theme switched to %s (effective=%s)", mname, g_ui_theme == 2 ? "dark" : "light");
 }
 
+/* T5.43 语音唤醒开关：与 sair 共用 /var/upgrade/.voice_wakeup（缺省 on）。
+ * 关闭后 sair 跳过 duilite 唤醒引擎初始化，消除 1ms 轮询与 900MHz 锁频，
+ * 用于待机功耗排查；按键/面板唤醒的对讲不受影响。 */
+#define VOICE_WAKEUP_CONF "/var/upgrade/.voice_wakeup"
+static int settings_voice_wakeup_on(void)
+{
+    char v[32] = {0};
+    if (read_trim(VOICE_WAKEUP_CONF, v, sizeof(v)) <= 0)
+        return 1; /* 文件缺失 = 默认开启，保持原有行为 */
+    return strcmp(v, "off") != 0;
+}
+
+static void settings_toggle_voice_wakeup(void)
+{
+    int on = !settings_voice_wakeup_on();
+    const char *val = on ? "on\n" : "off\n";
+    const char *tmp = VOICE_WAKEUP_CONF ".tmp";
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) { LOG_E("voice wakeup conf open failed errno=%d", errno); return; }
+    (void)write(fd, val, strlen(val));
+    close(fd);
+    if (rename(tmp, VOICE_WAKEUP_CONF) != 0) {
+        unlink(tmp);
+        LOG_E("voice wakeup conf rename failed errno=%d", errno);
+        return;
+    }
+    /* 经 sair 既有热更新链(execv)重载开关，不重启设备；仅在 sair 存活时发命令 */
+    if (system("pidof sair >/dev/null 2>&1") == 0) {
+        fd = open("/tmp/sair_cmd.json", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (fd >= 0) {
+            const char *cmd = "{\"cmd\":\"upgrade\"}\n";
+            (void)write(fd, cmd, strlen(cmd));
+            close(fd);
+        }
+    }
+    LOG_I("settings voice wakeup -> %s (sair reload queued)", on ? "on" : "off");
+}
+
 /* 主设置页绘制（插画背景 + 暗化层 + 圆角卡片 + 抗锯齿字体与彩色圆形图标） */
 static void settings_draw(void)
 {
@@ -3217,7 +3257,7 @@ static void settings_draw(void)
     }
 
     char line[96];
-    int cw = 360, ch = 92, gx = 24, gy = 104;
+    int cw = 360, ch = 72, gx = 24, gy = 100;
     int ox = gx + cw + 24;
 
     /* 分区：网络 */
@@ -3226,63 +3266,77 @@ static void settings_draw(void)
     g_set_wifi_x0 = gx - 8;      g_set_wifi_y0 = gy - 8;
     g_set_wifi_x1 = gx + cw + 8; g_set_wifi_y1 = gy + ch + 8;
     settings_card(gx, gy, cw, ch, CARD, EDGE);
-    dash_blit_rgba(g_dash_set_icons[0], DASH_SET_ICON_SZ, DASH_SET_ICON_SZ, gx + 12, gy + 22);
+    dash_blit_rgba(g_dash_set_icons[0], DASH_SET_ICON_SZ, DASH_SET_ICON_SZ, gx + 12, gy + 12);
     snprintf(line, sizeof(line), "WiFi %s", g_wifi_dlg_ssid[0] ? g_wifi_dlg_ssid : "未连接");
-    dash_text(gx + 70, gy + 14, line, INK, 0);
+    dash_text(gx + 70, gy + 10, line, INK, 0);
     snprintf(line, sizeof(line), "IP %s  2.4G", g_wifi_dlg_ip[0] ? g_wifi_dlg_ip : "--");
-    dash_tiny_text(gx + 70, gy + 52, line, MUTED);
+    dash_tiny_text(gx + 70, gy + 42, line, MUTED);
 
     /* 日期与时间卡（T5.34：点击进入，支持手动设置与同步互联网时间） */
     g_set_other_x0 = ox;         g_set_other_y0 = gy;
     g_set_other_x1 = ox + cw;    g_set_other_y1 = gy + ch;
     settings_card(ox, gy, cw, ch, CARD, EDGE);
-    dash_blit_rgba(g_dash_set_icons[6], DASH_SET_ICON_SZ, DASH_SET_ICON_SZ, ox + 12, gy + 22);
+    dash_blit_rgba(g_dash_set_icons[6], DASH_SET_ICON_SZ, DASH_SET_ICON_SZ, ox + 12, gy + 12);
     {
         time_t tnow = time(NULL);
         struct tm tmv;
         localtime_r(&tnow, &tmv);
-        dash_text(ox + 70, gy + 14, "日期与时间", INK, 0);
+        dash_text(ox + 70, gy + 10, "日期与时间", INK, 0);
         snprintf(line, sizeof(line), "%04d-%02d-%02d  %02d:%02d 同步/手动",
                  tmv.tm_year + 1900, tmv.tm_mon + 1, tmv.tm_mday,
                  tmv.tm_hour, tmv.tm_min);
-        dash_tiny_text(ox + 70, gy + 52, line, MUTED);
+        dash_tiny_text(ox + 70, gy + 42, line, MUTED);
     }
 
     /* 分区：声音与显示（S3 接线：音量/亮度 −+ 步进） */
-    settings_section(212, "声音与显示");
+    settings_section(180, "声音与显示");
     if (g_set_vol < 0) g_set_vol = settings_read_volume();
     if (g_set_bl < 0)  g_set_bl = bl_get();
-    settings_card(gx, 240, cw, ch, CARD, EDGE);
-    dash_blit_rgba(g_dash_set_icons[2], DASH_SET_ICON_SZ, DASH_SET_ICON_SZ, gx + 12, 262);
-    dash_text(gx + 70, 250, "系统音量", INK, 0);
+    settings_card(gx, 200, cw, ch, CARD, EDGE);
+    dash_blit_rgba(g_dash_set_icons[2], DASH_SET_ICON_SZ, DASH_SET_ICON_SZ, gx + 12, 212);
+    dash_text(gx + 70, 210, "系统音量", INK, 0);
     snprintf(line, sizeof(line), "%d / 40", g_set_vol < 0 ? 0 : g_set_vol);
-    dash_tiny_text(gx + 70, 284, line, MUTED);
-    settings_step_button(gx + cw - 160, 248, 64, 56, "-",
+    dash_tiny_text(gx + 70, 242, line, MUTED);
+    settings_step_button(gx + cw - 160, 208, 64, 56, "-",
                          &g_set_vol_minus_x0,&g_set_vol_minus_y0,&g_set_vol_minus_x1,&g_set_vol_minus_y1);
-    settings_step_button(gx + cw - 88, 248, 64, 56, "+",
+    settings_step_button(gx + cw - 88, 208, 64, 56, "+",
                          &g_set_vol_plus_x0,&g_set_vol_plus_y0,&g_set_vol_plus_x1,&g_set_vol_plus_y1);
-    fb_round_rect(gx + 18, 316, cw - 36, 6, 3, g_pal.track);
-    if (g_set_vol > 0) fb_round_rect(gx + 18, 316, (cw - 36) * g_set_vol / 40, 6, 3, ACCENT);
+    fb_round_rect(gx + 18, 260, cw - 36, 6, 3, g_pal.track);
+    if (g_set_vol > 0) fb_round_rect(gx + 18, 260, (cw - 36) * g_set_vol / 40, 6, 3, ACCENT);
 
-    settings_card(ox, 240, cw, ch, CARD, EDGE);
-    dash_blit_rgba(g_dash_set_icons[3], DASH_SET_ICON_SZ, DASH_SET_ICON_SZ, ox + 12, 262);
-    dash_text(ox + 70, 250, "屏幕亮度", INK, 0);
+    settings_card(ox, 200, cw, ch, CARD, EDGE);
+    dash_blit_rgba(g_dash_set_icons[3], DASH_SET_ICON_SZ, DASH_SET_ICON_SZ, ox + 12, 212);
+    dash_text(ox + 70, 210, "屏幕亮度", INK, 0);
     snprintf(line, sizeof(line), "%d / 400", g_set_bl < 0 ? 0 : g_set_bl);
-    dash_tiny_text(ox + 70, 284, line, MUTED);
-    settings_step_button(ox + cw - 160, 248, 64, 56, "-",
+    dash_tiny_text(ox + 70, 242, line, MUTED);
+    settings_step_button(ox + cw - 160, 208, 64, 56, "-",
                          &g_set_bl_minus_x0,&g_set_bl_minus_y0,&g_set_bl_minus_x1,&g_set_bl_minus_y1);
-    settings_step_button(ox + cw - 88, 248, 64, 56, "+",
+    settings_step_button(ox + cw - 88, 208, 64, 56, "+",
                          &g_set_bl_plus_x0,&g_set_bl_plus_y0,&g_set_bl_plus_x1,&g_set_bl_plus_y1);
-    fb_round_rect(ox + 18, 316, cw - 36, 6, 3, g_pal.track);
-    if (g_set_bl > 0) fb_round_rect(ox + 18, 316, (cw - 36) * g_set_bl / 400, 6, 3, ACCENT);
+    fb_round_rect(ox + 18, 260, cw - 36, 6, 3, g_pal.track);
+    if (g_set_bl > 0) fb_round_rect(ox + 18, 260, (cw - 36) * g_set_bl / 400, 6, 3, ACCENT);
 
-    /* 分区：系统（主题 auto/light/dark 三态 + 关于本机读版本文件） */
-    settings_section(348, "系统");
-    g_set_theme_x0 = gx - 8;      g_set_theme_y0 = 368;
-    g_set_theme_x1 = gx + cw + 8; g_set_theme_y1 = 464;
-    settings_card(gx, 376, cw, 80, CARD, EDGE);
-    dash_blit_rgba(g_dash_set_icons[4], DASH_SET_ICON_SZ, DASH_SET_ICON_SZ, gx + 12, 392);
-    dash_text(gx + 70, 384, "外观主题", INK, 0);
+    /* 分区：语音与系统（T5.43 语音唤醒开关 + 主题 auto/light/dark 三态） */
+    settings_section(280, "语音与系统");
+    {
+        int wakeup_on = settings_voice_wakeup_on();
+        int sx = gx + cw - 104, sy = 318;
+        g_set_wakeup_x0 = gx - 8;      g_set_wakeup_y0 = 292;
+        g_set_wakeup_x1 = gx + cw + 8; g_set_wakeup_y1 = 372;
+        settings_card(gx, 300, cw, ch, CARD, EDGE);
+        dash_blit_rgba(g_dash_set_icons[2], DASH_SET_ICON_SZ, DASH_SET_ICON_SZ, gx + 12, 312);
+        dash_text(gx + 70, 310, "语音唤醒", INK, 0);
+        dash_tiny_text(gx + 70, 342, wakeup_on ? "已开启 · 说「智伴智伴」" : "已关闭 · 省电模式", MUTED);
+        /* 开关胶囊：开=强调色+右圆钮，关=轨道色+左圆钮 */
+        fb_round_rect(sx, sy, 80, 36, 18, wakeup_on ? ACCENT : g_pal.track);
+        fb_round_rect(wakeup_on ? sx + 48 : sx + 4, sy + 4, 28, 28, 14,
+                      wakeup_on ? 0xFFFF : g_pal.edge);
+    }
+    g_set_theme_x0 = ox - 8;      g_set_theme_y0 = 292;
+    g_set_theme_x1 = ox + cw + 8; g_set_theme_y1 = 372;
+    settings_card(ox, 300, cw, ch, CARD, EDGE);
+    dash_blit_rgba(g_dash_set_icons[4], DASH_SET_ICON_SZ, DASH_SET_ICON_SZ, ox + 12, 312);
+    dash_text(ox + 70, 310, "外观主题", INK, 0);
     if (g_theme_mode == 0)
         snprintf(line, sizeof(line), "自动·当前%s(19-07暗夜)",
                  g_ui_theme == 2 ? "暗夜" : "明亮");
@@ -3290,23 +3344,23 @@ static void settings_draw(void)
         snprintf(line, sizeof(line), "%s插画·点击切%s",
                  g_theme_mode == 2 ? "暗夜" : "明亮",
                  g_theme_mode == 2 ? "自动" : "暗夜");
-    dash_tiny_text(gx + 70, 418, line, MUTED);
+    dash_tiny_text(ox + 70, 342, line, MUTED);
 
-    settings_card(ox, 376, cw, 80, CARD, EDGE);
-    dash_blit_rgba(g_dash_set_icons[5], DASH_SET_ICON_SZ, DASH_SET_ICON_SZ, ox + 12, 392);
+    /* 分区：关于（读版本文件） */
+    settings_section(380, "关于");
+    settings_card(gx, 400, cw * 2 + 24, 68, CARD, EDGE);
+    dash_blit_rgba(g_dash_set_icons[5], DASH_SET_ICON_SZ, DASH_SET_ICON_SZ, gx + 12, 410);
     {
         char vlab[32] = {0}, vv[32] = {0};
         if (read_trim("/var/upgrade/.launcher_version", vlab, sizeof(vlab)) <= 0) snprintf(vlab, sizeof(vlab), "?");
         if (read_trim("/var/upgrade/.xiaozhi_version", vv, sizeof(vv)) <= 0) snprintf(vv, sizeof(vv), "?");
-        dash_text(ox + 70, 384, "关于本机", INK, 0);
+        dash_text(gx + 70, 404, "关于本机", INK, 0);
         char *lplus = strchr(vlab, '+'); /* 去掉 git hash 后缀，避免长版本号溢出卡片 */
         if (lplus) *lplus = 0;
-        snprintf(line, sizeof(line), "launcher %.18s", vlab);
-        dash_tiny_text(ox + 70, 412, line, MUTED);
         char *plus = strchr(vv, '+');
         if (plus) *plus = 0;
-        snprintf(line, sizeof(line), "sair %.18s", vv);
-        dash_tiny_text(ox + 70, 430, line, MUTED);
+        snprintf(line, sizeof(line), "launcher %.18s  ·  sair %.18s", vlab, vv);
+        dash_tiny_text(gx + 70, 436, line, MUTED);
     }
 }
 
@@ -3329,6 +3383,12 @@ static void settings_tap(int x, int y)
         y >= g_set_other_y0 && y <= g_set_other_y1) {
         time_page_open();
         LOG_I("settings -> date/time subpage");
+        return;
+    }
+    /* T5.43 语音唤醒开关卡（写持久文件并触发 sair 热重启生效） */
+    if (x >= g_set_wakeup_x0 && x <= g_set_wakeup_x1 &&
+        y >= g_set_wakeup_y0 && y <= g_set_wakeup_y1) {
+        settings_toggle_voice_wakeup();
         return;
     }
     /* 外观主题卡（点击在 light 明亮插画 / dark 暗夜插画间切换，保持设置页不关） */
