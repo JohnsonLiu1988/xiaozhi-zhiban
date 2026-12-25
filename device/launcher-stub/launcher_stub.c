@@ -3326,7 +3326,7 @@ static void settings_draw(void)
         settings_card(gx, 300, cw, ch, CARD, EDGE);
         dash_blit_rgba(g_dash_set_icons[2], DASH_SET_ICON_SZ, DASH_SET_ICON_SZ, gx + 12, 312);
         dash_text(gx + 70, 310, "语音唤醒", INK, 0);
-        dash_tiny_text(gx + 70, 342, wakeup_on ? "已开启 · 说「智伴智伴」" : "已关闭 · 省电模式", MUTED);
+        dash_tiny_text(gx + 70, 342, wakeup_on ? "ON 已开 唤醒可用" : "OFF 已关闭 点按重开", MUTED);
         /* 开关胶囊：开=强调色+右圆钮，关=轨道色+左圆钮 */
         fb_round_rect(sx, sy, 80, 36, 18, wakeup_on ? ACCENT : g_pal.track);
         fb_round_rect(wakeup_on ? sx + 48 : sx + 4, sy + 4, 28, 28, 14,
