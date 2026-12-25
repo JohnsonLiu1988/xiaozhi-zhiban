@@ -1322,6 +1322,16 @@ static void status_wifi(char *out, int n)
     else snprintf(out, n, "WIFI:CONNECTED");
 }
 
+/* T5.44: 充电状态 0=未充电/未知 1=充电中 2=已充满（与 zhiban-ui / 小花 OS 同源 sysfs） */
+static int battery_charge_state(void)
+{
+    char s[32];
+    if (read_trim("/sys/class/power_supply/battery/status", s, sizeof(s)) <= 0) return 0;
+    if (strncmp(s, "Charging", 8) == 0) return 1;
+    if (strncmp(s, "Full", 4) == 0) return 2;
+    return 0;
+}
+
 static void status_battery(char *out, int n)
 {
     char b[32];
@@ -6701,9 +6711,11 @@ static void dash_wifi_icon(int x, int y, int bars, uint16_t col, uint16_t dim)
         for (int i = 0; i < 14; i++) fb_px(x + 3 + i, y + 16 - i, col);
 }
 
-/* T5.30: 状态胶囊内 20x20 动态电池图标（按实际电量填充 0..4 格，低电量变橙/红） */
-static void dash_battery_icon(int x, int y, int pct, uint16_t col)
+/* T5.30/T5.44: 状态胶囊内 20x20 动态电池图标（按实际电量填充 0..4 格，低电量变橙/红；
+ * 充电态电量格转绿并在右侧叠加闪电，文字起点 x+34 不受影响） */
+static void dash_battery_icon(int x, int y, int pct, uint16_t col, int chg)
 {
+    if (chg) col = 0x1A63; /* 充电时外框统一绿色，不再按低电量报红 */
     fb_rect(x + 1, y + 4, 16, 1, col);
     fb_rect(x + 1, y + 14, 16, 1, col);
     fb_rect(x + 1, y + 4, 1, 11, col);
@@ -6711,9 +6723,18 @@ static void dash_battery_icon(int x, int y, int pct, uint16_t col)
     fb_rect(x + 17, y + 7, 2, 5, col);
     int cells = (pct < 0) ? 0 : (pct + 24) / 25;
     if (cells > 4) cells = 4;
-    uint16_t fill = (pct >= 40) ? 0x1A63 : (pct >= 20) ? 0xFD20 : 0xF800;
+    uint16_t fill = chg ? 0x1A63 : ((pct >= 40) ? 0x1A63 : (pct >= 20) ? 0xFD20 : 0xF800);
     for (int k = 0; k < 4; k++)
-        fb_rect(x + 3 + k * 3, y + 6, 2, 7, (k < cells) ? fill : 0xBDF7);
+        fb_rect(x + 3 + k * 3, y + 6, 2, 7, (k < cells) ? fill : (chg ? 0xD6BE : 0xBDF7));
+    if (chg) {
+        /* 闪电位于 x+20..x+24（胶囊 x+28..x+32），与 x+34 文字留 2px 间距 */
+        uint16_t bolt = (chg == 2) ? 0x1A63 : 0x06DF;
+        fb_rect(x + 22, y + 1, 3, 4, bolt);
+        fb_rect(x + 20, y + 4, 4, 4, bolt);
+        fb_rect(x + 21, y + 8, 4, 4, bolt);
+        fb_rect(x + 20, y + 11, 3, 2, bolt);
+        fb_px(x + 23, y + 2, 0xFFFF);
+    }
 }
 
 /* 状态胶囊：icon_kind 1=WiFi 2=电池（左 8 + 图标 20 + 间距 6 = 文字起点 x+34）；
@@ -6726,9 +6747,149 @@ static int dash_status_pill(int x, int y, int icon_kind, const char *text,
     fb_round_rect(x, y, w, 28, 14, 0xFFFF);
     fb_round_rect(x + 1, y + 1, w - 2, 26, 13, bg);
     if (icon_kind == 1) dash_wifi_icon(x + 8, y + 4, wifi_bars(), 0x1A5F, 0xBDF7);
-    else if (icon_kind == 2) dash_battery_icon(x + 8, y + 4, battery_pct(), ink);
+    else if (icon_kind == 2) dash_battery_icon(x + 8, y + 4, battery_pct(), ink, battery_charge_state());
     dash_text(x + (icon_kind ? 34 : 11), y + 4, text, ink, 0);
     return w;
+}
+
+/* ---- T5.44 充电动画 ----
+ * 调研：原厂 /usr/local/resource/swf/charging.swf（70帧@24fps，#081f2c 深青蓝 +
+ * #ffffff / #00b5e2 矢量，applib 消息驱动）、charge_full.swf（37帧）；
+ * 竞品 zhiban-ui 电池胶囊内加闪电 + 充电电压/电流，小花 OS 用 status/charge_type +
+ * LED 节奏，均无全屏阻塞动画。方案：保留原厂「插线即提示、充满即提示、点按可跳过」
+ * 交互，用纯 framebuffer 自绘（不加载 libeasy_swf.so，避免 applib GUI 与内存回退），
+ * 动画结束回到 dashboard，充电态在电池胶囊常驻。 */
+#define FX_CHARGE_MS 4200
+#define FX_FULL_MS   3200
+static uint64_t g_charge_until_ms = 0;
+static uint64_t g_charge_start_ms = 0;
+static int g_charge_anim_full = 0;
+static int g_charge_state = -1;   /* -1=未初始化 0=未充电 1=充电中 2=已充满 */
+
+static int charge_overlay_blocked(void)
+{
+    return g_lit_active || g_word_active || g_time_edit_active ||
+           g_settings_active || g_native_dialog_active ||
+           g_boot_until_ms || g_shutdown_until_ms || g_poweroff_at_ms ||
+           g_screen_off || g_stby_state != 0;
+}
+
+static void fx_draw_charge_overlay(void)
+{
+    uint64_t now = mono_ms();
+    int pct = battery_pct();
+    if (pct < 0) pct = 0;
+    if (pct > 100) pct = 100;
+    int full = g_charge_anim_full;
+    int elapsed = (int)(now - g_charge_start_ms);
+    if (elapsed < 0) elapsed = 0;
+
+    /* 原厂 charging.swf 背景色 #081f2c，渐变 + 呼吸光晕 */
+    for (int y = 0; y < UI_H; y += 8) {
+        int r = 8 + (y * 10) / UI_H;
+        int g = 31 + (y * 26) / UI_H;
+        int b = 44 + (y * 42) / UI_H;
+        fb_rect(0, y, UI_W, 8, rgb565(r, g, b));
+    }
+    int pulse = (int)((now / 180) % 12);
+    int glow = pulse < 6 ? pulse * 3 : (11 - pulse) * 3;
+    uint16_t halo = rgb565(10 + glow, 60 + glow * 2, 95 + glow * 3);
+    fb_rect(0, 0, UI_W, 2, halo);
+    fb_rect(0, UI_H - 2, UI_W, 2, halo);
+
+    /* 36px 抗锯齿标题：充电中 / 已充满 */
+    const char *title = full ? "已充满" : "充电中";
+    int title_w = 3 * (DASH_TITLE_W + 2) - 2;
+    dash_title_text((UI_W - title_w) / 2, 44, title, full ? 0x1A63 : 0xFFFF);
+
+    /* 居中大电池：圆角外框 + 正极 + 逐格填充（插线 1.2s 内由 0 涨到当前电量） */
+    int bx = 305, by = 140, bw = 190, bh = 156;
+    uint16_t edge = full ? 0x1A63 : 0xBDF7;
+    uint16_t fill = full ? 0x1A63 : 0x06DF;
+    fb_round_rect(bx - 4, by - 4, bw + 8, bh + 8, 20, rgb565(4, 18, 28));
+    fb_round_rect(bx, by, bw, bh, 16, edge);
+    fb_round_rect(bx + 4, by + 4, bw - 8, bh - 8, 12, rgb565(6, 25, 38));
+    fb_round_rect(bx + bw + 2, by + 52, 12, 52, 5, edge);
+
+    int target = full ? 100 : pct;
+    int anim = elapsed < 1200 ? (target * elapsed) / 1200 : target;
+    int inner_h = bh - 16;
+    int fh = (inner_h * anim) / 100;
+    if (fh > 0) {
+        int y0 = by + bh - 8 - fh;
+        for (int k = 0; k < 4; k++) {
+            int top = by + bh - 8 - (k + 1) * (inner_h / 4) + 2;
+            int bottom = top + (inner_h / 4 - 4);
+            if (top < y0) top = y0;
+            if (bottom > top) fb_round_rect(bx + 8, top, bw - 16, bottom - top, 4, fill);
+        }
+    }
+    /* 流光扫过（仅充电中） */
+    if (!full) {
+        int sy = by + 8 + (int)(((now / 24) % (uint64_t)(bh - 24)));
+        fb_rect(bx + 12, sy, bw - 24, 3, 0xFFFF);
+    }
+    /* 居中白/青闪电：随呼吸微亮 */
+    uint16_t bolt = (pulse % 2) ? 0xFFFF : 0xE7FF;
+    int cx = bx + bw / 2, cy = by + bh / 2;
+    for (int dy = -34; dy <= 34; dy += 2) {
+        int t = dy + 34;
+        int off, w;
+        if (t < 26)      { off = 10 - t * 2 / 5; w = 10; }
+        else if (t < 34) { off = -1; w = 10 + (t - 26); }
+        else             { off = -1 - (t - 34) / 3; w = 18 - (t - 34) * 2 / 5; }
+        if (w < 3) w = 3;
+        fb_rect(cx + off, cy + dy, w, 2, bolt);
+    }
+
+    /* 36x46 抗锯齿百分比大字 */
+    char pstr[16];
+    snprintf(pstr, sizeof(pstr), "%d%%", pct);
+    dash_big_center(UI_W / 2, 320, pstr, full ? 0x1A63 : 0xBDF7, 1);
+
+    gb_ensure(16);
+    fb_text_center(398, 440, 0x9CD3, 16, "点按任意触摸区可跳过");
+}
+
+/* 每 ~330ms 采样充电状态；仅在状态跃迁时触发动画，动画期间 ~11fps 重绘 */
+static int charge_state_poll(int key_evt, int ticks, int *active_out)
+{
+    int need = 0;
+    if ((ticks % 10) == 0) {
+        int st = battery_charge_state();
+        if (st != g_charge_state) {
+            LOG_I("charge state %d -> %d pct=%d", g_charge_state, st, battery_pct());
+            g_charge_state = st;
+            if (st == 1 || st == 2) {
+                *active_out = 1; /* 插线/充满视为活动，唤醒屏保并重置待机计时 */
+                if (g_stby_state != 0) { g_stby_state = 0; need = 1; }
+                if (!charge_overlay_blocked()) {
+                    g_charge_anim_full = (st == 2);
+                    g_charge_start_ms = mono_ms();
+                    g_charge_until_ms = g_charge_start_ms + (st == 2 ? FX_FULL_MS : FX_CHARGE_MS);
+                    need = 1;
+                }
+            } else {
+                g_charge_until_ms = 0;
+                need = 1;
+            }
+        }
+    }
+    if (g_charge_until_ms) {
+        uint64_t now = mono_ms();
+        if (charge_overlay_blocked() || key_evt) {
+            g_charge_until_ms = 0;
+            need = 1;
+            LOG_I("charge fx skipped (key=%d)", key_evt);
+        } else if (now >= g_charge_until_ms) {
+            g_charge_until_ms = 0;
+            need = 1;
+            LOG_I("charge fx end");
+        } else if ((ticks % 3) == 0) {
+            need = 1; /* ~11fps 动画 */
+        }
+    }
+    return need;
 }
 
 /* T5.31: 与状态胶囊同材质的圆角卡片（半透明底 + 1px 描边，透出插画） */
@@ -6855,6 +7016,10 @@ static void draw_ui(void)
         fx_draw_overlay(0);
         goto present_osd;
     }
+    if (g_charge_until_ms && fx_now < g_charge_until_ms) {
+        fx_draw_charge_overlay();
+        goto present_osd;
+    }
 
 #if DASH_SHOW_SUBTITLE
     char sub_lines[SUB_HIST][SUBTITLE_MAX + 1];
@@ -6907,7 +7072,13 @@ static void draw_ui(void)
     char cap[4][64];
     const char *wlabel = wifi + 5; /* 去 "WIFI:" */
     snprintf(cap[0], sizeof(cap[0]), "%s", wlabel[0] ? wlabel : "未连接");
-    snprintf(cap[1], sizeof(cap[1]), "电量%s", bat + 4);
+    int chg_now = battery_charge_state();
+    if (chg_now == 1)
+        snprintf(cap[1], sizeof(cap[1]), "充电中 %d%%", battery_pct() < 0 ? 0 : battery_pct());
+    else if (chg_now == 2)
+        snprintf(cap[1], sizeof(cap[1]), "已充满 %d%%", battery_pct() < 0 ? 100 : battery_pct());
+    else
+        snprintf(cap[1], sizeof(cap[1]), "电量%s", bat + 4);
     snprintf(cap[2], sizeof(cap[2]), "%s%s", spring.label, spring.value);
     snprintf(cap[3], sizeof(cap[3]), "%s%s", school.label, school.value);
     /* T5.30: 2x2 状态胶囊网格，WiFi/电池图标与文案同胶囊并按实时值绘制，
@@ -7076,7 +7247,10 @@ static void *ui_thread(void *arg)
         if (!last_act) last_act = now;
         /* 原生设置弹窗期间视为活动：setting.so 的触摸/输入 stub 感知不到，
          * 否则 60s 后 stub 会自作主张熄屏把弹窗盖掉 */
-        int active = vol_evt || key_evt || g_native_dialog_active;
+        int charge_active = 0;
+        int charge_need = charge_state_poll(key_evt, ticks, &charge_active);
+        if (charge_need) need = 1;
+        int active = vol_evt || key_evt || g_native_dialog_active || charge_active;
         /* T5.26: 音量键只算活动（防熄屏），不当关闭手势，否则 WiFi 页按音量键直接退出 */
         wifi_dlg_tick(key_evt);
         word_card_tick();           /* T5.12 查词卡：无自动超时，仅笔顺/状态维护 */

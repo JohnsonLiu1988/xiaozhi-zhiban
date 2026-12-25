@@ -34,13 +34,15 @@ SMALL_CP = list(range(32, 127)) + [ord(c) for c in dict.fromkeys(
     # T5.18 识字字库列表与拼音搜索
     "库列表搜索清空第共匹找页"
     # T5.34 日期与时间设置（手动设置 / 网络对时）
-    "期年间同步取消耗对互联校时错")]
+    "期年间同步取消耗对互联校时错"
+    # T5.44 充电状态：充电中 / 已充满
+    "充满")]
 SET_ICON_SZ = 48
 SET_ICON_KINDS = ("wifi", "status", "volume", "bright", "theme", "about", "clock")
-TITLE_CHARS = "设置查单词识字日期与时间"
+TITLE_CHARS = "设置查单词识字日期与时间充满"
 TITLE_W, TITLE_H = 36, 36
 TW, TH = 12, 14  # 紧凑抗锯齿字形（设置页次级信息行）
-BIG_CP = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz'-"
+BIG_CP = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz'-0123456789%"
 BW, BH = 36, 46  # 查词页单词大字
 FONT_SMALL_ASCII = "/System/Library/Fonts/SFNSRounded.ttf"
 FONT_SMALL_CJK = "/System/Library/Fonts/Hiragino Sans GB.ttc"
