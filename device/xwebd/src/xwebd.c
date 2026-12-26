@@ -2657,6 +2657,9 @@ static int handle_upload_raw(int client_fd, const char *content_type, int conten
     }
 
     g_upload_pid = pid;
+    /* 连接所有权已移交上传子进程：父进程必须立即关闭 client_fd，
+     * 否则每个上传请求都会在 worker 中永久泄漏一个 socket（CLOSE_WAIT 累积）。 */
+    close(client_fd);
     XLOG_I(TAG, "原始上传开始: pid=%d, filename=%s, content_length=%d", pid, filename, content_length);
     return 1;
 }
@@ -2707,6 +2710,8 @@ static int handle_upload(int client_fd, const char *content_type, int content_le
     }
 
     g_upload_pid = pid;
+    /* 同上：父进程关闭 client_fd，由上传子进程完成响应并关闭连接。 */
+    close(client_fd);
     XLOG_I(TAG, "上传开始: pid=%d, content_length=%d", pid, content_length);
     return 1;
 }
@@ -2926,11 +2931,15 @@ static void worker_loop(void) {
         int client_fd = accept(g_server_fd, (struct sockaddr *)&client_addr, &addr_len);
         if (client_fd < 0) continue;
 
+        /* 防止后续 fork+exec 子进程意外继承客户端连接 */
+        fcntl(client_fd, F_SETFD, FD_CLOEXEC);
         struct timeval tv = {XWEBD_REQUEST_TIMEOUT, 0};
         setsockopt(client_fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
         setsockopt(client_fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
 
         int ret = handle_request(client_fd);
+        /* ret==1 仅用于上传路由：父进程已 close(client_fd)，由上传子进程负责响应并关闭；
+         * 其余所有路径（含错误/超时）统一在此关闭，避免 CLOSE_WAIT 泄漏。 */
         if (ret != 1) close(client_fd);
     }
 
