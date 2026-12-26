@@ -2657,9 +2657,8 @@ static int handle_upload_raw(int client_fd, const char *content_type, int conten
     }
 
     g_upload_pid = pid;
-    /* 连接所有权已移交上传子进程：父进程必须立即关闭 client_fd，
-     * 否则每个上传请求都会在 worker 中永久泄漏一个 socket（CLOSE_WAIT 累积）。 */
-    close(client_fd);
+    /* worker_loop 会在返回后无条件关闭父进程的 client_fd；
+     * 上传子进程持有独立副本，不受父进程 close 影响。 */
     XLOG_I(TAG, "原始上传开始: pid=%d, filename=%s, content_length=%d", pid, filename, content_length);
     return 1;
 }
@@ -2710,8 +2709,7 @@ static int handle_upload(int client_fd, const char *content_type, int content_le
     }
 
     g_upload_pid = pid;
-    /* 同上：父进程关闭 client_fd，由上传子进程完成响应并关闭连接。 */
-    close(client_fd);
+    /* 同上：由 worker_loop 统一关闭父进程 client_fd。 */
     XLOG_I(TAG, "上传开始: pid=%d, content_length=%d", pid, content_length);
     return 1;
 }
@@ -2937,10 +2935,13 @@ static void worker_loop(void) {
         setsockopt(client_fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
         setsockopt(client_fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
 
-        int ret = handle_request(client_fd);
-        /* ret==1 仅用于上传路由：父进程已 close(client_fd)，由上传子进程负责响应并关闭；
-         * 其余所有路径（含错误/超时）统一在此关闭，避免 CLOSE_WAIT 泄漏。 */
-        if (ret != 1) close(client_fd);
+        /* 无条件关闭 accept 得到的 client_fd：
+         * 过去用 `if (ret != 1)` 判断，但 xwplug_forward 与上传路由都返回 1，
+         * 导致每次插件转发/上传都在 worker 中永久泄漏一个 socket（CLOSE_WAIT 累积、
+         * TCP slab 与 SUnreclaim 持续上涨）。上传子进程 fork 时持有独立 fd 副本，
+         * 父进程关闭不影响其继续响应；所有 handler 返回后统一由此处关闭。 */
+        (void)handle_request(client_fd);
+        close(client_fd);
     }
 
     if (g_upload_pid > 0) {
