@@ -467,6 +467,13 @@ struct input_event { struct { long tv_sec; long tv_usec; } time;
 - **原则**：浏览器对裸文本框的自动填充策略不可依赖，需要"记住"的状态必须由页面显式持久化；局域网设备发现放在后端执行，规避前端跨域限制。
 - **验收**：`GET /api/info` 返回 `xwebd_host` 与 `default_host`；`GET /api/discover` 约 0.5s 发现 `192.168.88.116`（`source=adb`、`version=1.6.0-dev.745+395e93a`、`subnet=192.168.88.0/24`），不再探测组播地址；`py_compile` 与 `node --check` 通过。
 
+### 4.37 服务概览三行信息不对称：统一「状态点 + 运行状态 + 版本号」 ✅（2026-12-28）
+- **用户反馈**：「面板中的概览，三个信息显示不对称，状态有已注入和已运行，还有 pid，日志级别，个人觉得显示已运行，版本号即可」。
+- **根因**：`app.js` 三处分别硬编码——xwebd 为 `运行中 · v…`，sair 额外拼 `PID`，launcher 用安装态「已注入」并额外拼「日志 ERROR」；`/api/launcher/status` 实际已返回 `running`（`/proc/<pid>/exe` 校验）却未使用。另 `refreshXwebdStatus()` 误用 `sr.telnet` 判断 xwebd 运行，而 `/api/services` 中 `telnet` 是对象 `{"running":...}`，恒为 truthy。
+- **修复**（`panel/static/app.js`、`index.html`、`style.css`）：新增 `setSvcOverview(id, state, version, detail)` 统一渲染 `<span class="conn-dot svc-overview-dot …></span>已运行 · v<版本>`；状态值统一按进程运行态（`running`/`native`/`stopped`/`not_installed` → 已运行/原生运行中/未运行/未安装）；PID 与日志级别下沉为 meta 的 `title` 悬浮提示，设置页原字段不变；xwebd 判据改为 `sr.xwebd.running`；三行「配置」按钮改 `openServiceSettings()` 直达各自设置卡片。
+- **原则**：同一列表内的多行摘要必须同构（相同字段、相同状态语义、相同文案）；调试细节放悬浮提示或专页，不混入概览正文。
+- **验收**：面板服务重启后以真实设备响应执行三处刷新函数，三行输出分别为 `已运行 · v1.6.0-dev.745+395e93a`、`已运行 · v4.1.6-dev.614+395e93a`（`title="PID 263 · 日志 ERROR"`）、`已运行 · v2.3.54-dev.748+147fb79`（`title="PID 213 · 日志 ERROR"`）；四种异常状态与 `openServiceSettings()` 单测通过；`py_compile`/`node --check` 通过。
+
 ---
 
 ## 附：本次音量键修复的教训一句话版

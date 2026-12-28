@@ -1754,6 +1754,7 @@ body {
 }
 .svc-overview-name { font-size: 13px; font-weight: 600; color: var(--text-primary); }
 .svc-overview-meta { font-size: 11px; color: var(--text-muted); margin-top: 3px; }
+.svc-overview-dot { margin-right: 5px; vertical-align: -1px; }
 
 .log-search-bar {
   display: flex;
