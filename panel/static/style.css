@@ -727,11 +727,11 @@ body {
 }
 .evidence-chip.active .evidence-chip-tag { color: var(--accent); }
 
-.file-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.file-table { width: 100%; border-collapse: collapse; font-size: calc(var(--output-fs) + 1px); }
 .file-table th {
   text-align: left;
   padding: 8px 10px;
-  font-size: 11px;
+  font-size: calc(var(--output-fs) - 1px);
   font-weight: 600;
   color: var(--text-muted);
   text-transform: uppercase;
@@ -1341,8 +1341,16 @@ body {
   flex-direction: column;
   overflow: hidden;
 }
-.log-expand-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-.log-expand-body .log-container { flex: 1; height: auto; min-height: 0; }
+.panel-expand-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.panel-expand-body .log-container { flex: 1; height: auto; min-height: 0; }
+.panel-expand-body .process-container,
+.panel-expand-body .file-container {
+  flex: 1; min-height: 0; height: auto;
+  display: flex; flex-direction: column;
+}
+.panel-expand-body .process-table-wrap { flex: 1; min-height: 0; height: auto; }
+.panel-expand-body .file-container > * { flex-shrink: 0; }
+.panel-expand-body .proc-summary-bar { grid-template-columns: repeat(8, 1fr); }
 .diag-bundle-modal { max-width: 880px; }
 .modal.modal-fullscreen {
   width: 96vw;
@@ -1369,10 +1377,10 @@ body {
   table-layout: fixed;
   width: 100%;
   border-collapse: collapse;
-  font-size: 12px;
+  font-size: var(--output-fs);
 }
 .process-table-head th {
-  font-size: 11px;
+  font-size: calc(var(--output-fs) - 1px);
   font-weight: 600;
   color: var(--text-muted);
   text-transform: uppercase;
@@ -1392,7 +1400,7 @@ body {
 }
 .process-name {
   font-family: "SF Mono", "Fira Code", "Consolas", monospace;
-  font-size: 12px;
+  font-size: var(--output-fs);
   color: var(--accent);
 }
 .process-desc {
