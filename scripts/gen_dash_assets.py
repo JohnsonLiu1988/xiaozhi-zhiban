@@ -369,8 +369,10 @@ def make_ipa_atlas():
         d = ImageDraw.Draw(im)
         dy = -3 if ch in "[]" else 0
         try:
+            # 0.25px 微描边（8x 下 2px），让细笔画 IPA 在 RGB565 屏上饱满不发虚
             d.text((IPW * SS // 2, IPH * SS // 2 + dy * SS), ch, font=f,
-                   fill=(255, 255, 255, 255), anchor="mm")
+                   fill=(255, 255, 255, 255), anchor="mm",
+                   stroke_width=2, stroke_fill=(255, 255, 255, 255))
         except Exception:
             pass
         px = im.load()
@@ -384,10 +386,9 @@ def make_ipa_atlas():
             atlas.extend(bytes(IPW * IPH))
             advs.append(8 if cp == ord(' ') else 4)
             continue
-        # 去掉居中带来的左右留白：墨迹左移 1px 边距，垂直对齐保持不变
-        dx = SS - left
+        # 去掉居中带来的左右留白：裁剪后左移 1px 边距，垂直对齐保持不变
         shifted = Image.new("RGBA", (IPW * SS, IPH * SS), (0, 0, 0, 0))
-        shifted.paste(im.crop((left, 0, right + 1, IPH * SS)), (dx, 0))
+        shifted.paste(im.crop((left, 0, right + 1, IPH * SS)), (SS, 0))
         atlas.extend(pack_alpha_soft(shifted.resize((IPW, IPH), Image.Resampling.LANCZOS)))
         advs.append(max(4, min(IPW, (right - left + SS - 1) // SS + 2)))
     return bytes(atlas), bytes(advs)
