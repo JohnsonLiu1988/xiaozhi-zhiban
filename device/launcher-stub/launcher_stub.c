@@ -553,18 +553,23 @@ static const uint8_t *subf_lookup(uint32_t cp)
     return NULL;
 }
 
-/* ---- T5.54/T5.55 抗锯齿中英点阵字库（GBFA, 1B/px alpha, mmap 只读）----
+/* ---- T5.54/T5.55/T5.57 抗锯齿中英点阵字库（GBFA, 1B/px alpha, mmap 只读）----
  * 两档全字集（7445 汉字 + ASCII 0x20-0x7E），8x 超采样生成，与 dash_assets.h 同源：
  *   [0] 18x20 主小字 / 查词释义（gb2312_aa18.bin）
  *   [1] 14x16 次级小字 / 拼音 / 提示行（gb2312_aa14.bin）
+ * 一档识字字库表专用（299 去重汉字，与田字格 glyphs.bin 同源 Arphic UKai 楷体）：
+ *   [2] 26x26 识字字库表网格汉字（lit_lib_aa.bin）
  * 找不到或格式不符时回退内嵌字库 / 16px GBF16 点阵，保证旧设备可用。 */
-#define AA_N 2
+#define AA_N 3
 #define AA_MAIN 0
 #define AA_SUB  1
+#define AA_LIT  2
 #define AA_MAIN_W 18
 #define AA_MAIN_H 20
 #define AA_SUB_W  14
 #define AA_SUB_H  16
+#define AA_LIT_W  26
+#define AA_LIT_H  26
 struct aa_font {
     const char *rel;
     int w, h;
@@ -575,6 +580,7 @@ struct aa_font {
 static struct aa_font g_aa[AA_N] = {
     { "background/gb2312_aa18.bin", AA_MAIN_W, AA_MAIN_H, 0 },
     { "background/gb2312_aa14.bin", AA_SUB_W, AA_SUB_H, 0 },
+    { "background/lit_lib_aa.bin", AA_LIT_W, AA_LIT_H, 0 },
 };
 
 static void aa_ensure(int id)
@@ -648,6 +654,7 @@ static void aa_ensure_all(void)
 {
     aa_ensure(AA_MAIN);
     aa_ensure(AA_SUB);
+    aa_ensure(AA_LIT);
 }
 
 /* ---- T5.12 独立 IPA 音标字库（GBF2，24px，/var/upgrade/background/ipa_24.bin）----
@@ -6719,7 +6726,7 @@ static void lit_lib_draw(void)
     g_lit_nav_btn[3][2] = 752; g_lit_nav_btn[3][3] = 128;
     overlay_btn(660, 90, 92, 34, "清空", edge, muted);
 
-    /* 汉字网格：12 列 × 5 行，24px 楷体点阵 + 12px 无调拼音 */
+    /* 汉字网格：12 列 × 5 行，26px 抗锯齿楷体（与田字格同源）+ 14px 无调拼音 */
     int start = g_lit_lib_page * LIT_LIB_PAGE_SZ;
     for (int k = 0; k < LIT_LIB_PAGE_SZ; k++) {
         int c = k % LIT_LIB_COLS, r = k / LIT_LIB_COLS;
@@ -6730,7 +6737,12 @@ static void lit_lib_draw(void)
             int sel = (g_lit_match[idx] == g_lit_idx);
             fb_rect(gx, gy, 58, 50, sel ? accent : edge);
             fb_rect(gx + 1, gy + 1, 56, 48, sel ? (ov_dark() ? 0x11CA : 0xE7BF) : card);
-            fb_subtitle(gx + 17, gy + 2, 28, 1, ink, 24, e.hanzi);
+            const unsigned char *hp = (const unsigned char *)e.hanzi;
+            uint32_t cp = utf8_next(&hp);
+            const uint8_t *aa = aa_lookup(AA_LIT, cp, NULL);
+            if (aa) dash_blit_tint(aa, AA_LIT_W, AA_LIT_H,
+                                   gx + (58 - AA_LIT_W) / 2, gy + 2, ink);
+            else fb_subtitle(gx + 17, gy + 2, 28, 1, ink, 24, e.hanzi);
             char py[20];
             lit_pinyin_plain(g_lit_match[idx], py, sizeof(py));
             dash_tiny_center(gx + 29, gy + 30, py, muted);

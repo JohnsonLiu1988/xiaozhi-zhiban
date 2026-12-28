@@ -114,6 +114,7 @@ jobs:
           cp device/launcher-stub/gb2312_16.bin device/launcher-stub/build/
           cp device/launcher-stub/gb2312_aa18.bin device/launcher-stub/build/
           cp device/launcher-stub/gb2312_aa14.bin device/launcher-stub/build/
+          cp device/launcher-stub/lit_lib_aa.bin device/launcher-stub/build/
           cp device/launcher-stub/ipa_24.bin device/launcher-stub/build/
           cp device/launcher-stub/strokes.bin device/launcher-stub/build/
           cp device/launcher-stub/lit_audio.bin device/launcher-stub/build/
@@ -122,7 +123,7 @@ jobs:
           cp device/launcher-stub/bg_lit.bmp device/launcher-stub/build/
           cp device/launcher-stub/bg_word.bmp device/launcher-stub/build/
           # manifest 记录源码 md5，便于本地核对
-          (cd device/launcher-stub && md5sum launcher_stub.c wake_hud_logic.h sound_fx.c sound_fx.h dash_assets.h manager.wrapper.sh launcher_entry.sh resp build.sh gb2312_16.bin gb2312_aa18.bin gb2312_aa14.bin ipa_24.bin strokes.bin lit_audio.bin bg_settings.bmp bg_wifi.bmp bg_lit.bmp bg_word.bmp) \
+          (cd device/launcher-stub && md5sum launcher_stub.c wake_hud_logic.h sound_fx.c sound_fx.h dash_assets.h manager.wrapper.sh launcher_entry.sh resp build.sh gb2312_16.bin gb2312_aa18.bin gb2312_aa14.bin lit_lib_aa.bin ipa_24.bin strokes.bin lit_audio.bin bg_settings.bmp bg_wifi.bmp bg_lit.bmp bg_word.bmp) \
             > device/launcher-stub/build/SOURCE_MD5
 
       - name: 上传 launcher stub 产物
@@ -139,6 +140,7 @@ jobs:
             device/launcher-stub/build/gb2312_16.bin
             device/launcher-stub/build/gb2312_aa18.bin
             device/launcher-stub/build/gb2312_aa14.bin
+            device/launcher-stub/build/lit_lib_aa.bin
             device/launcher-stub/build/ipa_24.bin
             device/launcher-stub/build/strokes.bin
             device/launcher-stub/build/lit_audio.bin
