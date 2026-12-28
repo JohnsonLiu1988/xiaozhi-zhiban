@@ -757,6 +757,21 @@ static void fb_rect(int x, int y, int w, int h, uint16_t color)
             fb_px(xx, yy, color);
 }
 
+/* 按 alpha 混合单像素（与 fb_px 共用横屏->竖屏旋转映射） */
+static void fb_blend_px(int x, int y, uint16_t color, int a)
+{
+    if (!g_fb || x < 0 || x >= UI_W || y < 0 || y >= UI_H) return;
+    int px = FB_PHYS_W - 1 - y;
+    int py = x;
+    uint16_t *dst = &g_fb[py * FB_PHYS_W + px];
+    if (a >= 255) { *dst = color; return; }
+    uint16_t bg = *dst;
+    int r = (((color >> 11) & 0x1f) * a + ((bg >> 11) & 0x1f) * (255 - a) + 127) / 255;
+    int g = (((color >> 5) & 0x3f) * a + ((bg >> 5) & 0x3f) * (255 - a) + 127) / 255;
+    int b = ((color & 0x1f) * a + (bg & 0x1f) * (255 - a) + 127) / 255;
+    *dst = (uint16_t)((r << 11) | (g << 5) | b);
+}
+
 /* ---- 设置中心视觉原语（借鉴 zhiban-ui redesign：圆角卡片 + 发丝线 + 单色图标） ----
  * RGB565 无抗锯齿，用整数半径的圆角矩形；半径像素逐行算边界，纯 fb_px 实现。 */
 static void fb_round_rect(int x, int y, int w, int h, int r, uint16_t color)
@@ -6362,32 +6377,63 @@ static void lit_bitmap_draw(const uint8_t *b, int bw, int ph, int ox, int oy, ui
     }
 }
 
-/* 笔画轮廓多边形扫描线填充：灰底稿与已完成红笔用同一轮廓，100% 覆盖 */
-static void lit_poly_fill(const uint8_t *pts, int n, int ox, int oy, uint16_t color)
+/* T5.56 笔画轮廓 4x 超采样抗锯齿填充：
+ * 灰底稿与已完成红笔共用同一轮廓与覆盖率缓冲 g_lit_cov（40KB BSS），
+ * 逐笔取 alpha 并集（max）避免交叉处加深，最后一次性混合到 fb，
+ * 保证红笔写完后 100% 覆盖灰底稿且斜边无 1bit 阶梯。 */
+#define LIT_AA_SS 4
+static uint8_t g_lit_cov[200 * 200];
+
+static void lit_poly_accum(const uint8_t *pts, int n)
 {
     if (n < 3) return;
     int xs[256];
     for (int y = 0; y < 200; y++) {
-        int sy = (y * 255 + 100) / 200; /* 量化坐标 0..255 对应像素行 0..199 */
-        int cnt = 0;
-        for (int i = 0, j = n - 1; i < n; j = i++) {
-            int y0 = pts[j * 2 + 1], y1 = pts[i * 2 + 1];
-            if ((y0 > sy) == (y1 > sy)) continue;
-            int x0 = pts[j * 2], x1 = pts[i * 2];
-            if (cnt < 256)
-                xs[cnt++] = (x0 + (sy - y0) * (x1 - x0) / (y1 - y0)) * 200 / 255;
+        uint8_t cov = 0;
+        for (int sub = 0; sub < LIT_AA_SS; sub++) {
+            /* 子行中心用定点坐标 (0..200*4*255)，避免量化坐标取整造成纵向重复采样 */
+            int sy = (y * LIT_AA_SS + sub) * 255 + 127;
+            int cnt = 0;
+            for (int i = 0, j = n - 1; i < n; j = i++) {
+                int y0 = pts[j * 2 + 1] * 200 * LIT_AA_SS;
+                int y1 = pts[i * 2 + 1] * 200 * LIT_AA_SS;
+                if ((y0 > sy) == (y1 > sy)) continue;
+                int x0 = pts[j * 2], x1 = pts[i * 2];
+                if (cnt < 256)
+                    xs[cnt++] = (x0 + (sy - y0) * (x1 - x0) / (y1 - y0)) * 200 * LIT_AA_SS / 255;
+            }
+            if (cnt < 2) continue;
+            for (int a = 1; a < cnt; a++) {
+                int v = xs[a], b = a - 1;
+                while (b >= 0 && xs[b] > v) { xs[b + 1] = xs[b]; b--; }
+                xs[b + 1] = v;
+            }
+            for (int a = 0; a + 1 < cnt; a += 2) {
+                int x0 = xs[a], x1 = xs[a + 1];
+                if (x1 < 0 || x0 >= 200 * LIT_AA_SS) continue;
+                if (x0 < 0) x0 = 0;
+                if (x1 > 200 * LIT_AA_SS) x1 = 200 * LIT_AA_SS;
+                for (int x = x0; x < x1; x++) {
+                    uint8_t v = cov + 64; /* 1/4 子行覆盖；4 子行全中 = 256 -> 255 */
+                    if (v > 255) v = 255;
+                    if (v > cov) cov = v;
+                }
+            }
         }
-        if (cnt < 2) continue;
-        for (int a = 1; a < cnt; a++) {
-            int v = xs[a], b = a - 1;
-            while (b >= 0 && xs[b] > v) { xs[b + 1] = xs[b]; b--; }
-            xs[b + 1] = v;
+        if (cov) {
+            uint8_t *row = g_lit_cov + y * 200;
+            for (int x = 0; x < 200; x++)
+                if (cov > row[x]) row[x] = cov;
         }
-        for (int a = 0; a + 1 < cnt; a += 2) {
-            int x0 = ox + xs[a], x1 = ox + xs[a + 1];
-            if (x1 < x0) continue;
-            fb_rect(x0, oy + y, x1 - x0 + 1, 1, color);
-        }
+    }
+}
+
+static void lit_cov_flush(int ox, int oy, uint16_t color)
+{
+    for (int y = 0; y < 200; y++) {
+        const uint8_t *row = g_lit_cov + y * 200;
+        for (int x = 0; x < 200; x++)
+            if (row[x]) fb_blend_px(ox + x, oy + y, color, row[x]);
     }
 }
 
@@ -6398,17 +6444,19 @@ static void lit_outline_base_draw(int idx, int ox, int oy, uint16_t color)
     uint32_t off = 0;
     int nstrokes = 0;
     if (!lit_stroke_info(idx, &off, &nstrokes)) return;
+    memset(g_lit_cov, 0, sizeof(g_lit_cov));
     const uint8_t *p = g_stroke_map + off;
     for (int s = 0; s < nstrokes; s++) {
         int no = p[0];
         const uint8_t *op = p + 1;
         if ((size_t)(p - g_stroke_map) + 2 + (size_t)no * 2 > g_stroke_map_size) break;
-        lit_poly_fill(op, no, ox, oy, color);
+        lit_poly_accum(op, no);
         p += 1 + (size_t)no * 2;
         int nm = p[0];
         if ((size_t)(p - g_stroke_map) + 1 + (size_t)nm * 2 > g_stroke_map_size) break;
         p += 1 + (size_t)nm * 2;
     }
+    lit_cov_flush(ox, oy, color);
 }
 
 /* 红色笔顺粗线：9x9 方刷沿中心线插值，用于当前笔渐进动画 */
@@ -6433,6 +6481,9 @@ static void lit_stroke_draw(int idx, int ox, int oy, int done, int frac)
     if (!lit_stroke_info(idx, &off, &nstrokes)) return;
     if (done > nstrokes) done = nstrokes;
     const uint8_t *p = g_stroke_map + off;
+    const uint8_t *cur_mp = NULL;
+    int cur_nm = 0;
+    memset(g_lit_cov, 0, sizeof(g_lit_cov));
     for (int s = 0; s < nstrokes; s++) {
         int no = p[0];
         const uint8_t *op = p + 1;
@@ -6442,28 +6493,29 @@ static void lit_stroke_draw(int idx, int ox, int oy, int done, int frac)
         const uint8_t *mp = p + 1;
         if ((size_t)(p - g_stroke_map) + 1 + (size_t)nm * 2 > g_stroke_map_size) break;
         p += 1 + (size_t)nm * 2;
-        if (s < done) {
-            lit_poly_fill(op, no, ox, oy, LIT_RED);
-        } else if (s == done && frac > 0 && nm >= 2) {
-            /* 当前笔按中心线渐进书写，完成后由轮廓填充接管实现全覆盖 */
-            int segs = (nm - 1) * frac / 100;
-            if (segs < 1) segs = 1;
-            if (segs > nm - 1) segs = nm - 1;
-            int rem = (nm - 1) * frac - segs * 100;
-            int last_x = ox + mp[0] * 200 / 255;
-            int last_y = oy + mp[1] * 200 / 255;
-            for (int k = 1; k <= segs; k++) {
-                int nx = ox + mp[k * 2] * 200 / 255;
-                int ny = oy + mp[k * 2 + 1] * 200 / 255;
-                if (k == segs && rem > 0 && k < nm - 1) {
-                    int tx = ox + mp[(k + 1) * 2] * 200 / 255;
-                    int ty = oy + mp[(k + 1) * 2 + 1] * 200 / 255;
-                    nx = nx + (tx - nx) * rem / 100;
-                    ny = ny + (ty - ny) * rem / 100;
-                }
-                lit_thick_line(last_x, last_y, nx, ny, LIT_RED);
-                last_x = nx; last_y = ny;
+        if (s < done) lit_poly_accum(op, no);
+        else if (s == done) { cur_mp = mp; cur_nm = nm; }
+    }
+    lit_cov_flush(ox, oy, LIT_RED);
+    if (frac > 0 && cur_mp && cur_nm >= 2) {
+        /* 当前笔按中心线渐进书写，完成后由轮廓填充接管实现全覆盖 */
+        int segs = (cur_nm - 1) * frac / 100;
+        if (segs < 1) segs = 1;
+        if (segs > cur_nm - 1) segs = cur_nm - 1;
+        int rem = (cur_nm - 1) * frac - segs * 100;
+        int last_x = ox + cur_mp[0] * 200 / 255;
+        int last_y = oy + cur_mp[1] * 200 / 255;
+        for (int k = 1; k <= segs; k++) {
+            int nx = ox + cur_mp[k * 2] * 200 / 255;
+            int ny = oy + cur_mp[k * 2 + 1] * 200 / 255;
+            if (k == segs && rem > 0 && k < cur_nm - 1) {
+                int tx = ox + cur_mp[(k + 1) * 2] * 200 / 255;
+                int ty = oy + cur_mp[(k + 1) * 2 + 1] * 200 / 255;
+                nx = nx + (tx - nx) * rem / 100;
+                ny = ny + (ty - ny) * rem / 100;
             }
+            lit_thick_line(last_x, last_y, nx, ny, LIT_RED);
+            last_x = nx; last_y = ny;
         }
     }
 }
