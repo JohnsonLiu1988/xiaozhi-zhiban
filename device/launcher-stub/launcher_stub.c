@@ -5661,20 +5661,25 @@ static void word_wrap_ipa(const char *src, char *dst, size_t n)
 /* 前向声明（抗锯齿 tint 混合定义在下方绘制区） */
 static void dash_blit_tint(const uint8_t *alpha, int w, int h, int ox, int oy, uint16_t color);
 
-/* 查词释义：18x20 抗锯齿中英点阵（GBFA），中文 +2px 字距、ASCII 按墨宽推进；最多两行。
+/* 查词释义：18x20 抗锯齿中英点阵（GBFA），中文 +2px 字距、ASCII 按墨宽推进；最多三行。
+ * 超出容量时先算后排，在末行留出「...」并回退半截字符，避免停在「<」这类残缺处。
  * 字库缺失时回退 16px GBF16 点阵 + 5x7 ASCII。 */
+struct word_def_glyph { uint32_t cp; int x, y, adv; };
 static int word_def_draw(int x0, int y0, int max_w, int max_lines, uint16_t color, const char *s)
 {
     if (!g_fb || !s || !s[0]) return 0;
     aa_ensure(AA_MAIN);
     int px = g_gb_px ? g_gb_px : 16;
-    int s_ascii = 2, line_h = AA_MAIN_H + 2;
+    int s_ascii = 2, line_h = AA_MAIN_H + 1;
     int x = x0, y = y0, line = 1;
     const unsigned char *p = (const unsigned char *)s;
+    struct word_def_glyph gs[160];
+    int n = 0, truncated = 0;
+    const int dot_w = 3 * (6 * s_ascii + 1); /* "..." 预留宽度 */
     while (*p) {
         uint32_t cp = utf8_next(&p);
         if (cp == '\n') {
-            if (line >= max_lines) break;
+            if (line >= max_lines) { truncated = 1; break; }
             line++; x = x0; y += line_h; continue;
         }
         int adv = (cp >= 0x80) ? (px + 2) : (6 * s_ascii + 1);
@@ -5682,20 +5687,42 @@ static int word_def_draw(int x0, int y0, int max_w, int max_lines, uint16_t colo
         if (g && adv == 0) adv = aa_ink_adv(g, AA_MAIN_W, AA_MAIN_H);
         if (g && adv > AA_MAIN_W + 2) adv = AA_MAIN_W + 2;
         if (x + adv > x0 + max_w) {
-            if (line >= max_lines) break;
+            if (line >= max_lines) { truncated = 1; break; }
             line++; x = x0; y += line_h;
         }
-        if (g) {
-            dash_blit_tint(g, AA_MAIN_W, AA_MAIN_H, x, y, color);
-        } else if (cp < 0x80) {
-            char tmp[2] = {(char)cp, 0};
-            fb_ascii(x, y + 2, s_ascii, color, tmp);
+        if (n < (int)(sizeof(gs) / sizeof(gs[0]))) {
+            gs[n].cp = cp; gs[n].x = x; gs[n].y = y; gs[n].adv = adv;
+            n++;
         } else {
-            const uint8_t *bg = gb_lookup(cp);
-            if (bg) fb_glyph_n(x, y, color, bg, px);
-            else fb_ascii(x, y + 2, s_ascii, color, "?");
+            truncated = 1;
+            break;
         }
         x += adv;
+    }
+    /* 末行为「...」腾出空间，并丢弃因此溢出的末尾字形（不画半截字符） */
+    while (truncated && n > 0 && gs[n - 1].y == y0 + (line - 1) * line_h &&
+           gs[n - 1].x + gs[n - 1].adv > x0 + max_w - dot_w) {
+        n--;
+    }
+    for (int i = 0; i < n; i++) {
+        uint32_t cp = gs[i].cp;
+        const uint8_t *g = aa_lookup(AA_MAIN, cp, NULL);
+        if (g) {
+            dash_blit_tint(g, AA_MAIN_W, AA_MAIN_H, gs[i].x, gs[i].y, color);
+        } else if (cp < 0x80) {
+            char tmp[2] = {(char)cp, 0};
+            fb_ascii(gs[i].x, gs[i].y + 2, s_ascii, color, tmp);
+        } else {
+            const uint8_t *bg = gb_lookup(cp);
+            if (bg) fb_glyph_n(gs[i].x, gs[i].y, color, bg, px);
+            else fb_ascii(gs[i].x, gs[i].y + 2, s_ascii, color, "?");
+        }
+    }
+    if (truncated) {
+        int dx = x0 + max_w - dot_w;
+        int dy = y0 + (line - 1) * line_h;
+        for (int k = 0; k < 3; k++)
+            fb_ascii(dx + k * (6 * s_ascii + 1), dy + 2, s_ascii, color, ".");
     }
     return line;
 }
@@ -5731,16 +5758,16 @@ static void word_card_draw(void)
     else
         dash_text_center(UI_W / 2, Y + 100, g_word_text, ink, 0);
 
-    /* 中文释义（1-2 行，18x20 抗锯齿中英点阵 + 深墨对比度） */
+    /* 中文释义（最多 3 行，18x20 抗锯齿中英点阵 + 深墨对比度，超长补「...」） */
     if (g_word_def[0])
-        word_def_draw(X + 40, Y + 140, W - 80, 2, ov_def(), g_word_def);
+        word_def_draw(X + 40, Y + 138, W - 80, 3, ov_def(), g_word_def);
     else
-        word_def_draw(X + 40, Y + 140, W - 80, 1, ov_def(),
+        word_def_draw(X + 40, Y + 138, W - 80, 1, ov_def(),
                       g_word_busy ? "正在查询..." : "");
 
     /* 音标两行：chip 标签「美」「英」+ 24px IPA 字库（[] 围起，符合词典惯例） */
     if (g_word_us[0] && g_word_us[0] != '-') {
-        int ry[2] = {Y + 186, Y + 232};
+        int ry[2] = {Y + 206, Y + 246};
         const char *tag[2] = {"美", "英"};
         char phon[2][80];
         word_wrap_ipa(g_word_us, phon[0], sizeof(phon[0]));
