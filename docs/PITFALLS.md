@@ -458,6 +458,15 @@ struct input_event { struct { long tv_sec; long tv_usec; } time;
 - **原则**：同类三路部署应共用「本地产物发现 → 版本比对 → 自动上传 → 执行更新」同一条链路；仅特殊产物（如有线注入模式的 `manager_patched`）才保留手动选文件。
 - **验收**：CI 52215084093 绿、`verify_launcher_artifact.sh` 20 PASS/0 FAIL；新 `/api/local-versions` 返回 `launcher_available:true` 与 `2.3.54-dev.748+147fb79`；版本一致时 POST `/api/launcher/upgrade` 返回 409「无可更新版本」；临时将设备状态版本改为 `2.3.54-dev.744-test` 后经面板一键更新，自动上传 826KB 并热更新回 `2.3.54-dev.745+395e93a`；随后 CI 新产物生效，经面板一键更新真实升级 `2.3.54-dev.745+395e93a` → `2.3.54-dev.748+147fb79`，`hot_update:true`、PID 213 连续、uptime 未中断、两份日志 0 行。
 
+### 4.36 Safari 无线连接不记 IP：前端无持久化 + 增加自动搜索设备 ✅（2026-12-28）
+- **用户反馈**：「请分析一下为何在 safari 浏览器里，面板无线登陆的方式，无法记住输入的 ip 地址」「可以按照你的方案来改，同时请设计增加自动搜索的方式来连接，这个更加方便」。
+- **根因**：`index.html` 的 `#deviceHost` 是 `<input type="text" value="">` 且无 `name`/`autocomplete`，`connectDevice()` 只把 host 写入内存 `S.wl.host`，全文件 0 处 `localStorage`/cookie/URL 持久化；Chrome 靠启发式表单自动填充看似"记住了"，Safari 自动填充更保守故不回填。服务端 `/api/info` 虽有 `xwebd_host`，前端也未消费。
+- **修复**（`panel/server.py`、`panel/static/{index.html,app.js,style.css}`）：
+  - IP 记忆优先级：`URL ?host=` > `localStorage['zb_panel_host']` > `/api/info` 的 `xwebd_host` / `default_host`；连接成功后 `saveHost()` 同时写 localStorage 并 `history.replaceState` 更新 URL（try/catch 兼容 Safari 隐私模式）；`#deviceHost` 补 `name="deviceHost" autocomplete="off"` 避免原生自动填充与脚本回填冲突。
+  - 自动搜索：`GET /api/discover` 多源发现——ADB 设备 `get_device_ip()` + `arp -an` 活跃主机 + ARP 不足时补扫本机最可能命中的 `/24`，过滤本机/组播/广播/保留地址，64 线程并发请求 `http://<ip>:8080/api/version` 验证并取版本号；前端「搜索设备」按钮展示候选（含 USB `localhost` 快捷项、来源标签、xwebd 版本、上次连接标记），仅发现 1 台且未连接时自动填入并直连，多台点击候选即连。
+- **原则**：浏览器对裸文本框的自动填充策略不可依赖，需要"记住"的状态必须由页面显式持久化；局域网设备发现放在后端执行，规避前端跨域限制。
+- **验收**：`GET /api/info` 返回 `xwebd_host` 与 `default_host`；`GET /api/discover` 约 0.5s 发现 `192.168.88.116`（`source=adb`、`version=1.6.0-dev.745+395e93a`、`subnet=192.168.88.0/24`），不再探测组播地址；`py_compile` 与 `node --check` 通过。
+
 ---
 
 ## 附：本次音量键修复的教训一句话版

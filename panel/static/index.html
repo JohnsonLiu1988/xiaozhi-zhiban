@@ -221,9 +221,11 @@
             <div class="card-header"><h2>设备状态</h2></div>
             <div class="connect-bar" style="margin-bottom:14px">
               <span id="connStatus" class="status-pill offline"><span class="status-dot offline"></span>离线</span>
-              <input type="text" id="deviceHost" class="input-host" value="" placeholder="设备IP / localhost">
+              <input type="text" id="deviceHost" name="deviceHost" autocomplete="off" class="input-host" value="" placeholder="设备IP / localhost">
+              <button id="btnDiscover" class="btn btn-ghost" onclick="discoverDevices()" title="自动搜索局域网内的设备">搜索设备</button>
               <button id="btnConnect" class="btn btn-primary" onclick="connectDevice()">连接</button>
             </div>
+            <div id="discoverResults" class="discover-results" style="display:none;margin-bottom:12px"></div>
             <div class="stat-grid">
               <div class="stat-item"><span class="stat-label">设备型号</span><span id="devModel" class="stat-value">--</span></div>
               <div class="stat-item"><span class="stat-label">内核版本</span><span id="devKernel" class="stat-value">--</span></div>
