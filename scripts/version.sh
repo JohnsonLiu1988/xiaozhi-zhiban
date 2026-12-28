@@ -6,6 +6,9 @@
 #   构建版本 = 基准版本 + git 元数据，用于区分同一基准版本下的不同构建
 #     - HEAD 恰好是 <prefix>-vX.Y.Z tag      -> X.Y.Z（正式发布版本）
 #     - 否则                              -> X.Y.Z-dev.<提交数>+<短SHA>[.dirty]
+#   .dirty 仅表示「源码有未提交改动」：排除构建产物目录(prebuilt/、build/)，
+#   否则 CI 顺序编译 assistant→xwebd→launcher 时，前一个 build.sh 回写
+#   tracked prebuilt/ 会让后两个模块被误判为 dirty（同一 SHA 出现两种版本串）。
 #     - 无 git 环境（如源码压缩包）        -> X.Y.Z
 #
 # 用法：source scripts/version.sh && compute_version "$BASE" assistant
@@ -40,7 +43,8 @@ compute_version() {
     sha="$(git -C "$REPO_ROOT" rev-parse --short=7 HEAD)"
 
     dirty=""
-    if [ -n "$(git -C "$REPO_ROOT" status --porcelain --untracked-files=no)" ]; then
+    if [ -n "$(git -C "$REPO_ROOT" status --porcelain --untracked-files=no \
+            -- . ':!*/prebuilt/*' ':!*/build/*')" ]; then
         dirty=".dirty"
     fi
 

@@ -434,6 +434,12 @@ struct input_event { struct { long tv_sec; long tv_usec; } time;
 - **原则**：预渲染位图切忌非整数倍软件插值放大；需要更大字号时直接以目标像素尺寸重新超采样生成，1:1 输出。
 - **验证方法**：从新旧 `dash_assets.h` 提取数字图集，按设备 `dash_blend_px` 混合公式在深色背景上模拟 `21:18`，旧版边缘可见红绿彩边与阶梯，新版边缘平滑、阴影柔和；真机进入屏保抓帧确认。
 
+### 4.33 CI 构建版本号误带 `.dirty`：dirty 判定排除构建产物 ✅（2026-12-28）
+- **用户反馈**：「设置是在 launcher_stub 里面吗？」「如果是 ci 触发的话，为何版本号后缀有.dirty」「所有 dirty 的定义到底是怎样的？ci 生成的是否应该加 dirty，如果源码没改的话」。
+- **根因**：`scripts/version.sh` 用 `git status --porcelain --untracked-files=no` 判定 `.dirty`，范围包含所有已跟踪文件，而 `device/*/prebuilt/*` 也是被 git 跟踪的。CI 顺序编译 `assistant → xwebd → launcher`，每个 `build.sh` 都会把二进制与 `version.h` 覆盖回 `prebuilt/`，因此第一个模块干净（`4.1.6-dev.608+c9a3ed5`）、后两个模块在计算版本时必然看到前序产物变更而误报 `1.6.0-dev.739+c9a3ed5.dirty` / `2.3.54-dev.739+c9a3ed5.dirty`，违背 `README.md`「同一提交重复构建版本一致」的约定。
+- **修复**：`version.sh` 的 dirty 判定加 pathspec `-- . ':!*/prebuilt/*' ':!*/build/*'`，仅统计源码/资源改动；本地改源码未提交仍带 `.dirty`，CI 纯提交构建与 tag 发布均不带。
+- **原则**：`.dirty` 语义是「源码含未提交变更、不可由 commit 复现」，构建脚本自身回写的产物不能算作源码脏；版本后缀只由提交与源码状态决定，与构建顺序无关。
+
 ---
 
 ## 附：本次音量键修复的教训一句话版
