@@ -2505,6 +2505,117 @@ function downloadDiagBundle() {
     setTimeout(function() { URL.revokeObjectURL(a.href); }, 1000);
 }
 
+// ==================== 输出框字号缩放与全屏阅读 ====================
+var OUTPUT_FS_KEY = 'zb_panel_output_fs';
+var OUTPUT_FS_MIN = 10;
+var OUTPUT_FS_MAX = 16;
+var OUTPUT_FS_DEFAULT = 12;
+var _outputFs = OUTPUT_FS_DEFAULT;
+var _logExpandBackup = null;
+
+var LOG_EXPAND_TITLES = {
+    panel: '面板日志',
+    xwebd: '面板内核',
+    assistant: '语音助手',
+    launcher: '启动器'
+};
+
+function restoreOutputZoom() {
+    var saved = 0;
+    try { saved = parseInt(localStorage.getItem(OUTPUT_FS_KEY), 10); } catch (e) {}
+    if (!isFinite(saved)) saved = OUTPUT_FS_DEFAULT;
+    setOutputZoom(saved, true);
+}
+
+function setOutputZoom(px, silent) {
+    var v = parseInt(px, 10);
+    if (!isFinite(v)) v = OUTPUT_FS_DEFAULT;
+    v = Math.max(OUTPUT_FS_MIN, Math.min(OUTPUT_FS_MAX, v));
+    if (v === _outputFs && !silent) return;
+    _outputFs = v;
+
+    /* 缩放前记录滚动锚点: 已在底部则继续贴底, 否则按比例保留阅读位置 */
+    var anchors = [];
+    document.querySelectorAll('.log-container, .diag-bundle-text').forEach(function(el) {
+        var max = el.scrollHeight - el.clientHeight;
+        anchors.push({
+            el: el,
+            atBottom: max <= 1 || el.scrollTop >= max - 1,
+            ratio: max > 0 ? el.scrollTop / max : 0
+        });
+    });
+
+    document.documentElement.style.setProperty('--output-fs', v + 'px');
+    document.querySelectorAll('.output-zoom-val').forEach(function(el) { el.textContent = v + 'px'; });
+    try { localStorage.setItem(OUTPUT_FS_KEY, String(v)); } catch (e) {}
+
+    anchors.forEach(function(a) {
+        var max = a.el.scrollHeight - a.el.clientHeight;
+        a.el.scrollTop = a.atBottom ? a.el.scrollHeight : (max > 0 ? a.ratio * max : 0);
+    });
+    if (!silent) toast('输出框字号 ' + v + 'px', 'info');
+}
+
+function initOutputZoom() {
+    var html = '<button class="btn btn-ghost btn-xs" data-output-zoom-delta="-1" title="缩小输出框字号">A-</button>'
+        + '<span class="output-zoom-val">' + _outputFs + 'px</span>'
+        + '<button class="btn btn-ghost btn-xs" data-output-zoom-delta="1" title="放大输出框字号">A+</button>';
+    document.querySelectorAll('[data-output-zoom]').forEach(function(el) { el.innerHTML = html; });
+    document.addEventListener('click', function(e) {
+        var btn = e.target.closest('[data-output-zoom-delta]');
+        if (!btn) return;
+        setOutputZoom(_outputFs + parseInt(btn.getAttribute('data-output-zoom-delta'), 10));
+    });
+    document.addEventListener('keydown', function(e) {
+        if (e.key !== 'Escape') return;
+        if (_logExpandBackup) closeLogExpand();
+        else if ($('diagBundleModal') && $('diagBundleModal').style.display === 'flex') closeDiagBundleModal();
+    });
+    restoreOutputZoom();
+}
+
+/* 全屏阅读直接移动原 .log-container 节点, SSE 自动刷新与滚动位置无缝延续,
+ * 关闭时还原到原 DOM 位置; 不复制内容, 不额外触发日志请求 */
+function openLogExpand(source) {
+    var container = $(getLogContainerId(source));
+    if (!container || _logExpandBackup) return;
+    var body = $('logExpandBody');
+    if (!body) return;
+    var titleEl = $('logExpandTitle');
+    if (titleEl) titleEl.textContent = (LOG_EXPAND_TITLES[source] || '日志') + ' · 全屏';
+    _logExpandBackup = {
+        node: container,
+        parent: container.parentNode,
+        next: container.nextSibling
+    };
+    body.appendChild(container);
+    showOverlay('logExpandModal');
+}
+
+function closeLogExpand() {
+    if (!_logExpandBackup) return;
+    var b = _logExpandBackup;
+    _logExpandBackup = null;
+    hideOverlay('logExpandModal');
+    if (b.parent) b.parent.insertBefore(b.node, b.next);
+}
+
+function toggleDiagFullscreen() {
+    var modal = document.querySelector('#diagBundleModal .modal');
+    if (!modal) return;
+    var full = modal.classList.toggle('modal-fullscreen');
+    var btn = $('btnDiagFullscreen');
+    if (btn) btn.textContent = full ? '还原' : '全屏';
+}
+
+function closeDiagBundleModal() {
+    var modal = document.querySelector('#diagBundleModal .modal');
+    if (modal) modal.classList.remove('modal-fullscreen');
+    var btn = $('btnDiagFullscreen');
+    if (btn) btn.textContent = '全屏';
+    hideOverlay('diagBundleModal');
+}
+
 async function reselectUsbMode() {
     if (!S.wl.connected) return;
     if (!await showConfirm('确定重新选择USB模式？\n\n设备将重新显示USB模式选择页面')) return;
@@ -4083,6 +4194,7 @@ document.addEventListener('DOMContentLoaded', function() {
     updateSairLocks();
     renderMcpTools();
     restoreHost();
+    initOutputZoom();
 
     var discoverBox = $('discoverResults');
     if (discoverBox) {
