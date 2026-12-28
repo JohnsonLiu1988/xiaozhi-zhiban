@@ -439,7 +439,13 @@ struct input_event { struct { long tv_sec; long tv_usec; } time;
 - **根因**：`scripts/version.sh` 用 `git status --porcelain --untracked-files=no` 判定 `.dirty`，范围包含所有已跟踪文件，而 `device/*/prebuilt/*` 也是被 git 跟踪的。CI 顺序编译 `assistant → xwebd → launcher`，每个 `build.sh` 都会把二进制与 `version.h` 覆盖回 `prebuilt/`，因此第一个模块干净（`4.1.6-dev.608+c9a3ed5`）、后两个模块在计算版本时必然看到前序产物变更而误报 `1.6.0-dev.739+c9a3ed5.dirty` / `2.3.54-dev.739+c9a3ed5.dirty`，违背 `README.md`「同一提交重复构建版本一致」的约定。
 - **修复**：`version.sh` 的 dirty 判定加 pathspec `-- . ':!*/prebuilt/*' ':!*/build/*'`，仅统计源码/资源改动；本地改源码未提交仍带 `.dirty`，CI 纯提交构建与 tag 发布均不带。
 - **原则**：`.dirty` 语义是「源码含未提交变更、不可由 commit 复现」，构建脚本自身回写的产物不能算作源码脏；版本后缀只由提交与源码状态决定，与构建顺序无关。
-- **验收**：CI 52209319852 绿，三端版本全部无 `.dirty` 且同一 SHA `4f57d32`（sair `4.1.6-dev.611+4f57d32` / xwebd `1.6.0-dev.742+4f57d32` / launcher `2.3.54-dev.742+4f57d32`）；`verify_launcher_artifact.sh` 20 PASS/0 FAIL；临时仓库模拟确认「仅产物变更→不 dirty、源码变更→dirty」。
+- **验收**：CI 52209319852 绿，三端版本全部无 `.dirty` 且同一 SHA `4f57d32`（sair `4.1.6-dev.611+4f57d32` / xwebd `1.6.0-dev.742+4f57d32` / launcher `2.3.54-dev.742+4f57d32`）；`verify_launcher_artifact.sh` 20 PASS/0 FAIL；临时仓库模拟确认「仅产物变更→不 dirty、源码变更→dirty」，本地改源码后 `build.sh` 输出 `...+32e8ebb.dirty` 亦确认生效。
+
+### 4.34 launcher 热更新机制与 sair 对齐：cmd.json 自轮询 + 自写热更新标记 ✅（2026-12-28）
+- **用户反馈**：「热更吧，同时注意一下，启动器的热更新似乎与其他的方法不一致，请顺便调整一下」。
+- **不一致点**：① sair 只需写 `/tmp/sair_cmd.json` 就会由 `api_server` 轮询后自行 execvp，而 launcher 必须额外 `kill -SIGUSR1` 才能绕过 `get_msg()` 30s 阻塞；② launcher 的 `hot_update:true` 识别依赖 xwebd `/api/launcher/upgrade` 预先写 `.launcher_hot_update` 标记，adb 手动热更不写该标记时状态文件误报 `hot_update:false`（sair 则通过 `app_running_list` 共享内存自识别）；③ applib 定时器 SIGUSR1 触发 `do_launcher_hot_update()` 时 cmd.json 不存在仍打 WARN `no upgrade cmd ... ignored`。
+- **修复**（`device/launcher-stub/launcher_stub.c`）：新增 `launcher_cmd_poll()` 在 `ui_thread` 约 0.75s 低频节拍检查 `/tmp/launcher_cmd.json`，发现 `upgrade` 即向自身发 SIGUSR1 走原有快速 execv 路径——从此仅写 cmd.json 即可热更，外部 SIGUSR1 保留兼容；新增 async-signal-safe 的 `pid_to_dec()` / `launcher_write_hot_mark()`，在 execv 前由 launcher 自己写 `.launcher_hot_update`（当前 PID），不再依赖调用方；`do_launcher_hot_update()` 仅在 cmd.json 存在但内容不符时打 WARN，applib 定时器信号静默返回。
+- **原则**：同类进程的热更新语义应统一为「写命令文件即触发、进程自识别热更新态」，外部信号只作加速兼容而非必要条件。
 
 ---
 

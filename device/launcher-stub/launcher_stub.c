@@ -133,6 +133,30 @@ static void logmsg_lv(int level, const char *fmt, ...)
 static struct sigaction g_old_sigusr1_sa;
 static volatile sig_atomic_t g_hot_update_pending = 0;
 
+/* PID 转十进制 ASCII，返回长度；纯算术，async-signal-safe（信号上下文不用 snprintf） */
+static int pid_to_dec(int pid, char *out, int sz)
+{
+    char tmp[16];
+    int n = 0;
+    if (pid <= 0) { if (sz > 1) { out[0] = '0'; out[1] = '\0'; return 1; } return 0; }
+    while (pid > 0 && n < (int)sizeof(tmp)) { tmp[n++] = (char)('0' + pid % 10); pid /= 10; }
+    int k = 0;
+    while (n > 0 && k + 1 < sz) out[k++] = tmp[--n];
+    out[k] = '\0';
+    return k;
+}
+
+/* 写热更新识别标记：由 launcher 自己写，与 xwebd /api/launcher/upgrade 写入内容一致，
+ * 使 adb 手动热更与面板热更行为一致，不再依赖调用方预先写标记
+ * （对齐 sair 通过 app_running_list 自识别热更新）。async-signal-safe。 */
+static void launcher_write_hot_mark(int pid)
+{
+    char mark[16];
+    int len = pid_to_dec(pid, mark, sizeof(mark));
+    int fd = open("/var/upgrade/.launcher_hot_update", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd >= 0) { if (len > 0) (void)write(fd, mark, (size_t)len); close(fd); }
+}
+
 static void sigusr1_handler(int sig)
 {
     /* get_msg 空闲阻塞约 30s，若仅置标志等主循环处理，热更新会延迟半分钟。
@@ -147,6 +171,7 @@ static void sigusr1_handler(int sig)
         if (n > 0) {
             buf[n] = '\0';
             if (strstr(buf, "upgrade")) {
+                launcher_write_hot_mark((int)getpid());
                 unlink("/tmp/launcher_cmd.json");
                 unlink("/tmp/launcher_status.json");
                 for (int i = 3; i < 256; i++) close(i);
@@ -178,25 +203,43 @@ static void stub_install_sigusr1(void)
     sigprocmask(SIG_UNBLOCK, &set, NULL);
 }
 
+/* T5.52: 与 sair 对齐——仅写 /tmp/launcher_cmd.json 即可触发热更，无需外部 kill SIGUSR1。
+ * 在 ui_thread 低频节拍检查，发现 upgrade 命令后向自身发 SIGUSR1 走既有快速 execv 路径。 */
+static void launcher_cmd_poll(void)
+{
+    int fd = open("/tmp/launcher_cmd.json", O_RDONLY);
+    if (fd < 0) return;
+    char buf[128];
+    ssize_t n = read(fd, buf, sizeof(buf) - 1);
+    close(fd);
+    if (n > 0) {
+        buf[n] = '\0';
+        if (strstr(buf, "upgrade")) kill(getpid(), SIGUSR1);
+    }
+}
+
 /* 读取 /tmp/launcher_cmd.json，仅当 cmd=upgrade 时执行 execv 自替换 */
 static void do_launcher_hot_update(void)
 {
     const char *bin = "/var/upgrade/launcher";
     char cmd_buf[256] = {0};
     int fd = open("/tmp/launcher_cmd.json", O_RDONLY);
+    int has_cmd = (fd >= 0);
     if (fd >= 0) {
         ssize_t n = read(fd, cmd_buf, sizeof(cmd_buf) - 1);
         close(fd);
         if (n > 0) cmd_buf[n] = '\0';
     }
     if (!strstr(cmd_buf, "upgrade")) {
-        LOG_W("hot update: no upgrade cmd in /tmp/launcher_cmd.json, ignored");
+        /* applib 定时器 SIGUSR1 是正常心跳，cmd.json 不存在时静默返回，避免误报 WARN */
+        if (has_cmd) LOG_W("hot update: no upgrade cmd in /tmp/launcher_cmd.json, ignored");
         return;
     }
     if (access(bin, X_OK) != 0) {
         LOG_E("hot update: %s not executable, ignored", bin);
         return;
     }
+    launcher_write_hot_mark((int)getpid());
     unlink("/tmp/launcher_cmd.json");
     unlink("/tmp/launcher_status.json");
     LOG_I("hot update: execv %s pid=%d ver=%s", bin, (int)getpid(), LAUNCHER_VERSION);
@@ -7434,7 +7477,10 @@ static void *ui_thread(void *arg)
     char prev_state[36] = "";
     char prev_sub[SUBTITLE_MAX + 1] = "";
     while (g_run) {
-        if ((ticks++ % 25) == 0) { bg_mkdir_if_card(); saver_rescan(); stub_log_level_reload(); }
+        if ((ticks++ % 25) == 0) {
+            bg_mkdir_if_card(); saver_rescan(); stub_log_level_reload();
+            launcher_cmd_poll(); /* T5.52: 仅写 cmd.json 即可热更，与 sair 对齐 */
+        }
         standby_reload_if_changed();
         /* 记录硬件熄屏态（含 bl_power/bl_onoff 链），点亮后靠 2s 记忆窗口补判 */
         screen_off_tick();
