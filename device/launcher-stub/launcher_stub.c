@@ -4186,7 +4186,8 @@ static void wifi_dlg_collect(void)
 
 static void wifi_dlg_close(const char *why)
 {
-    if (!g_native_dialog_active) return;
+    /* 设置中心打开时 g_native_dialog_active 也置 1, 不能误当成 WiFi 弹窗关掉 */
+    if (!g_native_dialog_active || g_settings_active) return;
     int back_to_settings = g_wifi_from_settings;
     g_native_dialog_active = 0;
     g_wifi_dlg_until_ms = 0;
@@ -4235,7 +4236,7 @@ static void wifi_dlg_open(void)
 static void wifi_dlg_tick(int user_activity)
 {
     if (g_word_active || g_lit_active) return; /* 查词卡/识字页接管 g_native_dialog_active，避免误关 */
-    if (!g_native_dialog_active) return;
+    if (!g_native_dialog_active || g_settings_active) return; /* 设置中心接管时不干预 */
     /* 连接中页面：工作线程完成后跳结果页，忽略用户活动 */
     if (g_wifi_page == 3) {
         if (!g_wifi_ctl_busy && g_wifi_ctl_result[0]) {
