@@ -1,1 +1,1 @@
-#define LAUNCHER_VERSION "2.3.54-dev.822+451ac5d"
+#define LAUNCHER_VERSION "2.3.54-dev.824+337e6dc"
