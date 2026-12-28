@@ -446,6 +446,7 @@ struct input_event { struct { long tv_sec; long tv_usec; } time;
 - **不一致点**：① sair 只需写 `/tmp/sair_cmd.json` 就会由 `api_server` 轮询后自行 execvp，而 launcher 必须额外 `kill -SIGUSR1` 才能绕过 `get_msg()` 30s 阻塞；② launcher 的 `hot_update:true` 识别依赖 xwebd `/api/launcher/upgrade` 预先写 `.launcher_hot_update` 标记，adb 手动热更不写该标记时状态文件误报 `hot_update:false`（sair 则通过 `app_running_list` 共享内存自识别）；③ applib 定时器 SIGUSR1 触发 `do_launcher_hot_update()` 时 cmd.json 不存在仍打 WARN `no upgrade cmd ... ignored`。
 - **修复**（`device/launcher-stub/launcher_stub.c`）：新增 `launcher_cmd_poll()` 在 `ui_thread` 约 0.75s 低频节拍检查 `/tmp/launcher_cmd.json`，发现 `upgrade` 即向自身发 SIGUSR1 走原有快速 execv 路径——从此仅写 cmd.json 即可热更，外部 SIGUSR1 保留兼容；新增 async-signal-safe 的 `pid_to_dec()` / `launcher_write_hot_mark()`，在 execv 前由 launcher 自己写 `.launcher_hot_update`（当前 PID），不再依赖调用方；`do_launcher_hot_update()` 仅在 cmd.json 存在但内容不符时打 WARN，applib 定时器信号静默返回。
 - **原则**：同类进程的热更新语义应统一为「写命令文件即触发、进程自识别热更新态」，外部信号只作加速兼容而非必要条件。
+- **验收**：CI 52210164006 绿，三端版本全部无 `.dirty` 且同一 SHA `395e93a`（sair `4.1.6-dev.614+395e93a` / xwebd `1.6.0-dev.745+395e93a` / launcher `2.3.54-dev.745+395e93a`）；`verify_launcher_artifact.sh` 20 PASS/0 FAIL；先用旧信号载入新 launcher，再仅原子写 `/tmp/launcher_cmd.json`（不发 SIGUSR1），3s 内自动 execv、`hot_update:true`、PID 213 连续、uptime 未中断；sair 仅写 cmd.json 生效；xwebd 冷重启后 `/api/version` 正确、fd 26/27、CLOSE_WAIT 0；三路 ERROR、两份日志 0 行。
 
 ---
 
