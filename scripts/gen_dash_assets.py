@@ -50,7 +50,7 @@ TITLE_CHARS = "设置查单词识字日期与时间充满电中已关于本机"
 TITLE_W, TITLE_H = 36, 36
 TW, TH = 12, 14  # 紧凑抗锯齿字形（设置页次级信息行）
 BIG_CP = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz'-0123456789%"
-BW, BH = 40, 48  # 查词页单词大字（T5.53: 加大画布避免宽字母裁切）
+BW, BH = 42, 50  # 查词页单词大字（T5.53: 加大画布避免宽字母裁切）
 FONT_SMALL_ASCII = FONT_ASCII
 FONT_SMALL_CJK = "/System/Library/Fonts/Hiragino Sans GB.ttc"
 
@@ -63,7 +63,7 @@ IPA_CPS = sorted(set(ord(c) for c in (
     "ˈˌːˑ′″"
     "()[];,./-'"
 )) | set(range(0x20, 0x7F)))
-IPW, IPH = 26, 28  # 抗锯齿 IPA 音标字形（24px 印刷体）
+IPW, IPH = 20, 28  # 抗锯齿 IPA 音标字形（26px 印刷体，字距按墨宽紧凑推进）
 
 
 def rgb565(r, g, b):
@@ -89,6 +89,11 @@ def crisp_alpha(a):
 def pack_alpha(im):
     """单色抗锯齿字形 -> 1B/像素 alpha（设备端按 tint 单色混合，省 2/3 体积）"""
     return bytes(crisp_alpha(a) for _, _, _, a in im.get_flattened_data())
+
+
+def pack_alpha_soft(im):
+    """细笔画 IPA 字形：仅去极低灰边，保留抗锯齿过渡，避免笔画变细断裂"""
+    return bytes(0 if a <= 3 else a for _, _, _, a in im.get_flattened_data())
 
 
 def emit_array(f, name, raw):
@@ -330,10 +335,10 @@ def make_set_icon(kind):
 
 
 def make_big_ascii():
-    """查词页单词大字 40x48 抗锯齿 alpha 字形 + 变宽 advance 表。
-    T5.53: ASCII 改用 SFNS.ttf（取代圆头粗重的 SFNSRounded），38pt + 8x 超采样
-    + crisp_alpha，消除圆头笔画粘连与阴影灰边。"""
-    f = ImageFont.truetype(FONT_ASCII, 38 * SS)
+    """查词页单词大字 42x50 抗锯齿 alpha 字形 + 变宽 advance 表。
+    T5.53: 沿用 SFNSRounded 饱满字形（大字无描边不需改 SFNS），38pt + 8x 超采样
+    + crisp_alpha，配合取消深蓝阴影，消除毛边与灰边发糊。"""
+    f = ImageFont.truetype(FONT_ROUND, 38 * SS)
     atlas = bytearray()
     advs = bytearray()
     for ch in BIG_CP:
@@ -344,16 +349,18 @@ def make_big_ascii():
         x = SS - bbox[0]  # 左对齐，按实际字宽推进
         y = (BH * SS - (bbox[3] - bbox[1])) // 2 - bbox[1]
         d.text((x, y), ch, font=f, fill=(255, 255, 255, 255))
-        advs.append(max(6, min(BW - 1, (tw + SS + SS - 1) // SS + 2)))
+        advs.append(max(6, min(BW - 1, (tw + SS - 1) // SS + 2)))
         atlas.extend(pack_alpha(layer.resize((BW, BH), Image.Resampling.LANCZOS)))
     return bytes(atlas), bytes(advs)
 
 
 def make_ipa_atlas():
-    """查词页 IPA 音标 26x28 抗锯齿 alpha 字形 + 紧凑 ink_w 推进表。
-    与 gen_ipafont.py 同源 Arial Unicode，8x 超采样 + LANCZOS + crisp_alpha，
-    取代 24px 1bit 点阵（锯齿、方括号 4x 放大块感）；[] 沿用 T5.25 上移 3px。"""
-    f = ImageFont.truetype(FONT_IPA, 24 * SS)
+    """查词页 IPA 音标 20x28 抗锯齿 alpha 字形 + 紧凑墨宽推进表。
+    与 gen_ipafont.py 同源 Arial Unicode 26pt，8x 超采样 + LANCZOS + 软 alpha，
+    取代 24px 1bit 点阵（锯齿、方括号 4x 放大块感）；字形按墨迹左对齐，
+    推进宽度 = 真实墨宽 + 2px（避免中心锚点在大画布里产生稀疏字距）；
+    [] 沿用 T5.25 上移 3px。"""
+    f = ImageFont.truetype(FONT_IPA, 26 * SS)
     atlas = bytearray()
     advs = bytearray()
     for cp in IPA_CPS:
@@ -366,15 +373,23 @@ def make_ipa_atlas():
                    fill=(255, 255, 255, 255), anchor="mm")
         except Exception:
             pass
-        alpha = pack_alpha(im.resize((IPW, IPH), Image.Resampling.LANCZOS))
-        atlas.extend(alpha)
-        right = 0
-        for y in range(IPH):
-            for x in range(IPW - 1, right, -1):
-                if alpha[y * IPW + x]:
-                    right = x
-                    break
-        advs.append(8 if cp == ord(' ') else max(3, min(IPW, right + 2)))
+        px = im.load()
+        left, right = IPW * SS, -1
+        for y in range(IPH * SS):
+            for x in range(IPW * SS):
+                if px[x, y][3] > 3:
+                    if x < left: left = x
+                    if x > right: right = x
+        if right < left:
+            atlas.extend(bytes(IPW * IPH))
+            advs.append(8 if cp == ord(' ') else 4)
+            continue
+        # 去掉居中带来的左右留白：墨迹左移 1px 边距，垂直对齐保持不变
+        dx = SS - left
+        shifted = Image.new("RGBA", (IPW * SS, IPH * SS), (0, 0, 0, 0))
+        shifted.paste(im.crop((left, 0, right + 1, IPH * SS)), (dx, 0))
+        atlas.extend(pack_alpha_soft(shifted.resize((IPW, IPH), Image.Resampling.LANCZOS)))
+        advs.append(max(4, min(IPW, (right - left + SS - 1) // SS + 2)))
     return bytes(atlas), bytes(advs)
 
 
