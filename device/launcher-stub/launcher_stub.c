@@ -2667,6 +2667,12 @@ static uint64_t g_poweroff_at_ms = 0; /* 非0=已排定断电，期间常驻关�
 static volatile int g_settings_active = 0;
 static uint64_t g_settings_until_ms = 0;
 static int g_settings_page = 0;  /* 0=主设置页；1=WiFi 子页（复用 wifi_dlg_draw） */
+/* 子页返回防抖：从 WiFi/时间/关于页返回设置中心后, 同轮 key_evt 不得再关掉设置中心 */
+static uint64_t g_settings_back_ms = 0;
+/* WiFi 覆盖层来源：1=由设置中心进入(返回回设置页), 0=面板独立弹窗(关闭回主屏) */
+static int g_wifi_from_settings = 0;
+static int g_wifi_back_x0=0, g_wifi_back_y0=0, g_wifi_back_x1=0, g_wifi_back_y1=0;
+static int g_overlay_back_x0=0, g_overlay_back_y0=0, g_overlay_back_x1=0, g_overlay_back_y1=0;
 /* 设置卡片点击热区（逻辑坐标，draw 时更新） */
 static int g_set_wifi_x0=0, g_set_wifi_y0=0, g_set_wifi_x1=0, g_set_wifi_y1=0;
 static int g_set_back_x0=0, g_set_back_y0=0, g_set_back_x1=0, g_set_back_y1=0;
@@ -3148,6 +3154,18 @@ static void overlay_btn(int x, int y, int w, int h, const char *label,
     dash_text_center(x + w / 2, y + (h - DASH_SMALL_H) / 2, label, tc, 0);
 }
 
+/* T5.57 可见返回按钮：‹ + 文字，统一放在顶栏右上角，热区外扩 6px */
+static void overlay_back_btn(int x, int y, int w, int h, const char *label,
+                             int *hx0, int *hy0, int *hx1, int *hy1)
+{
+    uint16_t fill = btn_pressed(x, y, w, h) ? (ov_dark() ? 0x1A2C : 0xCF5E) : g_pal.topbar;
+    settings_card(x, y, w, h, fill, g_pal.edge);
+    fb_icon_v(x + 12, y + (h - 28) / 2, 28, g_pal.accent, IC_BACK);
+    dash_text(x + 44, y + (h - DASH_SMALL_H) / 2, label, g_pal.accent, 0);
+    *hx0 = x - 6; *hy0 = y - 6;
+    *hx1 = x + w + 6; *hy1 = y + h + 6;
+}
+
 /* 画一个 −/+ 圆角步进按钮，热区 = 视觉框外扩（左右 +4，上下 +6） */
 static void settings_step_button(int x, int y, int w, int h, const char *label,
                                  int *hx0, int *hy0, int *hx1, int *hy1)
@@ -3159,9 +3177,11 @@ static void settings_step_button(int x, int y, int w, int h, const char *label,
 }
 
 static void time_page_open(void);
+static void time_page_close(const char *why);
 static void time_page_draw(void);
 static void time_page_tap(int x, int y);
 static void about_page_open(void);
+static void about_page_close(const char *why);
 static void about_page_draw(void);
 static void about_page_tap(int x, int y);
 
@@ -3172,6 +3192,7 @@ static void settings_close(const char *why)
     g_settings_until_ms = 0;
     g_native_dialog_active = 0;
     g_settings_page = 0;
+    g_overlay_back_x0 = g_overlay_back_x1 = 0;
     LOG_I("settings close (%s)", why);
 }
 
@@ -3197,19 +3218,12 @@ static void settings_open(void)
 static void settings_tick(int key_activity)
 {
     if (g_time_edit_active) {
-        if (key_activity) {
-            g_time_edit_active = 0;
-            settings_close("key-time");
-        }
+        /* T5.57: 短按 HOME 先从日期时间子页返回设置中心，再按一次才回主屏 */
+        if (key_activity) time_page_close("key");
         return;
     }
     if (g_about_active) {
-        if (key_activity) {
-            g_about_active = 0;
-            g_settings_active = 1;
-            g_native_dialog_active = 1;
-            g_tap_dirty = 1;
-        }
+        if (key_activity) about_page_close("key");
         return;
     }
     if (!g_settings_active) return;
@@ -3233,8 +3247,10 @@ static void settings_tick(int key_activity)
         g_led_last_poll_ms = now;
         settings_led_poll();
     }
-    /* 短按 HOME 等按键活动视为返回；音量键不关（由调用方只传 key_evt） */
-    if (key_activity) settings_close("key");
+    /* 短按 HOME 等按键活动视为返回；音量键不关（由调用方只传 key_evt）。
+     * 刚从子页返回设置中心的同轮 key_evt 不立刻关闭，避免一键跳过设置页。 */
+    if (key_activity && !(g_settings_back_ms && mono_ms() - g_settings_back_ms < 300))
+        settings_close("key");
 }
 
 /* S5 主题切换：改写 theme.txt 的 theme 行（保留 clock_scale 等其它键），强制重载生效 */
@@ -3431,8 +3447,11 @@ static void settings_draw(void)
     overlay_bg_init(OVERLAY_BG_SETTINGS);
     overlay_topbar("设置", 8);
 
-    /* 顶栏左上角保留隐形返回热区 */
+    /* 顶栏左上角保留隐形返回热区，右上角新增可见返回按钮 */
     g_set_back_x0 = 0; g_set_back_y0 = 0; g_set_back_x1 = 140; g_set_back_y1 = 76;
+    overlay_back_btn(660, 12, 116, 48, "返回",
+                     &g_overlay_back_x0, &g_overlay_back_y0,
+                     &g_overlay_back_x1, &g_overlay_back_y1);
 
     char line[96];
     int cw = 360, ch = 54, gx = 24, ox = gx + cw + 24;
@@ -3562,11 +3581,19 @@ static void settings_tap(int x, int y)
 {
     if (!g_settings_active) return;
     g_settings_until_ms = mono_ms() + SETTINGS_MS; /* 有操作就续期 */
-    if (x >= g_set_back_x0 && x <= g_set_back_x1 && y >= g_set_back_y0 && y <= g_set_back_y1) {
+    if ((x >= g_set_back_x0 && x <= g_set_back_x1 && y >= g_set_back_y0 && y <= g_set_back_y1) ||
+        (g_overlay_back_x0 && x >= g_overlay_back_x0 && x <= g_overlay_back_x1 &&
+         y >= g_overlay_back_y0 && y <= g_overlay_back_y1)) {
         settings_close("back"); return;
     }
     if (x >= g_set_wifi_x0 && x <= g_set_wifi_x1 && y >= g_set_wifi_y0 && y <= g_set_wifi_y1) {
-        settings_close("to-wifi");
+        /* T5.57: 保留设置中心为父级, WiFi 子页返回时回到设置页而非主屏 */
+        if (g_wifi_ctl_busy) return;
+        g_settings_active = 0;
+        g_settings_page = 1;
+        g_settings_until_ms = 0;
+        g_native_dialog_active = 1;
+        g_wifi_from_settings = 1;
         wifi_dlg_open();
         LOG_I("settings -> wifi subpage");
         return;
@@ -3653,6 +3680,7 @@ static void about_page_close(const char *why)
     g_settings_active = 1;
     g_settings_page = 0;
     g_settings_until_ms = mono_ms() + SETTINGS_MS;
+    g_settings_back_ms = mono_ms();
     g_native_dialog_active = 1;
     g_tap_dirty = 1;
     LOG_I("about page close (%s)", why);
@@ -3665,6 +3693,9 @@ static void about_page_draw(void)
     overlay_bg_init(OVERLAY_BG_SETTINGS);
     overlay_topbar("关于本机", 5);
     g_about_btn_x0 = 0; g_about_btn_y0 = 0; g_about_btn_x1 = 140; g_about_btn_y1 = 76;
+    overlay_back_btn(660, 12, 116, 48, "返回",
+                     &g_overlay_back_x0, &g_overlay_back_y0,
+                     &g_overlay_back_x1, &g_overlay_back_y1);
 
     char line[128];
     char vlab[80] = {0}, vv[80] = {0};
@@ -3736,6 +3767,7 @@ static void time_page_close(const char *why)
     g_settings_active = 1;
     g_settings_page = 0;
     g_settings_until_ms = mono_ms() + SETTINGS_MS;
+    g_settings_back_ms = mono_ms();
     g_native_dialog_active = 1;
     g_tap_dirty = 1;
     LOG_I("time page close (%s)", why);
@@ -3746,6 +3778,9 @@ static void time_page_draw(void)
     overlay_bg_init(OVERLAY_BG_SETTINGS);
     overlay_topbar("日期与时间", -1);
     g_tp_back_x0 = 0; g_tp_back_y0 = 0; g_tp_back_x1 = 140; g_tp_back_y1 = 76;
+    overlay_back_btn(660, 12, 116, 48, "返回",
+                     &g_overlay_back_x0, &g_overlay_back_y0,
+                     &g_overlay_back_x1, &g_overlay_back_y1);
 
     const uint16_t CARD = g_pal.card, EDGE = g_pal.edge;
     const uint16_t INK = g_pal.ink, MUTED = g_pal.muted, ACCENT = g_pal.accent;
@@ -3794,7 +3829,9 @@ static void time_page_tap(int x, int y)
 {
     if (!g_time_edit_active) return;
     g_tap_dirty = 1;
-    if (x >= g_tp_back_x0 && x <= g_tp_back_x1 && y >= g_tp_back_y0 && y <= g_tp_back_y1) {
+    if ((x >= g_tp_back_x0 && x <= g_tp_back_x1 && y >= g_tp_back_y0 && y <= g_tp_back_y1) ||
+        (g_overlay_back_x0 && x >= g_overlay_back_x0 && x <= g_overlay_back_x1 &&
+         y >= g_overlay_back_y0 && y <= g_overlay_back_y1)) {
         time_page_close("back");
         return;
     }
@@ -4150,15 +4187,37 @@ static void wifi_dlg_collect(void)
 static void wifi_dlg_close(const char *why)
 {
     if (!g_native_dialog_active) return;
+    int back_to_settings = g_wifi_from_settings;
     g_native_dialog_active = 0;
     g_wifi_dlg_until_ms = 0;
-    LOG_I("wifi dialog close (%s)", why);
+    g_wifi_from_settings = 0;
+    g_wifi_back_x0 = g_wifi_back_x1 = 0;
+    g_overlay_back_x0 = g_overlay_back_x1 = 0;
+    if (back_to_settings) {
+        /* T5.57: 从设置中心进入的 WiFi 子页，关闭后返回设置页并刷新 SSID/IP */
+        g_settings_active = 1;
+        g_settings_page = 0;
+        g_settings_until_ms = mono_ms() + SETTINGS_MS;
+        g_settings_back_ms = mono_ms();
+        g_native_dialog_active = 1;
+        g_tap_dirty = 1;
+        wifi_dlg_collect();
+        LOG_I("wifi dialog close (%s) -> settings", why);
+    } else {
+        LOG_I("wifi dialog close (%s)", why);
+    }
 }
 
 static void wifi_dlg_open(void)
 {
     if (g_shutdown_until_ms || g_poweroff_at_ms) return; /* 关机流程优先 */
     if (g_wifi_ctl_busy) return; /* 连接进行中不允许重开 */
+    /* 面板 wifi_setup 事件若恰逢设置中心打开, 也挂到设置中心下以便原路返回 */
+    if (g_settings_active) {
+        g_settings_active = 0;
+        g_settings_page = 1;
+        g_wifi_from_settings = 1;
+    }
     wifi_dlg_collect();
     g_wifi_page = 0;             /* 从信息页开始 */
     g_wifi_kb_buf[0] = 0;
@@ -4169,7 +4228,8 @@ static void wifi_dlg_open(void)
     g_wifi_dlg_until_ms = mono_ms() + WIFI_DLG_MS;
     g_native_dialog_active = 1;
     if (!owner_is_active() && bl_get() == 0) bl_set(200); /* 熄屏态先点亮，弹窗才可见 */
-    LOG_I("wifi dialog open ssid=%s ip=%s ap=%d", g_wifi_dlg_ssid, g_wifi_dlg_ip, g_wifi_dlg_nap);
+    LOG_I("wifi dialog open ssid=%s ip=%s ap=%d from_settings=%d",
+          g_wifi_dlg_ssid, g_wifi_dlg_ip, g_wifi_dlg_nap, g_wifi_from_settings);
 }
 
 static void wifi_dlg_tick(int user_activity)
@@ -4187,7 +4247,8 @@ static void wifi_dlg_tick(int user_activity)
     }
     /* 不设自动超时退出：仅按任意触摸键(信息页)/返回按钮/HOME 关闭。
      * 只有信息页(0)允许任意触摸关闭；键盘/列表/连接/结果页必须走按钮或 HOME，
-     * 否则打字/选择时同轮 key_activity 会把子页秒关（1.2.11 同类坑） */
+     * 否则打字/选择时同轮 key_activity 会把子页秒关（1.2.11 同类坑）。
+     * T5.57: wifi_dlg_close 会按 g_wifi_from_settings 回到设置页或主屏。 */
     if (g_wifi_page == 0 && user_activity) wifi_dlg_close("touch");
 }
 
@@ -4199,6 +4260,14 @@ static void wifi_page_frame(const char *title)
     overlay_panel(bx, by, bw, bh);
     dash_text(bx + 24, by + 14, title, g_pal.accent, 0);
     fb_rect(bx + 20, by + 44, bw - 40, 1, g_pal.edge);
+    /* T5.57: 从设置中心进入时, 每页右上角常驻「返回设置」 */
+    if (g_wifi_from_settings) {
+        overlay_back_btn(592, 36, 160, 44, "返回设置",
+                         &g_wifi_back_x0, &g_wifi_back_y0,
+                         &g_wifi_back_x1, &g_wifi_back_y1);
+    } else {
+        g_wifi_back_x0 = g_wifi_back_x1 = 0;
+    }
 }
 
 /* 页面0：信息展示（当前网络 + 附近 AP 摘要 + 进入选择按钮） */
@@ -4228,7 +4297,10 @@ static void wifi_page_info(void)
     dash_text(abx2 + 78, aby + 18, "已保存网络", ov_sub(), 0);
     g_wifi_saved_btn_x0 = abx2; g_wifi_saved_btn_y0 = aby;
     g_wifi_saved_btn_x1 = abx2 + abw; g_wifi_saved_btn_y1 = aby + abh;
-    dash_tiny_text(bx + 30, by + 388, "按任意触摸键或 HOME 键关闭", g_pal.muted);
+    dash_tiny_text(bx + 30, by + 388,
+                   g_wifi_from_settings ? "点右上角「返回设置」回到设置中心"
+                                        : "按任意触摸键或 HOME 键关闭",
+                   g_pal.muted);
 }
 
 /* 页面1：AP 列表（可选中，5G 灰显不可选，进入密码页） */
@@ -4571,6 +4643,13 @@ static int wifi_page_tap(int x, int y)
 {
     /* 每次有效点击续期（保留计时用于状态诊断；本应用不自动超时退出） */
     g_wifi_dlg_until_ms = mono_ms() + WIFI_DLG_MS;
+    /* T5.57: 右上角「返回设置」在 WiFi 任意子页均可直接回到设置中心 */
+    if (g_wifi_from_settings && g_wifi_back_x0 &&
+        x >= g_wifi_back_x0 && x <= g_wifi_back_x1 &&
+        y >= g_wifi_back_y0 && y <= g_wifi_back_y1) {
+        wifi_dlg_close("back-to-settings");
+        return 1;
+    }
     /* 页面0：信息页两个入口（扫描选网 / 已保存网络） */
     if (g_wifi_page == 0) {
         if (x >= g_set_wifi_x0 && x <= g_set_wifi_x1 && y >= g_set_wifi_y0 && y <= g_set_wifi_y1) {
