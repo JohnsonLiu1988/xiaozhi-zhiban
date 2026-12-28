@@ -38,7 +38,9 @@ SMALL_CP = list(range(32, 127)) + [ord(c) for c in dict.fromkeys(
     # T5.44 充电状态：充电中 / 已充满
     "充满"
     # T5.45 顶部呼吸灯设置卡与夜间定时
-    "呼吸灯光顶触角夜间定时熄亮精灵")]
+    "呼吸灯光顶触角夜间定时熄亮精灵"
+    # T5.48 关于本机版本弹窗与设置页重排 + 补齐原缺失字
+    "版详情信息软件服务运行设备启屏幕")]
 SET_ICON_SZ = 48
 SET_ICON_KINDS = ("wifi", "status", "volume", "bright", "theme", "about", "clock")
 TITLE_CHARS = "设置查单词识字日期与时间充满电中已"
