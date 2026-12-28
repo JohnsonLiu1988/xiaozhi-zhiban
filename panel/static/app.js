@@ -1778,8 +1778,8 @@ async function refreshLauncherStatus() {
     var info = $('launcherDeployInfo');
     if (info) {
         info.textContent = d.pending
-            ? '检测到待生效升级包 /var/upgrade/launcher_new，点击「选择文件并更新」可重新校验并应用。'
-            : '上传新的 launcher_new 二进制：校验 ELF 头 → 备份当前版本为 launcher_backup → 替换 launcher 并热更新（不重启设备，PID 不变）。连续 3 次启动异常将自动回退原厂。';
+            ? '检测到待生效升级包 /var/upgrade/launcher_new，点击「更新」可重新校验并应用。'
+            : '从本地最新构建更新启动器：上传 launcher_new → 校验 ELF 头 → 备份当前版本为 launcher_backup → 替换 launcher 并热更新（不重启设备，PID 不变）。连续 3 次启动异常将自动回退原厂。';
     }
 }
 
@@ -1809,68 +1809,77 @@ function openLauncherLogs() {
     if (c) c.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }
 
-function launcherUpdatePick() {
-    var f = $('launcherUpdateFile');
-    if (f) f.click();
-}
-
-async function doLauncherUpdate(input) {
-    var file = input.files && input.files[0];
-    if (!file) return;
-    if (!await showConfirm('确定上传并热更新启动器？将校验 ELF 头、备份当前版本为 launcher_backup 并原地替换；不重启设备，PID 不变。', {icon: '🚀'})) {
-        input.value = '';
-        return;
-    }
+/* 启动器无线更新：与 doHotUpdate / doXwebdUpdate 一致，直接取本地最新产物更新 */
+async function doLauncherUpdate() {
+    if (S.busy) return;
     S.busy = true;
     try {
-        var before = await api('/api/launcher/status');
-        var beforeData = before.data || before;
-        var oldVersion = beforeData.version || '';
-        var oldPid = beforeData.pid || 0;
-        toast('上传 launcher_new 中...', 'info');
-        var fd = new FormData();
-        fd.append('file', file, 'launcher_new');
-        var ur = await fetch('/api/files/upload?path=' + encodeURIComponent('/var/upgrade'), { method: 'POST', body: fd });
-        var ud = await ur.json();
-        if (!ud.ok) { toast('上传失败: ' + (ud.error || '未知错误'), 'error'); return; }
+        var statusR = await api('/api/launcher/status');
+        var sd = statusR.data || statusR;
+        if (statusR.error) {
+            toast('无法获取启动器状态', 'error');
+            return;
+        }
+        var lv = await api('/api/local-versions');
+        if (lv.error) {
+            toast('无法获取本地版本信息', 'error');
+            return;
+        }
+        if (!lv.launcher_available) {
+            toast('无可更新版本', 'info');
+            return;
+        }
+        var oldVersion = sd.version || '';
+        var oldPid = sd.pid || 0;
+        var newVer = lv.launcher || '';
+        if (oldVersion && newVer && oldVersion === newVer) {
+            toast('无可更新版本', 'info');
+            return;
+        }
+        var verInfo = '';
+        if (oldVersion || newVer) verInfo = '\n\n当前 v' + oldVersion + ' → v' + newVer;
+        if (!await showConfirm('确定更新启动器？' + verInfo +
+            '\n\n将自动上传本地最新 launcher_new，校验 ELF 头、备份当前版本并热更新（不重启设备，PID 不变）')) return;
+        toast('正在更新启动器...', 'info');
         var r = await api('/api/launcher/upgrade', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ method: 'hot' }),
         });
-        if (r.ok || !r.error) {
-            var method = r.method || (r.data && r.data.method) || 'hot_update';
-            if (method !== 'hot_update') {
-                toast('启动器已更新，设备正在重启...', 'success');
-                wirelessWaitForReconnect();
-                return;
-            }
-            toast('热更新指令已发送，等待启动器重启...', 'info');
-            var success = false;
-            for (var i = 0; i < 12; i++) {
-                await new Promise(function(resolve) { setTimeout(resolve, 1000); });
-                try {
-                    var sr = await api('/api/launcher/status');
-                    var sd = sr.data || sr;
-                    if (!sd.error && sd.running && sd.version &&
-                        (sd.version !== oldVersion || (i >= 2 && oldPid && sd.pid === oldPid))) {
-                        success = true;
-                        toast('启动器热更新成功！版本 ' + oldVersion + ' → ' + sd.version +
-                              '（PID ' + (sd.pid || '?') + '，未重启设备）', 'success');
-                        break;
-                    }
-                } catch (e) {}
-            }
-            if (!success) toast('热更新已触发，请刷新状态确认', 'info');
-            refreshLauncherStatus();
-        } else {
-            toast('更新失败: ' + (r.error || '未知错误'), 'error');
+        if (r.error) {
+            if (r.error === '无可更新版本') toast('无可更新版本', 'info');
+            else toast('启动器更新失败: ' + r.error, 'error');
+            return;
         }
+        var method = r.method || (r.data && r.data.method) || 'hot_update';
+        if (method !== 'hot_update') {
+            toast('启动器已更新，设备正在重启...', 'success');
+            showWirelessOverlays();
+            wirelessWaitForReconnect();
+            return;
+        }
+        toast('热更新指令已发送，等待启动器重启...', 'info');
+        var success = false;
+        for (var i = 0; i < 12; i++) {
+            await new Promise(function(resolve) { setTimeout(resolve, 1000); });
+            try {
+                var sr = await api('/api/launcher/status');
+                var s2 = sr.data || sr;
+                if (!s2.error && s2.running && s2.version &&
+                    (s2.version !== oldVersion || (i >= 2 && oldPid && s2.pid === oldPid))) {
+                    success = true;
+                    toast('启动器热更新成功！版本 ' + (oldVersion || '?') + ' → ' + s2.version +
+                          '（PID ' + (s2.pid || '?') + '，未重启设备）', 'success');
+                    break;
+                }
+            } catch (e) {}
+        }
+        if (!success) toast('热更新已触发，请刷新状态确认', 'info');
+        refreshLauncherStatus();
     } catch (e) {
         toast('更新异常: ' + (e && e.message || e), 'error');
     } finally {
         S.busy = false;
-        input.value = '';
     }
 }
 

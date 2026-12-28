@@ -944,6 +944,17 @@ def _find_sair_binary():
     ])
 
 
+def _find_launcher_binary():
+    """查找本地最新 launcher 产物（与 _find_sair_binary / _find_xwebd_binary 对齐）"""
+    base_dir = os.path.dirname(os.path.abspath(__file__))
+    return _find_file([
+        os.path.join(base_dir, "..", "device", "launcher-stub", "prebuilt", "launcher_new"),
+        os.path.join(base_dir, "..", "device", "launcher-stub", "build", "launcher_new"),
+        os.path.join(base_dir, "device", "launcher-stub", "prebuilt", "launcher_new"),
+        os.path.join(base_dir, "device", "launcher-stub", "build", "launcher_new"),
+    ])
+
+
 def _find_use_limit_prompt():
     """查找每日时长触限提示音 mp3（device/assistant/resources/）
 

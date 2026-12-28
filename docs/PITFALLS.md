@@ -448,6 +448,16 @@ struct input_event { struct { long tv_sec; long tv_usec; } time;
 - **原则**：同类进程的热更新语义应统一为「写命令文件即触发、进程自识别热更新态」，外部信号只作加速兼容而非必要条件。
 - **验收**：CI 52210164006 绿，三端版本全部无 `.dirty` 且同一 SHA `395e93a`（sair `4.1.6-dev.614+395e93a` / xwebd `1.6.0-dev.745+395e93a` / launcher `2.3.54-dev.745+395e93a`）；`verify_launcher_artifact.sh` 20 PASS/0 FAIL；先用旧信号载入新 launcher，再仅原子写 `/tmp/launcher_cmd.json`（不发 SIGUSR1），3s 内自动 execv、`hot_update:true`、PID 213 连续、uptime 未中断；sair 仅写 cmd.json 生效；xwebd 冷重启后 `/api/version` 正确、fd 26/27、CLOSE_WAIT 0；三路 ERROR、两份日志 0 行。
 
+### 4.35 面板部署页启动器需手选文件：接入本地产物自动上传流程 ✅（2026-12-28）
+- **用户反馈**：「在部署页面，启动器部署是选择文件并更新，但是其他两个直接更新就行，请再次解决一下更新方式的不一致」。
+- **根因**：无线部署模块 `wlMod-deploy` 中，面板内核 `doXwebdUpdate()` 与语音助手 `doHotUpdate()` 均先查 `/api/local-versions`，由后端 `_local_artifact()` + `_find_xwebd_binary()` / `_find_sair_binary()` 自动取仓库 `prebuilt/` 最新产物并经 `/api/upload` 推到设备；唯独启动器走 `launcherUpdatePick()` → `<input type="file">` → 前端 multipart 上传到 `/api/files/upload` → `/api/launcher/upgrade`，多了「选择文件」一步。设备端 T5.52 已对齐热更新机制，不一致残留在面板层。
+- **修复**：
+  - `panel/adb_manager.py`：新增 `_find_launcher_binary()`（prebuilt/build 候选顺序与其他两路一致）。
+  - `panel/server.py`：`_local_artifact()` 支持 `launcher`（宏 `LAUNCHER_VERSION`、源码目录 `launcher-stub`），`/api/local-versions` 增加 `launcher*` 字段；`/api/launcher/upgrade`（及兼容别名 `/api/launcher/update`）改走 `_launcher_upgrade_common()`，与 `/api/assistant/upgrade` 同构：本地版本与设备一致时返回 409「无可更新版本」，否则自动读取本地产物经 `/api/upload`（`X-Filename: launcher_new`）上传后调用设备端 `/api/launcher/upgrade`；显式传 `path` 时保留兼容。
+  - `panel/static/index.html` / `app.js`：启动器部署卡改为「更新」按钮（`doLauncherUpdate()`，与 `btnXwebdUpdate` 同样式），移除隐藏 file input 与 `launcherUpdatePick()`；按钮逻辑对齐 `doHotUpdate()`（版本对比、确认框、热更新轮询、冷更新重连）。帮助文案同步。
+- **原则**：同类三路部署应共用「本地产物发现 → 版本比对 → 自动上传 → 执行更新」同一条链路；仅特殊产物（如有线注入模式的 `manager_patched`）才保留手动选文件。
+- **验收**：新 `/api/local-versions` 返回 `launcher_available:true` 与 `2.3.54-dev.745+395e93a`；版本一致时 POST `/api/launcher/upgrade` 返回 409「无可更新版本」；临时将设备状态版本改为 `2.3.54-dev.744-test` 后经面板一键更新，自动上传 826KB 并热更新回 `2.3.54-dev.745+395e93a`，`hot_update:true`、PID 213 连续、uptime 未中断、两份日志 0 行。
+
 ---
 
 ## 附：本次音量键修复的教训一句话版

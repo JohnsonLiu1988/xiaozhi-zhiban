@@ -661,11 +661,13 @@ def _local_artifact(module):
     版本号取自与二进制同目录的 version.h，保证描述的就是将要上传的文件；
     产物缺失时 available=False，前端与更新接口统一提示"无可更新版本"。
     """
-    from adb_manager import _find_sair_binary, _find_xwebd_binary
+    from adb_manager import _find_sair_binary, _find_xwebd_binary, _find_launcher_binary
     if module == "assistant":
-        finder, macro = _find_sair_binary, "XIAOZHI_VERSION"
+        finder, macro, src_dir = _find_sair_binary, "XIAOZHI_VERSION", "assistant"
+    elif module == "launcher":
+        finder, macro, src_dir = _find_launcher_binary, "LAUNCHER_VERSION", "launcher-stub"
     else:
-        finder, macro = _find_xwebd_binary, "XWEBD_VERSION"
+        finder, macro, src_dir = _find_xwebd_binary, "XWEBD_VERSION", "xwebd"
 
     path = finder()
     if not path:
@@ -676,7 +678,7 @@ def _local_artifact(module):
         base = os.path.dirname(os.path.abspath(__file__))
         for sub in ("build", "prebuilt"):
             version = _read_version_header(
-                os.path.join(base, "..", "device", module, sub, "version.h"), macro)
+                os.path.join(base, "..", "device", src_dir, sub, "version.h"), macro)
             if version:
                 break
 
@@ -696,7 +698,7 @@ def _local_artifact(module):
 @_api_route("GET", "/api/local-versions")
 def _api_local_versions(handler, xwebd, body, query):
     result = {}
-    for module in ("assistant", "xwebd"):
+    for module in ("assistant", "xwebd", "launcher"):
         info = _local_artifact(module)
         result[module] = info["version"]
         result[module + "_available"] = info["available"]
@@ -790,19 +792,62 @@ def _api_launcher_status(handler, xwebd, body, query):
     return xwebd._request("GET", "/api/launcher/status")
 
 
+def _launcher_upgrade_common(xwebd, body, default_method):
+    """启动器无线更新：自动取本地最新产物上传并触发热/冷更新。
+
+    与 /api/assistant/upgrade 完全对齐，前端无需再选择本地文件；
+    显式传 path 时保留直传设备端已有文件的兼容能力。
+    """
+    from adb_manager import _find_launcher_binary
+    body = body or {}
+    method = "cold" if body.get("method") == "cold" else ("hot" if body.get("method") == "hot" else default_method)
+    if body.get("path"):
+        return xwebd._request("POST", "/api/launcher/upgrade", data={"method": method, "path": body["path"]})
+
+    binary_path = _find_launcher_binary()
+    if not binary_path:
+        return {"error": "无可更新版本"}, 404
+    local_version = _local_artifact("launcher")["version"]
+    if method == "hot":
+        status = xwebd._request("GET", "/api/launcher/status") or {}
+        device_version = status.get("version", "") if isinstance(status, dict) else ""
+        if local_version and device_version and local_version == device_version:
+            logger.info("启动器热更新跳过: 本地与设备版本一致 (%s)", local_version)
+            return {"error": "无可更新版本"}, 409
+
+    logger.info("更新启动器: binary=%s, method=%s", binary_path, method)
+    with open(binary_path, "rb") as f:
+        binary_data = f.read()
+    upload_r = xwebd._request("POST", "/api/upload", body=binary_data,
+                              headers={"Content-Type": "application/octet-stream",
+                                       "X-Filename": "launcher_new"},
+                              timeout=30)
+    if not upload_r or upload_r.get("error"):
+        return {"error": "上传launcher文件失败: " + (upload_r.get("error", "") if upload_r else "连接失败")}, 500
+    time.sleep(1)
+    r = xwebd._request("POST", "/api/launcher/upgrade", data={"method": method})
+    if not r:
+        return {"ok": True, "method": "hot_update"}
+    if r.get("error"):
+        return r
+    resp_method = r.get("method", "hot_update")
+    if resp_method == "cold_update":
+        return {"ok": True, "method": "cold_update", "rebooting": True}
+    return {"ok": True, "method": "hot_update"}
+
+
 @_api_route("POST", "/api/launcher/upgrade")
 @_requires_xwebd
 def _api_launcher_upgrade(handler, xwebd, body, query):
     """启动器热/冷更新（对齐 /api/assistant/upgrade，默认 hot，可传 method=cold）"""
-    logger.warning("启动器无线升级: body=%s", body)
-    return xwebd._request("POST", "/api/launcher/upgrade", data=body or {})
+    return _launcher_upgrade_common(xwebd, body, "hot")
 
 
 @_api_route("POST", "/api/launcher/update")
 @_requires_xwebd
 def _api_launcher_update(handler, xwebd, body, query):
-    logger.warning("启动器无线更新(兼容入口): body=%s", body)
-    return xwebd._request("POST", "/api/launcher/update", data=body or {})
+    """旧接口兼容别名：默认冷更新，亦支持 method=hot"""
+    return _launcher_upgrade_common(xwebd, body, "cold")
 
 
 @_api_route("POST", "/api/reboot")
