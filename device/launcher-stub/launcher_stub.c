@@ -2671,6 +2671,9 @@ static int g_settings_page = 0;  /* 0=主设置页；1=WiFi 子页（复用 wifi
 static uint64_t g_settings_back_ms = 0;
 /* WiFi 覆盖层来源：1=由设置中心进入(返回回设置页), 0=面板独立弹窗(关闭回主屏) */
 static int g_wifi_from_settings = 0;
+/* WiFi 覆盖层独立激活标志：与设置中心/时间页等共用 g_native_dialog_active,
+ * 但只有本标志为真时 wifi_dlg_tick/close 才生效, 防止状态机串扰 */
+static int g_wifi_overlay_active = 0;
 static int g_wifi_back_x0=0, g_wifi_back_y0=0, g_wifi_back_x1=0, g_wifi_back_y1=0;
 static int g_overlay_back_x0=0, g_overlay_back_y0=0, g_overlay_back_x1=0, g_overlay_back_y1=0;
 /* 设置卡片点击热区（逻辑坐标，draw 时更新） */
@@ -4186,9 +4189,9 @@ static void wifi_dlg_collect(void)
 
 static void wifi_dlg_close(const char *why)
 {
-    /* 设置中心打开时 g_native_dialog_active 也置 1, 不能误当成 WiFi 弹窗关掉 */
-    if (!g_native_dialog_active || g_settings_active) return;
+    if (!g_wifi_overlay_active) return;
     int back_to_settings = g_wifi_from_settings;
+    g_wifi_overlay_active = 0;
     g_native_dialog_active = 0;
     g_wifi_dlg_until_ms = 0;
     g_wifi_from_settings = 0;
@@ -4228,6 +4231,7 @@ static void wifi_dlg_open(void)
     g_wifi_del_confirm = -1;
     g_wifi_dlg_until_ms = mono_ms() + WIFI_DLG_MS;
     g_native_dialog_active = 1;
+    g_wifi_overlay_active = 1;
     if (!owner_is_active() && bl_get() == 0) bl_set(200); /* 熄屏态先点亮，弹窗才可见 */
     LOG_I("wifi dialog open ssid=%s ip=%s ap=%d from_settings=%d",
           g_wifi_dlg_ssid, g_wifi_dlg_ip, g_wifi_dlg_nap, g_wifi_from_settings);
@@ -4236,7 +4240,7 @@ static void wifi_dlg_open(void)
 static void wifi_dlg_tick(int user_activity)
 {
     if (g_word_active || g_lit_active) return; /* 查词卡/识字页接管 g_native_dialog_active，避免误关 */
-    if (!g_native_dialog_active || g_settings_active) return; /* 设置中心接管时不干预 */
+    if (!g_wifi_overlay_active) return; /* 仅 WiFi 覆盖层激活时处理, 不干预设置中心/时间页 */
     /* 连接中页面：工作线程完成后跳结果页，忽略用户活动 */
     if (g_wifi_page == 3) {
         if (!g_wifi_ctl_busy && g_wifi_ctl_result[0]) {
@@ -4924,7 +4928,7 @@ static void wifi_hot_tap(int x, int y)
     if (g_settings_active) { g_key_evt = 0; settings_tap(x, y); return; }
     /* WiFi 子页已开：点击交给页面状态机（键盘/列表/按钮）；本次输入已消费，
      * 清 key_evt 避免同轮 key_activity 把弹窗当普通触摸关掉 */
-    if (g_native_dialog_active) {
+    if (g_wifi_overlay_active) {
         g_key_evt = 0;
         wifi_page_tap(x, y);
         return;
@@ -7363,7 +7367,7 @@ static void draw_ui(void)
         settings_draw();
         goto present_osd;
     }
-    if (g_native_dialog_active) {
+    if (g_wifi_overlay_active) {
         gb_ensure(16);
         wifi_dlg_draw();
         goto present_osd;
