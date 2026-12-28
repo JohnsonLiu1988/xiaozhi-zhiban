@@ -370,6 +370,21 @@ def _api_plugins_install(handler, xwebd, body, query):
     return xwebd._request("POST", "/api/plugins/install", data=body)
 
 
+def _local_plugin_dir():
+    """返回本地插件包目录：优先本次构建产物，缺失时回退随仓库分发的预置包。
+
+    device/xwebd/build/ 被 .gitignore 忽略，clone 或清理后不存在；
+    prebuilt/plugins 由 CI firmware 产物同步，保证面板开箱即可安装插件。
+    """
+    base = os.path.dirname(os.path.abspath(__file__))
+    build_dir = os.path.join(base, "..", "device", "xwebd", "build", "plugins")
+    if os.path.isdir(build_dir) and any(
+        fn.startswith("xwplug-") for fn in os.listdir(build_dir)
+    ):
+        return build_dir
+    return os.path.join(base, "..", "device", "xwebd", "prebuilt", "plugins")
+
+
 def _scan_local_plugins():
     """扫描本仓库已构建的插件包 + 源码目录自述文本(xwplug_<name>.txt)
 
@@ -377,10 +392,10 @@ def _scan_local_plugins():
         dict: {"plugins": [{name, cn, desc, detail, size_kb, mtime}], "error": ...}
     """
     base = os.path.dirname(os.path.abspath(__file__))
-    build_dir = os.path.join(base, "..", "device", "xwebd", "build", "plugins")
+    build_dir = _local_plugin_dir()
     src_dir = os.path.join(base, "..", "device", "xwebd", "plugins")
     if not os.path.isdir(build_dir):
-        return {"error": "未找到已构建的插件目录（device/xwebd/build/plugins），请先运行 build_plugins.sh"}
+        return {"plugins": [], "error": "未找到本地插件包，请先运行 device/xwebd/build_plugins.sh"}
     result = []
     for fn in sorted(os.listdir(build_dir)):
         if not fn.startswith("xwplug-"):
@@ -432,8 +447,7 @@ def _api_plugins_install_local(handler, xwebd, body, query):
     name = (body or {}).get("name", "")
     if not name or not name.replace("_", "").replace("-", "").isalnum():
         return {"error": "无效的插件名称"}, 400
-    base = os.path.dirname(os.path.abspath(__file__))
-    bin_path = os.path.join(base, "..", "device", "xwebd", "build", "plugins", "xwplug-" + name)
+    bin_path = os.path.join(_local_plugin_dir(), "xwplug-" + name)
     if not os.path.exists(bin_path):
         return {"error": "本地不存在插件 xwplug-%s（请先构建）" % name}, 404
     with open(bin_path, "rb") as f:

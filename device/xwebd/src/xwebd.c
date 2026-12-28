@@ -81,6 +81,9 @@ static volatile pid_t g_upload_pid = 0;
 static int g_persist_usb_lun = -1;
 static int g_persist_telnet = -1;
 static int g_persist_led = -1;
+static int g_persist_led_night = 0;   /* T5.45 夜间定时熄灯(22:00-07:00)，默认关 */
+static int g_led_night_enforced = 0;  /* 当前是否处于夜间熄灯态 */
+static time_t g_led_night_last_check = 0;
 static int g_persist_precache = 0;
 static char g_persist_custom_ws_url[512] = "";
 
@@ -1167,7 +1170,7 @@ static int handle_get_services(int fd, const char *body, const char *query) {
         "\"xwebd\":{\"running\":%s,\"autostart\":%s},"
         "\"sair\":{\"installed\":%s,\"running\":%s},"
         "\"usb_lun\":{\"enabled\":%s},"
-        "\"led\":{\"enabled\":%s},"
+        "\"led\":{\"enabled\":%s,\"night_mode\":%s},"
         "\"audio_precache\":{\"enabled\":%s},"
         "\"custom_ws_url\":\"%s\","
         "\"key_backlight\":{\"enabled\":%s}}",
@@ -1176,7 +1179,8 @@ static int handle_get_services(int fd, const char *body, const char *query) {
         xwebd_running ? "true" : "false", xwebd_autostart ? "true" : "false",
         sair_installed ? "true" : "false", sair_running ? "true" : "false",
         usb_lun_enabled ? "true" : "false",
-        led_enabled ? "true" : "false",
+        (!g_led_night_enforced && led_enabled) ? "true" : "false",
+        g_persist_led_night ? "true" : "false",
         precache_enabled ? "true" : "false",
         esc_ws_url,
         key_backlight_enabled == -1 ? "null" : (key_backlight_enabled ? "true" : "false"));
@@ -1201,10 +1205,11 @@ static int is_usb_data_mode(void) {
 static void save_persist_conf(void) {
     char buf[1024];
     int len = snprintf(buf, sizeof(buf),
-                       "usb_lun=%d\ntelnet=%d\nled=%d\nprecache=%d\nlog_level=%s\ncustom_ws_url=%s\n",
+                       "usb_lun=%d\ntelnet=%d\nled=%d\nled_night=%d\nprecache=%d\nlog_level=%s\ncustom_ws_url=%s\n",
                        g_persist_usb_lun >= 0 ? g_persist_usb_lun : 0,
                        g_persist_telnet >= 0 ? g_persist_telnet : 1,
                        g_persist_led >= 0 ? g_persist_led : 1,
+                       g_persist_led_night,
                        g_persist_precache,
                        zb_log_level_name(g_plog_level),
                        g_persist_custom_ws_url);
@@ -1239,6 +1244,8 @@ static void load_persist_conf(void) {
     if (p) g_persist_telnet = atoi(p + 7);
     p = strstr(buf, "led=");
     if (p) g_persist_led = atoi(p + 4);
+    p = strstr(buf, "led_night=");
+    if (p) g_persist_led_night = atoi(p + 10) ? 1 : 0;
     p = strstr(buf, "precache=");
     if (p) g_persist_precache = atoi(p + 9);
     /* T5.37: 恢复持久化的日志级别；旧配置无该键时保持默认 WARN */
@@ -1260,6 +1267,15 @@ static void load_persist_conf(void) {
     }
 }
 
+/* T5.45 夜间定时熄灯：每天 22:00-07:00（系统本地时区，设备已为北京时间）
+ * 自动熄灭顶部呼吸灯，白天恢复为用户手动设置的 g_persist_led。 */
+static int led_night_in_window(time_t now) {
+    struct tm tm;
+    localtime_r(&now, &tm);
+    int mins = tm.tm_hour * 60 + tm.tm_min;
+    return (mins >= 22 * 60 || mins < 7 * 60);
+}
+
 static void apply_persist_conf(void) {
     if (g_persist_telnet >= 0) {
         if (!g_persist_telnet) {
@@ -1273,10 +1289,13 @@ static void apply_persist_conf(void) {
     }
     /* 灯控插件已装则呼吸灯恢复由插件自管(自有 conf + fork 重试), xwebd 跳过
      * 避免双写; 插件卸载后本逻辑自动接管(09 条件改写模式) */
+    int in_night = g_persist_led_night && led_night_in_window(time(NULL));
+    g_led_night_enforced = in_night;
+    int want_led = in_night ? 0 : (g_persist_led >= 0 ? g_persist_led : 1);
     if (g_persist_led >= 0 && !xwplug_is_installed("lights")) {
         int retries = 3;
         while (retries > 0) {
-            if (send_led_cmd(g_persist_led) == 0) break;
+            if (send_led_cmd(want_led) == 0) break;
             retries--;
             if (retries > 0) {
                 XLOG_I(TAG, "呼吸灯恢复: 等待mqtt_custom_server启动, 剩余重试%d次", retries);
@@ -1285,9 +1304,26 @@ static void apply_persist_conf(void) {
         }
         if (retries <= 0) {
             XLOG_W(TAG, "呼吸灯恢复: mqtt_custom_server未就绪, 将在主循环中延迟重试");
-            g_led_pending_value = g_persist_led;
+            g_led_pending_value = want_led;
             g_led_retry_time = time(NULL) + 5;
         }
+    }
+}
+
+/* 夜间定时态变更时应用；force=1 用于开关切换后立即生效。
+ * 夜间窗口内用户手动开灯会清掉 g_led_night_enforced，故不会与手动操作打架。 */
+static void led_night_apply(int force) {
+    int in = g_persist_led_night && led_night_in_window(time(NULL));
+    if (!force && in == g_led_night_enforced) return;
+    g_led_night_enforced = in;
+    int want = in ? 0 : (g_persist_led >= 0 ? g_persist_led : 1);
+    if (xwplug_is_installed("lights")) return; /* 插件在线时由插件自管 */
+    if (send_led_cmd(want) == 0) {
+        g_led_pending_value = -1;
+        XLOG_I(TAG, "夜间定时呼吸灯: %s enable=%d", in ? "进入熄灯" : "退出恢复", want);
+    } else {
+        g_led_pending_value = want;
+        g_led_retry_time = time(NULL) + 5;
     }
 }
 
@@ -1375,9 +1411,15 @@ static int handle_post_service_toggle(int fd, const char *body, const char *quer
             XLOG_W(TAG, "呼吸灯: 发送控制消息失败");
         }
         g_persist_led = enable;
+        g_led_night_enforced = 0; /* 手动操作优先于夜间定时态 */
         g_led_pending_value = -1;
         save_persist_conf();
         XLOG_I(TAG, "呼吸灯: %s", enable ? "enabled" : "disabled");
+    } else if (strcmp(service, "led_night") == 0) {
+        g_persist_led_night = enable;
+        save_persist_conf();
+        led_night_apply(1);
+        XLOG_I(TAG, "呼吸灯夜间定时(22:00-07:00): %s", enable ? "enabled" : "disabled");
     } else if (strcmp(service, "key_backlight") == 0) {
         if (xwplug_is_online("lights")) {
             char pb[32], pr[256];
@@ -2910,6 +2952,11 @@ static void worker_loop(void) {
     while (g_running) {
         while (waitpid(-1, NULL, WNOHANG) > 0) {}
         xwplug_tick();
+
+        if (g_persist_led_night && time(NULL) - g_led_night_last_check >= 30) {
+            g_led_night_last_check = time(NULL);
+            led_night_apply(0);
+        }
 
         if (g_led_pending_value >= 0 && time(NULL) >= g_led_retry_time) {
             if (send_led_cmd(g_led_pending_value) == 0) {

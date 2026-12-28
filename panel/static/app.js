@@ -1877,9 +1877,9 @@ async function doLauncherUpdate(input) {
 /* ==================== xwebd 服务与功能（原服务状态卡拆解并入各卡） ====================
  * 自启动/看门狗为必开安全机制(关掉=重启失联/崩溃循环无回退), 只显示状态不给开关;
  * telnet 渲染在面板内核管理卡(纯 xwebd 域, 无插件承接);
- * 呼吸灯/按键背光/usb_lun/背光滑条 渲染在插件管理卡对应插件条目(2026-08-31 用户指正:
- * 插件提供的功能应显示在插件管理栏对应插件项中, 不应散落其他位置);
- * 音频预缓存(sair 域)在语音助手管理卡。 */
+ * 呼吸灯为 xwebd 内置能力(不依赖 lights 插件), 常驻展示在本卡; 按键背光/usb_lun/背光滑条
+ * 仍渲染在插件管理卡对应插件条目(2026-08-31 用户指正: 插件提供的功能应显示在插件管理栏
+ * 对应插件项中, 不应散落其他位置); 音频预缓存(sair 域)在语音助手管理卡。 */
 async function refreshXwebdServices() {
     if (!S.wl.connected) return;
     var r = await api('/api/services');
@@ -1890,11 +1890,16 @@ async function refreshXwebdServices() {
     var html = '';
     /* 必开项(自启动/看门狗)不展示: 用户指正属"废话"信息 */
     var togglable = [
+        { name: '顶部呼吸灯（精灵触角）', service: 'led', on: d.led && d.led.enabled,
+          tip: '设备顶部精灵触角的呼吸灯。关闭仅熄灯，不影响语音唤醒与播放；开关状态写入持久配置，重启保留。' },
+        { name: '夜间定时熄灯（22:00–07:00）', service: 'led_night', on: d.led && d.led.night_mode,
+          tip: '开启后每天 22:00–07:00 自动熄灭顶部呼吸灯，白天恢复为手动设置的开关状态；夜间手动开灯仍有效。' },
         { name: 'Telnet 终端', service: 'telnet', on: d.telnet && d.telnet.running, hint: '调试用' }
     ];
     togglable.forEach(function(item) {
         html += '<div class="svc-item">';
         html += '<span class="svc-name">' + item.name + '</span>';
+        if (item.tip) html += tip(item.tip);
         html += '<label class="svc-toggle">';
         html += '<input type="checkbox"' + (item.on ? ' checked' : '') + ' onchange="toggleService(\'' + item.service + '\', this.checked)">';
         html += '<span class="svc-toggle-track"><span class="svc-toggle-thumb"></span></span>';
@@ -1915,7 +1920,9 @@ async function toggleService(service, enable) {
         body: JSON.stringify({ service: service, action: action }),
     });
     if (r.ok) {
-        toast(service + ' 已' + (enable ? '开启' : '关闭'), 'success');
+        var label = ({ led: '顶部呼吸灯', led_night: '夜间定时熄灯', telnet: 'Telnet 终端',
+                       usb_lun: 'USB 存储', key_backlight: '按键背光' })[service] || service;
+        toast(label + ' 已' + (enable ? '开启' : '关闭'), 'success');
     } else {
         toast('操作失败: ' + (r.error || ''), 'error');
     }
@@ -1957,7 +1964,6 @@ async function refreshPlugins() {
         S.svcData = svc;
     }
     var usbLunOn = svc && svc.usb_lun && svc.usb_lun.enabled;
-    var ledOn = svc && svc.led && svc.led.enabled;
     var keyBlOn = svc && svc.key_backlight && svc.key_backlight.enabled === true;
     var lc = S.lightsCtrl || {};
     var html = '';
@@ -1993,11 +1999,7 @@ async function refreshPlugins() {
                 html += '<span class="stat-label bl-persist-label">持久生效</span>' + tip('开启后亮度设置写入设备持久配置，重启后保留当前亮度；关闭则重启恢复默认亮度。');
                 html += '</div>';
                 html += '<div class="plugin-lights-toggles">';
-                html += '<span class="svc-name">呼吸灯</span>' + tip('设备正面的呼吸灯。开关状态写入持久配置，重启保留。');
-                html += '<label class="svc-toggle">';
-                html += '<input type="checkbox"' + (ledOn ? ' checked' : '') + ' onchange="toggleService(\'led\', this.checked)">';
-                html += '<span class="svc-toggle-track"><span class="svc-toggle-thumb"></span></span>';
-                html += '</label>';
+                /* 顶部呼吸灯为 xwebd 内置能力，已常驻「设置 → 服务与功能」，不随 lights 插件显示 */
                 html += '<span class="svc-name">按键背光</span>' + tip('机身按键的背光灯。开关状态写入持久配置，重启保留。');
                 html += '<label class="svc-toggle">';
                 html += '<input type="checkbox"' + (keyBlOn ? ' checked' : '') + ' onchange="toggleService(\'key_backlight\', this.checked)">';

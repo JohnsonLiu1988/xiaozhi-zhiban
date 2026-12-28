@@ -2648,6 +2648,8 @@ static int g_set_other_x0=0, g_set_other_y0=0, g_set_other_x1=0, g_set_other_y1=
 static int g_set_theme_x0=0, g_set_theme_y0=0, g_set_theme_x1=0, g_set_theme_y1=0;
 /* T5.43 语音唤醒开关卡热区 */
 static int g_set_wakeup_x0=0, g_set_wakeup_y0=0, g_set_wakeup_x1=0, g_set_wakeup_y1=0;
+/* T5.45 顶部呼吸灯开关卡热区 */
+static int g_set_led_x0=0, g_set_led_y0=0, g_set_led_x1=0, g_set_led_y1=0;
 /* S3 音量/亮度 +- 热区 */
 static int g_set_vol_minus_x0=0,g_set_vol_minus_y0=0,g_set_vol_minus_x1=0,g_set_vol_minus_y1=0;
 static int g_set_vol_plus_x0=0, g_set_vol_plus_y0=0, g_set_vol_plus_x1=0, g_set_vol_plus_y1=0;
@@ -3135,6 +3137,8 @@ static void settings_close(const char *why)
     LOG_I("settings close (%s)", why);
 }
 
+static void settings_led_poll(void); /* T5.45 前向声明：定义在下方 */
+
 static void settings_open(void)
 {
     if (g_shutdown_until_ms || g_poweroff_at_ms) return;
@@ -3145,6 +3149,8 @@ static void settings_open(void)
     g_native_dialog_active = 1;
     g_key_evt = 0; /* 丢弃触发本次长按的 key_activity，避免同轮被 settings_tick 秒关 */
     wifi_dlg_collect(); /* 刷新 WiFi 卡的 SSID/IP 副标题 */
+    g_led_last_poll_ms = 0; /* 打开设置中心立即回读一次呼吸灯权威态 */
+    settings_led_poll();
     if (!owner_is_active() && bl_get() == 0) bl_set(200);
     LOG_I("settings opened ssid=%s ip=%s", g_wifi_dlg_ssid[0] ? g_wifi_dlg_ssid : "(none)",
            g_wifi_dlg_ip[0] ? g_wifi_dlg_ip : "(none)");
@@ -3174,6 +3180,11 @@ static void settings_tick(int key_activity)
                 LOG_I("settings volume synced=%d", v);
             }
         }
+    }
+    /* 呼吸灯权威态同步：面板/语音/夜间定时改过后，设置中心开关同步刷新 */
+    if (now - g_led_last_poll_ms >= 1000) {
+        g_led_last_poll_ms = now;
+        settings_led_poll();
     }
     /* 短按 HOME 等按键活动视为返回；音量键不关（由调用方只传 key_evt） */
     if (key_activity) settings_close("key");
@@ -3250,6 +3261,90 @@ static void settings_toggle_voice_wakeup(void)
     LOG_I("settings voice wakeup -> %s (sair reload queued)", on ? "on" : "off");
 }
 
+/* T5.45 顶部呼吸灯开关：与面板、语音指令、夜间定时共用 xwebd 的 /api/services
+ * 权威状态，设备端不另存一份配置，避免多处状态分裂。 */
+static int g_set_led = -1; /* -1=未知(绘制按开)，0=关，1=开 */
+static uint64_t g_led_last_poll_ms = 0;
+
+/* 轻量本地 HTTP 请求（仅 127.0.0.1:8080，超时 1.5s；要求 200） */
+static int settings_xwebd_http(const char *method, const char *path,
+                               const char *body, char *resp, int resp_sz)
+{
+    int sock = socket(AF_INET, SOCK_STREAM, 0);
+    if (sock < 0) return -1;
+    struct sockaddr_in sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sin_family = AF_INET;
+    sa.sin_port = htons(8080);
+    sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    struct timeval tv = {1, 500000};
+    setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+    if (connect(sock, (struct sockaddr *)&sa, sizeof(sa)) != 0) { close(sock); return -1; }
+
+    char req[512];
+    int rl = snprintf(req, sizeof(req),
+                      "%s %s HTTP/1.0\r\nHost: 127.0.0.1\r\nConnection: close\r\n",
+                      method, path);
+    int avail = (int)sizeof(req) - rl;
+    if (rl < 0 || avail <= 0) { close(sock); return -1; }
+    int add = body
+        ? snprintf(req + rl, (size_t)avail,
+                   "Content-Type: application/json\r\nContent-Length: %d\r\n\r\n%s",
+                   (int)strlen(body), body)
+        : snprintf(req + rl, (size_t)avail, "\r\n");
+    if (add < 0 || add >= avail) { close(sock); return -1; }
+    rl += add;
+    if (send(sock, req, (size_t)rl, 0) < 0) {
+        close(sock); return -1;
+    }
+    int n = 0;
+    while (resp && resp_sz > 1 && n < resp_sz - 1) {
+        ssize_t r = recv(sock, resp + n, (size_t)(resp_sz - 1 - n), 0);
+        if (r <= 0) break;
+        n += (int)r;
+        resp[n] = '\0';
+    }
+    close(sock);
+    if (n <= 0 || !strstr(resp, " 200 ")) return -1;
+    return 0;
+}
+
+/* 回读 xwebd 权威呼吸灯状态（含 lights 插件在线时的插件态） */
+static void settings_led_poll(void)
+{
+    char resp[1024];
+    if (settings_xwebd_http("GET", "/api/services", NULL, resp, sizeof(resp)) != 0)
+        return;
+    const char *p = strstr(resp, "\"led\":");
+    if (!p) return;
+    const char *q = strstr(p, "\"enabled\":");
+    if (!q || q - p > 32) return;
+    q += 10;
+    int on = (strncmp(q, "true", 4) == 0) ? 1 : 0;
+    if (on != g_set_led) {
+        g_set_led = on;
+        if (g_settings_active) g_tap_dirty = 1;
+    }
+}
+
+static void settings_toggle_led(void)
+{
+    settings_led_poll(); /* 点击前取权威态，避免面板/语音改过后翻错 */
+    int on = !(g_set_led == 1);
+    char body[96];
+    snprintf(body, sizeof(body), "{\"service\":\"led\",\"action\":\"%s\"}",
+             on ? "enable" : "disable");
+    char resp[512];
+    if (settings_xwebd_http("POST", "/api/services/toggle", body, resp, sizeof(resp)) != 0) {
+        LOG_E("settings led toggle failed on=%d", on);
+        return;
+    }
+    g_set_led = on;
+    g_tap_dirty = 1;
+    LOG_I("settings top led -> %s", on ? "on" : "off");
+}
+
 /* 主设置页绘制（插画背景 + 暗化层 + 圆角卡片 + 抗锯齿字体与彩色圆形图标） */
 static void settings_draw(void)
 {
@@ -3267,8 +3362,9 @@ static void settings_draw(void)
     }
 
     char line[96];
-    int cw = 360, ch = 72, gx = 24, gy = 100;
+    int cw = 360, ch = 68, gx = 24, gy = 100;
     int ox = gx + cw + 24;
+    int y2 = 196, y3 = 292, y4 = 388; /* T5.45 四行紧凑排版，为呼吸灯卡腾出位置 */
 
     /* 分区：网络 */
     settings_section(80, "网络");
@@ -3299,54 +3395,70 @@ static void settings_draw(void)
     }
 
     /* 分区：声音与显示（S3 接线：音量/亮度 −+ 步进） */
-    settings_section(180, "声音与显示");
+    settings_section(176, "声音与显示");
     if (g_set_vol < 0) g_set_vol = settings_read_volume();
     if (g_set_bl < 0)  g_set_bl = bl_get();
-    settings_card(gx, 200, cw, ch, CARD, EDGE);
-    dash_blit_rgba(g_dash_set_icons[2], DASH_SET_ICON_SZ, DASH_SET_ICON_SZ, gx + 12, 212);
-    dash_text(gx + 70, 210, "系统音量", INK, 0);
+    settings_card(gx, y2, cw, ch, CARD, EDGE);
+    dash_blit_rgba(g_dash_set_icons[2], DASH_SET_ICON_SZ, DASH_SET_ICON_SZ, gx + 12, y2 + 12);
+    dash_text(gx + 70, y2 + 10, "系统音量", INK, 0);
     snprintf(line, sizeof(line), "%d / 40", g_set_vol < 0 ? 0 : g_set_vol);
-    dash_tiny_text(gx + 70, 242, line, MUTED);
-    settings_step_button(gx + cw - 160, 208, 64, 56, "-",
+    dash_tiny_text(gx + 70, y2 + 42, line, MUTED);
+    settings_step_button(gx + cw - 160, y2 + 8, 64, 52, "-",
                          &g_set_vol_minus_x0,&g_set_vol_minus_y0,&g_set_vol_minus_x1,&g_set_vol_minus_y1);
-    settings_step_button(gx + cw - 88, 208, 64, 56, "+",
+    settings_step_button(gx + cw - 88, y2 + 8, 64, 52, "+",
                          &g_set_vol_plus_x0,&g_set_vol_plus_y0,&g_set_vol_plus_x1,&g_set_vol_plus_y1);
-    fb_round_rect(gx + 18, 260, cw - 36, 6, 3, g_pal.track);
-    if (g_set_vol > 0) fb_round_rect(gx + 18, 260, (cw - 36) * g_set_vol / 40, 6, 3, ACCENT);
+    fb_round_rect(gx + 18, y2 + 58, cw - 36, 6, 3, g_pal.track);
+    if (g_set_vol > 0) fb_round_rect(gx + 18, y2 + 58, (cw - 36) * g_set_vol / 40, 6, 3, ACCENT);
 
-    settings_card(ox, 200, cw, ch, CARD, EDGE);
-    dash_blit_rgba(g_dash_set_icons[3], DASH_SET_ICON_SZ, DASH_SET_ICON_SZ, ox + 12, 212);
-    dash_text(ox + 70, 210, "屏幕亮度", INK, 0);
+    settings_card(ox, y2, cw, ch, CARD, EDGE);
+    dash_blit_rgba(g_dash_set_icons[3], DASH_SET_ICON_SZ, DASH_SET_ICON_SZ, ox + 12, y2 + 12);
+    dash_text(ox + 70, y2 + 10, "屏幕亮度", INK, 0);
     snprintf(line, sizeof(line), "%d / 400", g_set_bl < 0 ? 0 : g_set_bl);
-    dash_tiny_text(ox + 70, 242, line, MUTED);
-    settings_step_button(ox + cw - 160, 208, 64, 56, "-",
+    dash_tiny_text(ox + 70, y2 + 42, line, MUTED);
+    settings_step_button(ox + cw - 160, y2 + 8, 64, 52, "-",
                          &g_set_bl_minus_x0,&g_set_bl_minus_y0,&g_set_bl_minus_x1,&g_set_bl_minus_y1);
-    settings_step_button(ox + cw - 88, 208, 64, 56, "+",
+    settings_step_button(ox + cw - 88, y2 + 8, 64, 52, "+",
                          &g_set_bl_plus_x0,&g_set_bl_plus_y0,&g_set_bl_plus_x1,&g_set_bl_plus_y1);
-    fb_round_rect(ox + 18, 260, cw - 36, 6, 3, g_pal.track);
-    if (g_set_bl > 0) fb_round_rect(ox + 18, 260, (cw - 36) * g_set_bl / 400, 6, 3, ACCENT);
+    fb_round_rect(ox + 18, y2 + 58, cw - 36, 6, 3, g_pal.track);
+    if (g_set_bl > 0) fb_round_rect(ox + 18, y2 + 58, (cw - 36) * g_set_bl / 400, 6, 3, ACCENT);
 
-    /* 分区：语音与系统（T5.43 语音唤醒开关 + 主题 auto/light/dark 三态） */
-    settings_section(280, "语音与系统");
+    /* 分区：语音与灯光（T5.43 语音唤醒开关 + T5.45 顶部呼吸灯开关） */
+    settings_section(272, "语音与灯光");
     {
         int wakeup_on = settings_voice_wakeup_on();
-        int sx = gx + cw - 104, sy = 318;
-        g_set_wakeup_x0 = gx - 8;      g_set_wakeup_y0 = 292;
-        g_set_wakeup_x1 = gx + cw + 8; g_set_wakeup_y1 = 372;
-        settings_card(gx, 300, cw, ch, CARD, EDGE);
-        dash_blit_rgba(g_dash_set_icons[2], DASH_SET_ICON_SZ, DASH_SET_ICON_SZ, gx + 12, 312);
-        dash_text(gx + 70, 310, "语音唤醒", INK, 0);
-        dash_tiny_text(gx + 70, 342, wakeup_on ? "ON 已开 唤醒可用" : "OFF 已关闭 点按重开", MUTED);
+        int sx = gx + cw - 104, sy = y3 + 18;
+        g_set_wakeup_x0 = gx - 8;      g_set_wakeup_y0 = y3 - 8;
+        g_set_wakeup_x1 = gx + cw + 8; g_set_wakeup_y1 = y3 + ch;
+        settings_card(gx, y3, cw, ch, CARD, EDGE);
+        dash_blit_rgba(g_dash_set_icons[2], DASH_SET_ICON_SZ, DASH_SET_ICON_SZ, gx + 12, y3 + 12);
+        dash_text(gx + 70, y3 + 10, "语音唤醒", INK, 0);
+        dash_tiny_text(gx + 70, y3 + 42, wakeup_on ? "ON 已开 唤醒可用" : "OFF 已关闭 点按重开", MUTED);
         /* 开关胶囊：开=强调色+右圆钮，关=轨道色+左圆钮 */
         fb_round_rect(sx, sy, 80, 36, 18, wakeup_on ? ACCENT : g_pal.track);
         fb_round_rect(wakeup_on ? sx + 48 : sx + 4, sy + 4, 28, 28, 14,
                       wakeup_on ? 0xFFFF : g_pal.edge);
     }
-    g_set_theme_x0 = ox - 8;      g_set_theme_y0 = 292;
-    g_set_theme_x1 = ox + cw + 8; g_set_theme_y1 = 372;
-    settings_card(ox, 300, cw, ch, CARD, EDGE);
-    dash_blit_rgba(g_dash_set_icons[4], DASH_SET_ICON_SZ, DASH_SET_ICON_SZ, ox + 12, 312);
-    dash_text(ox + 70, 310, "外观主题", INK, 0);
+    {
+        int led_on = (g_set_led != 0);
+        int sx = ox + cw - 104, sy = y3 + 18;
+        g_set_led_x0 = ox - 8;      g_set_led_y0 = y3 - 8;
+        g_set_led_x1 = ox + cw + 8; g_set_led_y1 = y3 + ch;
+        settings_card(ox, y3, cw, ch, CARD, EDGE);
+        dash_blit_rgba(g_dash_set_icons[3], DASH_SET_ICON_SZ, DASH_SET_ICON_SZ, ox + 12, y3 + 12);
+        dash_text(ox + 70, y3 + 10, "呼吸灯", INK, 0);
+        dash_tiny_text(ox + 70, y3 + 42, led_on ? "ON 已开 点按关闭" : "OFF 已关 点按开启", MUTED);
+        fb_round_rect(sx, sy, 80, 36, 18, led_on ? ACCENT : g_pal.track);
+        fb_round_rect(led_on ? sx + 48 : sx + 4, sy + 4, 28, 28, 14,
+                      led_on ? 0xFFFF : g_pal.edge);
+    }
+
+    /* 分区：外观与关于（主题 auto/light/dark 三态 + 版本信息） */
+    settings_section(368, "外观与关于");
+    g_set_theme_x0 = gx - 8;      g_set_theme_y0 = y4 - 8;
+    g_set_theme_x1 = gx + cw + 8; g_set_theme_y1 = y4 + ch;
+    settings_card(gx, y4, cw, ch, CARD, EDGE);
+    dash_blit_rgba(g_dash_set_icons[4], DASH_SET_ICON_SZ, DASH_SET_ICON_SZ, gx + 12, y4 + 12);
+    dash_text(gx + 70, y4 + 10, "外观主题", INK, 0);
     if (g_theme_mode == 0)
         snprintf(line, sizeof(line), "自动·当前%s(19-07暗夜)",
                  g_ui_theme == 2 ? "暗夜" : "明亮");
@@ -3354,23 +3466,21 @@ static void settings_draw(void)
         snprintf(line, sizeof(line), "%s插画·点击切%s",
                  g_theme_mode == 2 ? "暗夜" : "明亮",
                  g_theme_mode == 2 ? "自动" : "暗夜");
-    dash_tiny_text(ox + 70, 342, line, MUTED);
+    dash_tiny_text(gx + 70, y4 + 42, line, MUTED);
 
-    /* 分区：关于（读版本文件） */
-    settings_section(380, "关于");
-    settings_card(gx, 400, cw * 2 + 24, 68, CARD, EDGE);
-    dash_blit_rgba(g_dash_set_icons[5], DASH_SET_ICON_SZ, DASH_SET_ICON_SZ, gx + 12, 410);
+    settings_card(ox, y4, cw, ch, CARD, EDGE);
+    dash_blit_rgba(g_dash_set_icons[5], DASH_SET_ICON_SZ, DASH_SET_ICON_SZ, ox + 12, y4 + 10);
     {
         char vlab[32] = {0}, vv[32] = {0};
         if (read_trim("/var/upgrade/.launcher_version", vlab, sizeof(vlab)) <= 0) snprintf(vlab, sizeof(vlab), "?");
         if (read_trim("/var/upgrade/.xiaozhi_version", vv, sizeof(vv)) <= 0) snprintf(vv, sizeof(vv), "?");
-        dash_text(gx + 70, 404, "关于本机", INK, 0);
+        dash_text(ox + 70, y4 + 4, "关于本机", INK, 0);
         char *lplus = strchr(vlab, '+'); /* 去掉 git hash 后缀，避免长版本号溢出卡片 */
         if (lplus) *lplus = 0;
         char *plus = strchr(vv, '+');
         if (plus) *plus = 0;
-        snprintf(line, sizeof(line), "launcher %.18s  ·  sair %.18s", vlab, vv);
-        dash_tiny_text(gx + 70, 436, line, MUTED);
+        snprintf(line, sizeof(line), "launcher %.14s · sair %.14s", vlab, vv);
+        dash_tiny_text(ox + 70, y4 + 36, line, MUTED);
     }
 }
 
@@ -3399,6 +3509,13 @@ static void settings_tap(int x, int y)
     if (x >= g_set_wakeup_x0 && x <= g_set_wakeup_x1 &&
         y >= g_set_wakeup_y0 && y <= g_set_wakeup_y1) {
         settings_toggle_voice_wakeup();
+        g_tap_dirty = 1;
+        return;
+    }
+    /* T5.45 顶部呼吸灯开关卡（经 xwebd /api/services/toggle 立即生效并持久化） */
+    if (x >= g_set_led_x0 && x <= g_set_led_x1 &&
+        y >= g_set_led_y0 && y <= g_set_led_y1) {
+        settings_toggle_led();
         return;
     }
     /* 外观主题卡（点击在 light 明亮插画 / dark 暗夜插画间切换，保持设置页不关） */

@@ -119,3 +119,23 @@ fi
 # 慢速重启场景：50秒后看门狗重启 → 50 < 120 → 标记不会创建 → 计数器+1
 # 正常运行：超过120秒 → 标记创建 → 下次启动时计数器清零
 (sleep "$ALIVE_SECONDS" && touch "$ALIVE_MARKER") &
+
+# --- 第4步：待机 CPU 动态降频（T5.42，见 power_policy.sh）---
+# 防止唤醒引擎 1ms 轮询把 interactive governor 锁死在 900MHz 空耗电；
+# 仅 Idle 且无活动时降到 600MHz，会话/交互时自动恢复 900MHz。
+if [ -f /var/upgrade/power_policy.sh ] && ! pgrep -f '^/bin/sh /var/upgrade/power_policy.sh' >/dev/null 2>&1; then
+    /var/upgrade/power_policy.sh >/dev/null 2>&1 &
+fi
+
+# --- 第5步：重启原因落盘 + 内核 slab 增长源采样（T5.45）---
+# 心跳常驻 /var/upgrade，开机时推断上次重启类别并迁移到 udisk 持久日志；
+# slab_watch 每 60s 对比 /proc/slabinfo 差分，定位 SUnreclaim 增长源。
+if [ -f /var/upgrade/reboot_reason.sh ]; then
+    /var/upgrade/reboot_reason.sh boot
+    if ! pgrep -f 'reboot_reason.sh daemon' >/dev/null 2>&1; then
+        /var/upgrade/reboot_reason.sh daemon >/dev/null 2>&1 &
+    fi
+fi
+if [ -f /var/upgrade/slab_watch.sh ] && ! pgrep -f 'slab_watch.sh daemon' >/dev/null 2>&1; then
+    /var/upgrade/slab_watch.sh daemon >/dev/null 2>&1 &
+fi

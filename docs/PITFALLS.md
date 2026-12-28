@@ -392,6 +392,14 @@ struct input_event { struct { long tv_sec; long tv_usec; } time;
   3. 真机闭环 D8 改为「ERROR 下 `xiaozhi.log` 无状态行新增」，与 D6/D7 动画可见同时断言，确保「静默」和「动画正常」不互相牺牲。
 - **验收**：CI 51575166968 绿；同步 `19344b7` 后三路产物 `+135dd16`；热更新 sair/launcher 触发版本变更时 `xiaozhi.log` 与 `launcher_stub.log` 均 **0 行**，PID 216/168 不变、uptime 连续；`python3 scripts/test_wake_hud.py --all` **18/18 全通过**（31 单元断言 + 7 静态护栏 + 11 真机）；`sh scripts/verify_launcher_artifact.sh` **22 PASS / 0 FAIL**。
 
+### 4.28 T5.46 反复卡死重启的真正根因：xwebd client_fd 泄漏 → TCP slab / SUnreclaim 侵蚀 ✅（2026-12-26，xwebd 1.6.0-dev.726+725a615.dirty）
+- **现象**：12-26 18:36:47 整机冻结，18:38:03 硬件看门狗复位（`reboot_reason.log`: `abnormal_reboot last_heartbeat_76s_ago last_uptime=6920s last_free=3204KB last_sunrec=7212KB last_load=5.05`）。心跳、`health_stub.log`、`charge_log.csv`、`slab_watch.log` 四路采样同步断档；dmesg 无 OOM/panic。此前 16:41 那次 `last_free=3120KB / last_sunrec=7140KB`、12-25 22:18 那次 `sunrec=7424KB`，水位高度一致。
+- **定位链**：`slab_watch.sh` 显示稳态 `TCP` slab 每分钟 +9~15KB（17:56 885KB → 18:35 1257KB），`sunrec` 6684→7284KB；`sair_rss` 1480→1080KB、`Cached` 6360→1544KB，内存回收风暴。`reboot_reason.sh` + `slab_watch.sh`（T5.45 落地）是定位本次问题的关键可观测性基础。
+- **根因（返回值语义二义性）**：`worker_loop()` 用 `if (ret != 1) close(client_fd);` 决定关闭，把返回值 `1` 当成「已移交所有权给上传子进程」；但 `plugin_gateway.c` 的 `xwplug_forward()` 对**所有插件转发成功**也返回 `1`（表示 HTTP 响应已发送），`handle_upload*` 同样返回 `1`。于是每次面板轮询插件接口（`/api/plugin/*`、`/api/files`、`/api/processes` 等）和每次上传都在 worker 中永久泄漏一个 `client_fd`。实测 worker 持有 **738 个 fd（720 个 socket）**，其中 12 个 CLOSE_WAIT，7xx 个 socketpair/未入 /proc/net 表的残留 socket；`TCP` slab 与 `SUnreclaim` 随请求数线性上涨，最终 64MB 内存被侵蚀到回收风暴 → 60s 看门狗复位。
+- **修复**：`worker_loop()` 改为 `(void)handle_request(client_fd); close(client_fd);` 无条件关闭 accept 得到的 fd，并对 `client_fd` 置 `FD_CLOEXEC`；上传子进程 fork 时已持有独立 fd 副本，父进程关闭不影响其响应。去掉 `handle_upload*` 中的额外 `close()`，避免双 close。
+- **踩坑**：① 第一轮只给 `handle_upload`/`handle_upload_raw` 父进程补 `close(client_fd)`，压测 8 次上传虽正常，但设备运行两小时后 fd 仍涨到 738 —— 因为主因是**插件转发的返回 1**，不是上传；② 排查 fd 归属时 busybox 的 `${s#socket:[}` 会把 `[` 当 glob 字符类，须用 `sed 's/.*\[//;s/\]//'`；③ `/proc/net/tcp` 与 `/proc/net/unix` 只列出部分 socket inode，大量泄漏 fd 的 inode 不在其中，不能仅凭 CLOSE_WAIT 计数判断泄漏规模，要看 `/proc/<pid>/fd` 总数与类型分布。
+- **验收**：CI 51948944951 绿，`device/xwebd/prebuilt/xwebd` 版本 `1.6.0-dev.726+725a615.dirty`；部署后 `CLOSE_WAIT` 12→0、worker fd 738→26、`TCP` slab 951KB→4KB（TOP5 消失）、`MemFree` 4048→22936KB、`SUnreclaim` 6640→5464KB；28 次混合请求（20 次插件路由 + 5 次 raw 上传 + 3 次 multipart）后 fd 仍 26、CW=0、TCP slab 1.4KB；70s 后稳态采样 `inc=[]` 不再出现 `TCP`。**原则：accept 得到的 fd 一律由 accept 方无条件 close，绝不用 handler 返回值兼表「成功」与「所有权移交」。**
+
 ## 5. 待补充（后续任务踩坑请追加）
 
 - （暂无）

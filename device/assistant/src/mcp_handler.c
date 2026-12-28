@@ -459,6 +459,61 @@ static int mcp_manual_set_time(int y, int m, int d, int hh, int mi, int ss,
     return 0;
 }
 
+/* T5.45 语音控制顶部呼吸灯：统一经 xwebd /api/services/toggle 落地，
+ * 与面板/设备端设置中心/夜间定时共用同一权威状态与持久配置。 */
+static int mcp_xwebd_toggle(const char *service, int enable, char *result, int result_size)
+{
+    int sock = socket(AF_INET, SOCK_STREAM, 0);
+    if (sock < 0)
+    {
+        snprintf(result, result_size, "控制失败");
+        return -1;
+    }
+    struct sockaddr_in sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sin_family = AF_INET;
+    sa.sin_port = htons(8080);
+    sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    struct timeval tv = {1, 500000};
+    setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+    if (connect(sock, (struct sockaddr *)&sa, sizeof(sa)) != 0)
+    {
+        close(sock);
+        snprintf(result, result_size, "控制面板内核未就绪");
+        return -1;
+    }
+    char body[160], req[512];
+    int bl = snprintf(body, sizeof(body),
+                      "{\"service\":\"%s\",\"action\":\"%s\"}",
+                      service, enable ? "enable" : "disable");
+    int rl = snprintf(req, sizeof(req),
+                      "POST /api/services/toggle HTTP/1.0\r\nHost: 127.0.0.1\r\n"
+                      "Content-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s",
+                      bl, body);
+    int ok = (rl > 0 && rl < (int)sizeof(req) && send(sock, req, (size_t)rl, 0) == rl);
+    char resp[512];
+    int n = 0;
+    if (ok)
+    {
+        while (n < (int)sizeof(resp) - 1)
+        {
+            ssize_t r = recv(sock, resp + n, sizeof(resp) - 1 - (size_t)n, 0);
+            if (r <= 0) break;
+            n += (int)r;
+            resp[n] = '\0';
+            if (strstr(resp, "\r\n\r\n")) break;
+        }
+    }
+    close(sock);
+    if (!ok || n <= 0 || !strstr(resp, " 200 "))
+    {
+        snprintf(result, result_size, "呼吸灯控制失败");
+        return -1;
+    }
+    return 0;
+}
+
 static int exec_tool(mcp_handler_t *mcp, const char *name, const char *args_json, size_t args_len, char *result, int result_size)
 {
     /* 获取设备状态：音量、亮度、充电状态、电池、CPU负载、内存 */
@@ -791,7 +846,41 @@ static int exec_tool(mcp_handler_t *mcp, const char *name, const char *args_json
                  "10.self.limit_delay N - Extend usage time N minutes when daily limit reached (再延长N分钟); "
                  "11.self.screen_off_set N - Set screen-off idle seconds (0=off); "
                  "12.self.screen_off_now - Turn off screen immediately, voice chat continues; "
-                 "13.self.screen_on_now - Turn screen back on. 亮屏/打开屏幕");
+                 "13.self.screen_on_now - Turn screen back on. 亮屏/打开屏幕; "
+                 "14.self.led_off - Turn off top breathing light. 关闭呼吸灯/关灯; "
+                 "15.self.led_on - Turn on top breathing light. 打开呼吸灯/开灯; "
+                 "16.self.led_night_on - Enable night auto-off 22:00-07:00. 开启夜间定时熄灯; "
+                 "17.self.led_night_off - Disable night auto-off. 关闭夜间定时熄灯");
+        return 0;
+    }
+
+    /* T5.45 顶部呼吸灯语音开关 */
+    if (strcmp(name, "self.led_off") == 0)
+    {
+        if (mcp_xwebd_toggle("led", 0, result, result_size) != 0) return -1;
+        snprintf(result, result_size, "顶部呼吸灯已关闭");
+        PLOG_I("MCP", "关闭顶部呼吸灯");
+        return 0;
+    }
+    if (strcmp(name, "self.led_on") == 0)
+    {
+        if (mcp_xwebd_toggle("led", 1, result, result_size) != 0) return -1;
+        snprintf(result, result_size, "顶部呼吸灯已打开");
+        PLOG_I("MCP", "打开顶部呼吸灯");
+        return 0;
+    }
+    if (strcmp(name, "self.led_night_on") == 0)
+    {
+        if (mcp_xwebd_toggle("led_night", 1, result, result_size) != 0) return -1;
+        snprintf(result, result_size, "夜间定时熄灯已开启，晚上10点到早上7点自动关灯");
+        PLOG_I("MCP", "开启呼吸灯夜间定时");
+        return 0;
+    }
+    if (strcmp(name, "self.led_night_off") == 0)
+    {
+        if (mcp_xwebd_toggle("led_night", 0, result, result_size) != 0) return -1;
+        snprintf(result, result_size, "夜间定时熄灯已关闭");
+        PLOG_I("MCP", "关闭呼吸灯夜间定时");
         return 0;
     }
 
@@ -936,7 +1025,11 @@ void mcp_handler_process_message(mcp_handler_t *mcp, const char *json, size_t le
                                  "{\"name\":\"self.poweroff\",\"description\":\"Shut down device with native animation, for 关机/关闭/不玩了/睡觉. NOT for 重启 (use self.reboot).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}},\"annotations\":{\"audience\":[\"user\"]}},"
                                  "{\"name\":\"self.get_time\",\"description\":\"Get current device date and time (Beijing time). 现在几点/今天几号/查时间\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},"
                                  "{\"name\":\"self.sync_time\",\"description\":\"Sync device date and time from internet and write to RTC. 同步网络时间/校准时间/对时/时间不对\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},"
-                                 "{\"name\":\"self.set_time\",\"description\":\"Manually set device date and time (Beijing time). 设置时间/把时间调到. Pass datetime as YYYY-MM-DD HH:MM:SS\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"datetime\":{\"type\":\"string\",\"description\":\"YYYY-MM-DD HH:MM:SS\"}},\"required\":[\"datetime\"]}}"
+                                 "{\"name\":\"self.set_time\",\"description\":\"Manually set device date and time (Beijing time). 设置时间/把时间调到. Pass datetime as YYYY-MM-DD HH:MM:SS\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"datetime\":{\"type\":\"string\",\"description\":\"YYYY-MM-DD HH:MM:SS\"}},\"required\":[\"datetime\"]}},"
+                                 "{\"name\":\"self.led_off\",\"description\":\"Turn off the top breathing light (head horn LED), does not affect voice or playback. 关闭呼吸灯/关掉呼吸灯/关灯/熄灯/不要亮灯\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},"
+                                 "{\"name\":\"self.led_on\",\"description\":\"Turn on the top breathing light. 打开呼吸灯/开呼吸灯/开灯/点亮呼吸灯\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},"
+                                 "{\"name\":\"self.led_night_on\",\"description\":\"Enable automatic night LED off from 22:00 to 07:00. 开启夜间定时熄灯/晚上自动关灯\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},"
+                                 "{\"name\":\"self.led_night_off\",\"description\":\"Disable automatic night LED off. 关闭夜间定时熄灯/取消夜间关灯\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}"
                                  "]}}}",
                                  (long long)id);
                 if (n >= (int)sizeof(json) - 1)
