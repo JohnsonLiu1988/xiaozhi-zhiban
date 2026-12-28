@@ -90,12 +90,6 @@ static int cmp_pid(const void *a, const void *b)
     return ((const proc_entry_t *)a)->pid - ((const proc_entry_t *)b)->pid;
 }
 
-static void dbg_mark(const char *s)
-{
-    FILE *f = fopen("/tmp/procs_dbg.log", "a");
-    if (f) { fputs(s, f); fputc('\n', f); fclose(f); }
-}
-
 static void json_escape(const char *src, char *dst, int dst_size)
 {
     int j = 0;
@@ -169,7 +163,7 @@ static int read_stat_ticks(int pid, unsigned long long *ticks, unsigned long lon
         if (p == before) return -1;
     }
     *ticks = vals[11] + vals[12];
-    *starttime = vals[19];
+    if (starttime) *starttime = vals[19];
     return 0;
 }
 
@@ -330,15 +324,12 @@ static double read_uptime(void)
 static int ep_list(const xwplug_req_t *req, char *resp, int resp_size)
 {
     (void)req;
-    dbg_mark("enter");
     memset(g_procs, 0, sizeof(g_procs));
     int count = 0;
     unsigned long long cpu0 = read_cpu_total();
-    dbg_mark("cpu0");
 
     DIR *d = opendir("/proc");
     if (!d) { snprintf(resp, resp_size, "{\"error\":\"cannot open proc\"}"); return 500; }
-    dbg_mark("opendir");
     struct dirent *e;
     while ((e = readdir(d)) != NULL && count < PROC_MAX) {
         char *end;
@@ -346,28 +337,19 @@ static int ep_list(const xwplug_req_t *req, char *resp, int resp_size)
         if (*end != '\0' || pid <= 0) continue;
         proc_entry_t *p = &g_procs[count];
         p->pid = (int)pid;
-        char mark[32];
-        snprintf(mark, sizeof(mark), "p%d", p->pid);
-        dbg_mark(mark);
         if (read_status(p->pid, p) != 0) continue;
-        dbg_mark("status");
         read_cmdline(p->pid, p->cmd, sizeof(p->cmd));
-        dbg_mark("cmd");
         if (read_stat_ticks(p->pid, &p->t0, NULL) != 0) p->t0 = 0;
-        dbg_mark("stat");
         p->fd = count_fd(p->pid);
-        dbg_mark("fd");
         const process_info_t *info = find_info(p->name, p->cmd);
         if (info) {
             p->key = 1;
             snprintf(p->category, sizeof(p->category), "%s", info->category);
             snprintf(p->desc, sizeof(p->desc), "%s", info->desc);
         }
-        dbg_mark("info");
         count++;
     }
     closedir(d);
-    dbg_mark("scan_done");
 
     /* 短间隔二次采样, 计算瞬时 CPU%(相对全机总 jiffies) 与运行时长 */
     usleep(120000);
@@ -386,7 +368,6 @@ static int ep_list(const xwplug_req_t *req, char *resp, int resp_size)
         }
     }
     qsort(g_procs, count, sizeof(g_procs[0]), cmp_pid);
-    dbg_mark("sampled");
 
     long mem_total = 0, mem_free = 0, mem_avail = 0, sunreclaim = 0, slab = 0;
     parse_meminfo(&mem_total, &mem_free, &mem_avail, &sunreclaim, &slab);
@@ -409,7 +390,6 @@ static int ep_list(const xwplug_req_t *req, char *resp, int resp_size)
         mem_total, mem_free, mem_avail, sunreclaim, slab, read_tcp_slab_kb(),
         count_close_wait(), total_fd, load1_100 / 100, load1_100 % 100, (int)uptime1,
         count, zombie);
-    dbg_mark("head_done");
 
     for (int i = 0; i < count; i++) {
         proc_entry_t *p = &g_procs[i];
@@ -433,7 +413,6 @@ static int ep_list(const xwplug_req_t *req, char *resp, int resp_size)
         if (pos >= resp_size - 512) break; /* 留出闭合括号空间, 防破坏 JSON */
     }
     APPEND_PRINTF(resp, pos, resp_size, "]}");
-    dbg_mark("done");
     return 200;
 }
 
