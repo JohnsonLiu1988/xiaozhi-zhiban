@@ -515,6 +515,15 @@ static int validate_path(const char *raw_path, char *resolved, size_t resolved_s
     char real_resolved[PATH_MAX];
     if (realpath(decoded, real_resolved) == NULL) {
         if (errno != ENOENT) return -1;
+        /* 目标尚不存在: 校验最长存在父目录的 realpath, 防符号链接逃逸 */
+        char parent[PATH_MAX];
+        snprintf(parent, sizeof(parent), "%s", decoded);
+        char *slash = strrchr(parent, '/');
+        if (!slash) return -1;
+        if (slash == parent) snprintf(parent, sizeof(parent), "/");
+        else *slash = '\0';
+        if (realpath(parent, real_resolved) == NULL) return -1;
+        if (!evidence_check(real_resolved, NULL, NULL)) return -1;
         strncpy(resolved, decoded, resolved_size - 1);
         resolved[resolved_size - 1] = '\0';
     } else {
