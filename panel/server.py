@@ -20,6 +20,7 @@ from email.utils import parsedate_to_datetime
 import os
 import re
 import hashlib
+import ipaddress
 import socket
 import sys
 import time
@@ -30,6 +31,7 @@ from urllib.error import HTTPError
 import webbrowser
 import threading
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 import shutil
 import uuid
 import io
@@ -272,7 +274,133 @@ def _api_info(handler, xwebd, body, query):
         "xwebd_host": xwebd.host if xwebd else None,
         "xwebd_port": xwebd.port if xwebd else XWEBD_PORT,
         "xwebd_connected": xwebd.connected if xwebd else False,
+        "default_host": DEFAULT_DEVICE_HOST,
     }
+
+
+# ---- 局域网设备自动发现（ADB + ARP / 同网段并发探测） ----
+
+def _local_subnets():
+    """提取本机物理网卡的 IPv4 子网，只保留 /24 及更窄网段以避开 VPN 大网段。"""
+    try:
+        out = subprocess.check_output(["ifconfig"], text=True,
+                                      stderr=subprocess.DEVNULL, timeout=3)
+    except Exception:
+        return []
+    nets = []
+    iface = ""
+    for line in out.splitlines():
+        m = re.match(r"^([A-Za-z0-9]+):", line)
+        if m:
+            iface = m.group(1)
+        m = re.search(r"\binet\s+(\d+\.\d+\.\d+\.\d+)\s+netmask\s+(\S+)", line)
+        if not m:
+            continue
+        if iface.startswith(("lo", "utun", "feth", "bridge", "awdl",
+                             "llw", "pktap", "gif", "stf")):
+            continue
+        ip, mask = m.group(1), m.group(2)
+        if mask.startswith("0x"):
+            try:
+                mask = str(ipaddress.IPv4Address(int(mask, 16)))
+            except ValueError:
+                continue
+        try:
+            net = ipaddress.IPv4Network(f"{ip}/{mask}", strict=False)
+        except ValueError:
+            continue
+        if net.prefixlen >= 24 and not net.is_loopback:
+            nets.append((iface, net, ip))
+    return nets
+
+
+def _arp_hosts():
+    """从 ARP 表提取同网段已通信过的 IPv4 主机。"""
+    try:
+        out = subprocess.check_output(["arp", "-an"], text=True,
+                                      stderr=subprocess.DEVNULL, timeout=3)
+    except Exception:
+        return []
+    ips = []
+    for m in re.finditer(r"\((\d+\.\d+\.\d+\.\d+)\)\s+at\s+([0-9a-fA-F:.-]+)", out):
+        ip, mac = m.group(1), m.group(2)
+        if mac.lower().startswith(("ff:", "00:00:00")):
+            continue
+        ips.append(ip)
+    return sorted(set(ips))
+
+
+def _probe_xwebd(ip):
+    """探测单个 IP 的 xwebd 服务，成功返回 host/version。"""
+    url = f"http://{ip}:{XWEBD_PORT}/api/version"
+    try:
+        with urlopen(Request(url), timeout=0.4) as resp:
+            data = json.loads(resp.read().decode("utf-8", "replace"))
+            if isinstance(data, dict) and data.get("version"):
+                return {"host": ip, "version": data["version"], "source": "network"}
+    except Exception:
+        pass
+    return None
+
+
+def discover_devices():
+    """多源发现设备：ADB 设备 IP + ARP 活跃主机 + 必要时补扫本机 /24。"""
+    t0 = time.time()
+    found = {}
+    try:
+        for d in detect_devices():
+            ip = get_device_ip(d.get("serial"))
+            if ip:
+                found[ip] = {"host": ip, "version": "", "source": "adb"}
+    except Exception as e:
+        logger.debug("ADB设备发现异常: %s", e)
+
+    arp = set(_arp_hosts())
+    nets = _local_subnets()
+    best_net = None
+    if nets:
+        best_net = max(nets, key=lambda x: sum(
+            ipaddress.ip_address(ip) in x[1] for ip in arp))
+    local_ips = {n[2] for n in nets}
+    targets = set(arp) | set(found.keys())
+    # ARP 命中太少时补扫最可能的 /24（避免设备尚未与电脑通信导致 ARP 缺失）
+    if best_net and len([ip for ip in targets if ipaddress.ip_address(ip) in best_net[1]]) < 3:
+        targets |= {str(h) for h in best_net[1].hosts()}
+    def _probeable(ip):
+        try:
+            a = ipaddress.IPv4Address(ip)
+            return not (a.is_multicast or a.is_reserved or a.is_unspecified
+                        or a.is_loopback or a.is_link_local)
+        except ValueError:
+            return False
+
+    targets = sorted(t for t in targets
+                     if t not in local_ips and _probeable(t))
+
+    if targets:
+        with ThreadPoolExecutor(max_workers=64) as ex:
+            for res in ex.map(_probe_xwebd, targets):
+                if res:
+                    prev = found.get(res["host"])
+                    found[res["host"]] = {
+                        "host": res["host"],
+                        "version": res["version"],
+                        "source": "adb" if prev and prev["source"] == "adb" else "network",
+                    }
+    devices = sorted(found.values(), key=lambda x: (
+        0 if x["source"] == "adb" else 1,
+        ipaddress.ip_address(x["host"]) if x["host"] else ipaddress.ip_address("0.0.0.0")))
+    return {
+        "ok": True,
+        "devices": devices,
+        "subnet": str(best_net[1]) if best_net else "",
+        "elapsed_ms": int((time.time() - t0) * 1000),
+    }
+
+
+@_api_route("GET", "/api/discover")
+def _api_discover(handler, xwebd, body, query):
+    return discover_devices()
 
 
 @_api_route("POST", "/api/adb-forward")

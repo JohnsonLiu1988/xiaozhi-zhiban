@@ -1235,6 +1235,103 @@ async function adbRefreshLogType(type) {
 
 // ==================== Wireless Mode ====================
 
+/* IP 记忆：URL ?host= > localStorage > 服务端已连接/默认地址。
+ * Safari 不对无 name/autocomplete 的裸文本框做自动填充，故由页面显式持久化。 */
+var HOST_STORAGE_KEY = 'zb_panel_host';
+function getSavedHost() {
+    try { return localStorage.getItem(HOST_STORAGE_KEY) || ''; } catch (e) { return ''; }
+}
+function saveHost(host) {
+    try { localStorage.setItem(HOST_STORAGE_KEY, host); } catch (e) {}
+    try {
+        var u = new URL(window.location.href);
+        u.searchParams.set('host', host);
+        history.replaceState(null, '', u.toString());
+    } catch (e) {}
+}
+async function restoreHost() {
+    var input = $('deviceHost');
+    if (!input) return;
+    var host = '';
+    try { host = new URL(window.location.href).searchParams.get('host') || ''; } catch (e) {}
+    if (!host) host = getSavedHost();
+    if (host) { input.value = host; return; }
+    try {
+        var r = await api('/api/info');
+        if (r && !r.error) input.value = r.xwebd_host || r.default_host || '';
+    } catch (e) {}
+}
+
+function showDiscoverResults(html) {
+    var box = $('discoverResults');
+    if (!box) return;
+    box.innerHTML = html;
+    box.style.display = html ? 'block' : 'none';
+}
+function hideDiscoverResults() { showDiscoverResults(''); }
+function escHtml(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function(c) {
+        return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];
+    });
+}
+
+/* 自动搜索局域网设备：后端多源发现（ADB + ARP / 同网段探测），前端一键连接 */
+async function discoverDevices() {
+    var btn = $('btnDiscover');
+    if (!btn || btn.disabled) return;
+    btn.disabled = true;
+    btn.textContent = '搜索中...';
+    showDiscoverResults('<div class="discover-meta">正在搜索局域网设备（ADB + 同网段探测）...</div>');
+    try {
+        var r = await api('/api/discover', { timeout: 15000 });
+        if (r.error) {
+            showDiscoverResults('<div class="discover-meta">搜索失败：' + escHtml(r.error) + '</div>');
+            return;
+        }
+        var list = r.devices || [];
+        var saved = getSavedHost();
+        var html = '<div class="discover-item" data-host="localhost">' +
+            '<div><div class="discover-host">localhost</div>' +
+            '<div class="discover-meta">USB 直连（ADB 端口转发）</div></div>' +
+            '<span class="discover-tag">USB</span></div>';
+        list.forEach(function(d) {
+            var tag = d.source === 'adb' ? 'ADB · 局域网' : '局域网';
+            var meta = (d.version ? 'xwebd ' + escHtml(d.version) : 'xwebd 服务') +
+                (d.host === saved ? ' · 上次连接' : '');
+            html += '<div class="discover-item" data-host="' + escHtml(d.host) + '">' +
+                '<div><div class="discover-host">' + escHtml(d.host) + '</div>' +
+                '<div class="discover-meta">' + meta + '</div></div>' +
+                '<span class="discover-tag">' + tag + '</span></div>';
+        });
+        if (!list.length) {
+            html += '<div class="discover-meta">未发现设备：请确认设备与电脑在同一局域网、xwebd 已运行，或改用 USB 直连。</div>';
+        }
+        showDiscoverResults(html);
+        /* 只发现 1 台且当前未连接时自动填入并直连，省去一次点击 */
+        if (list.length === 1 && !S.wl.connected) {
+            $('deviceHost').value = list[0].host;
+            hideDiscoverResults();
+            toast('自动发现设备 ' + list[0].host + '，正在连接...', 'info');
+            connectDevice();
+        }
+    } catch (e) {
+        showDiscoverResults('<div class="discover-meta">搜索异常：' + escHtml(e && e.message || e) + '</div>');
+    } finally {
+        btn.disabled = false;
+        btn.textContent = '搜索设备';
+    }
+}
+
+function connectDiscoveredHost(host) {
+    $('deviceHost').value = host;
+    hideDiscoverResults();
+    if (S.wl.connected) {
+        toast('当前已连接设备，请先点击「断开」再切换', 'info');
+        return;
+    }
+    connectDevice();
+}
+
 async function connectDevice() {
     var btn = $('btnConnect');
     if (S.wl.connected) {
@@ -1282,6 +1379,7 @@ async function connectDevice() {
     if (r.ok && r.xwebd_connected) {
         S.wl.connected = true;
         S.wl.xwebd = true;
+        saveHost(host);
         updateConnUI(true);
         btn.textContent = '断开';
         btn.className = 'btn btn-danger';
@@ -3849,6 +3947,15 @@ document.addEventListener('DOMContentLoaded', function() {
     applyMode();
     updateSairLocks();
     renderMcpTools();
+    restoreHost();
+
+    var discoverBox = $('discoverResults');
+    if (discoverBox) {
+        discoverBox.addEventListener('click', function(e) {
+            var item = e.target.closest('.discover-item');
+            if (item && item.getAttribute('data-host')) connectDiscoveredHost(item.getAttribute('data-host'));
+        });
+    }
 
     /* 后台标签页暂停设备轮询(2026-08-31 性能优化):
      * EventSource 挂后台不会断, 每条SSE流驱动 panel server 每5s全量拉设备
