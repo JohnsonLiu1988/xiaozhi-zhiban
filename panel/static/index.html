@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>小智 · 智伴</title>
-<link rel="stylesheet" href="/style.css?v=37">
+<link rel="stylesheet" href="/style.css?v=38">
 </head>
 <body>
 <canvas id="particles"></canvas>
@@ -648,17 +648,17 @@
           <div class="wl-module" id="wlMod-system" style="display:none">
             <div class="grid-2col">
 <section class="card">
-            <div class="card-header"><h2>进程管理</h2><span id="processSummary" class="process-summary"></span><div class="card-actions"><button class="btn btn-ghost btn-sm" onclick="refreshProcesses()">刷新</button></div></div>
+            <div class="card-header"><h2>进程诊断（只读）</h2><span id="processSummary" class="process-summary"></span><div class="card-actions"><button class="btn btn-ghost btn-sm" onclick="refreshProcesses()">刷新</button></div></div>
             <div id="processContainer" class="process-container">
               <div class="empty-state">等待连接设备...</div>
             </div>
             <div class="section-overlay" id="processOverlay" style="display:none"><div class="spinner"></div></div>
           </section><section class="card">
             <div class="card-header">
-              <h2>文件管理</h2>
+              <h2>文件与证据目录</h2>
               <div class="card-actions">
                 <button class="btn btn-ghost btn-sm" onclick="refreshFilesWithFlash()">刷新</button>
-                <button class="btn btn-accent btn-sm" onclick="triggerUpload()">上传</button>
+                <button class="btn btn-accent btn-sm" id="btnUpload" onclick="triggerUpload()">上传</button>
                 <input type="file" id="uploadFile" class="file-input" onchange="doUpload()" multiple>
               </div>
             </div>
@@ -833,6 +833,6 @@
   </div>
 </div>
 
-<script src="/app.js?v=56"></script>
+<script src="/app.js?v=57"></script>
 </body>
 </html>

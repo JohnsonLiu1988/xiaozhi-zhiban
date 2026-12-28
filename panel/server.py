@@ -747,7 +747,8 @@ def _api_processes(handler, xwebd, body, query):
 @_api_route("POST", "/api/processes/control")
 @_requires_xwebd
 def _api_processes_control(handler, xwebd, body, query):
-    return xwebd._request("POST", "/api/processes/control", data=body)
+    # T5.56: 进程管理只读化, 不再转发启停命令到设备
+    return {"error": "进程管理为只读诊断，已移除启停操作"}, 403
 
 
 @_api_route("GET", "/api/usb/mode")

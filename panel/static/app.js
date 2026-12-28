@@ -39,8 +39,8 @@ var MCP_TOOLS = [
 
 /* 已知插件的中文名与用途说明（未知插件显示原名称） */
 var PLUGIN_META = {
-    files:     { cn: '文件管理',   desc: '文件列表/删除/批量清理（上传下载为核心功能，装插件才有列表管理）' },
-    procs:     { cn: '进程管理',   desc: '进程清单查看与启停控制（不装则无进程管理）' },
+    files:     { cn: '文件与证据目录', desc: '升级目录文件管理 + 只读浏览运行日志/状态心跳等排障证据' },
+    procs:     { cn: '进程诊断',   desc: '只读查看进程清单与内存占用（已移除启停）' },
     usb:       { cn: 'USB 模式',   desc: 'USB 存储模式查询与重选、存储卡开关（不装则无 USB 控制）' },
     lights:    { cn: '灯控管理',   desc: '屏幕背光/呼吸灯/按键背光三灯合一（不装则背光滑条与灯开关回落内置）' },
     battery:   { cn: '电池守护',   desc: '电池采样记录 + 低电关机守护（卸载后失去低电保护与电池详情，建议常驻）' },
@@ -1492,7 +1492,6 @@ function resetWirelessUI() {
     $('processContainer').innerHTML = '<div class="empty-state">等待连接设备...</div>';
     $('processSummary').textContent = '';
     _procCache = [];
-    _procFilterAction = '';
     $('btnXwebdRestart').style.display = '';
     $('btnXwebdRemove').style.display = '';
     $('btnXwebdUpdate').style.display = '';
@@ -2295,17 +2294,13 @@ async function doPluginInstallSelected() {
     await refreshPlugins();
 }
 
-var _procFilterAction = '';
 var _procCache = [];
 
 function _procSortKey(p) {
-    var stateOrder;
-    if (!p.running && p.controllable) stateOrder = 0;
-    else if (p.running && p.controllable) stateOrder = 1;
-    else stateOrder = 2;
+    var stateOrder = p.running ? 0 : 1;
     var catOrder;
-    if (p.category === '可选') catOrder = 0;
-    else if (p.category === '核心') catOrder = 1;
+    if (p.category === '核心') catOrder = 0;
+    else if (p.category === '系统') catOrder = 1;
     else catOrder = 2;
     return stateOrder * 10 + catOrder;
 }
@@ -2313,17 +2308,6 @@ function _procSortKey(p) {
 function renderProcesses() {
     var procs = _procCache.slice();
     procs.sort(function(a, b) { return _procSortKey(a) - _procSortKey(b); });
-
-    var filtered = procs;
-    if (_procFilterAction) {
-        if (_procFilterAction === 'start') {
-            filtered = filtered.filter(function(p) { return !p.running && p.controllable; });
-        } else if (_procFilterAction === 'stop') {
-            filtered = filtered.filter(function(p) { return p.running && p.controllable; });
-        } else if (_procFilterAction === 'protected') {
-            filtered = filtered.filter(function(p) { return !p.controllable; });
-        }
-    }
 
     var runningCount = 0;
     var totalRss = 0;
@@ -2334,27 +2318,26 @@ function renderProcesses() {
     if (summaryEl) summaryEl.textContent = '共 ' + procs.length + ' 个进程 · 运行中 ' + runningCount + ' · 总内存 ' + (totalRss / 1024).toFixed(1) + ' MB';
 
     var colgroup = '<colgroup>'
-        + '<col style="width:15%">' 
+        + '<col style="width:18%">'
         + '<col style="width:8%">'
-        + '<col style="width:10%">'
-        + '<col style="width:14%">'
-        + '<col style="width:33%">'
-        + '<col style="width:20%">'
+        + '<col style="width:12%">'
+        + '<col style="width:12%">'
+        + '<col style="width:38%">'
+        + '<col style="width:12%">'
         + '</colgroup>';
 
     var headHtml = '<table class="process-table process-table-head">' + colgroup + '<thead><tr>'
         + '<th>进程</th><th>PID</th><th>内存</th>'
         + '<th>类别</th>'
         + '<th>说明</th>'
-        + '<th class="proc-filter-th"><span>操作</span><select class="proc-filter-select" onchange="_procFilterAction=this.value;renderProcesses()">'
-        + '<option value="">全部</option><option value="start"' + (_procFilterAction === 'start' ? ' selected' : '') + '>待启动</option><option value="stop"' + (_procFilterAction === 'stop' ? ' selected' : '') + '>可停止</option><option value="protected"' + (_procFilterAction === 'protected' ? ' selected' : '') + '>受保护</option></select></th>'
+        + '<th>状态</th>'
         + '</tr></thead></table>';
 
     var bodyHtml = '<table class="process-table process-table-body">' + colgroup + '<tbody>';
-    if (!filtered.length) {
-        bodyHtml += '<tr><td colspan="6" style="text-align:center;color:var(--text-muted);padding:12px">无匹配进程</td></tr>';
+    if (!procs.length) {
+        bodyHtml += '<tr><td colspan="6" style="text-align:center;color:var(--text-muted);padding:12px">暂无进程信息</td></tr>';
     }
-    filtered.forEach(function(p) {
+    procs.forEach(function(p) {
         var rssStr = p.running ? (p.rss >= 1024 ? (p.rss / 1024).toFixed(1) + ' MB' : p.rss + ' KB') : '--';
         var catCls = 'process-cat-' + (p.category === '核心' ? 'core' : p.category === '系统' ? 'sys' : 'opt');
         var statusCls = p.running ? 'process-running' : 'process-stopped';
@@ -2363,18 +2346,11 @@ function renderProcesses() {
         bodyHtml += '<td>' + (p.running ? p.pid : '--') + '</td>';
         bodyHtml += '<td>' + rssStr + '</td>';
         bodyHtml += '<td><span class="process-cat ' + catCls + '">' + escapeHtml(p.category) + '</span></td>';
-        bodyHtml += '<td class="process-desc">' + escapeHtml(p.desc) + '</td>';
-        bodyHtml += '<td class="process-actions">';
-        if (p.controllable) {
-            if (p.running) {
-                bodyHtml += '<button class="btn btn-danger btn-xs" onclick="processControl(\'' + escapeHtml(p.name) + '\',\'stop\')">停止</button>';
-            } else {
-                bodyHtml += '<button class="btn btn-accent btn-xs" onclick="processControl(\'' + escapeHtml(p.name) + '\',\'start\')">启动</button>';
-            }
-        } else {
-            bodyHtml += '<span class="process-locked">受保护</span>';
-        }
-        bodyHtml += '</td></tr>';
+        bodyHtml += '<td class="process-desc" title="' + escapeHtml(p.desc) + '">' + escapeHtml(p.desc) + '</td>';
+        bodyHtml += '<td>' + (p.running
+            ? '<span class="process-state-on">● 运行中</span>'
+            : '<span class="process-state-off">○ 未运行</span>') + '</td>';
+        bodyHtml += '</tr>';
     });
     bodyHtml += '</tbody></table>';
 
@@ -2417,28 +2393,6 @@ async function refreshProcesses() {
         return;
     }
     renderProcesses();
-}
-
-async function processControl(name, action) {
-    var actionLabel = action === 'stop' ? '停止' : '启动';
-    if (action === 'stop') {
-        if (!await showConfirm('确定停止进程 ' + name + '？\n\n停止后可能影响设备功能，可随时重新启动', {danger: true})) return;
-    } else {
-        toast('正在启动 ' + name + '...', 'info');
-    }
-    var r = await api('/api/processes/control', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: name, action: action }),
-    });
-    if (r.ok) {
-        toast(name + ' 已' + actionLabel, 'success');
-        await new Promise(function(resolve) { setTimeout(resolve, 800); });
-        await refreshProcesses();
-    } else {
-        toast(actionLabel + ' ' + name + ' 失败: ' + (r.error || ''), 'error');
-        await refreshProcesses();
-    }
 }
 
 async function reselectUsbMode() {
@@ -3668,7 +3622,22 @@ function disconnectDeviceSSE(source) {
     if (S.deviceSSE[source]) { S.deviceSSE[source].close(); S.deviceSSE[source] = null; }
 }
 
-// ==================== File Management ====================
+// ==================== File Management / 排障证据目录 ====================
+
+var EVIDENCE_SHORTCUTS = [
+    { path: '/mnt/udisk/zhiban/logs', label: '运行日志',   readonly: true  },
+    { path: '/tmp',                   label: '状态与心跳', readonly: true  },
+    { path: '/mnt/udisk/zhiban',      label: '持久化数据', readonly: true  },
+    { path: '/var/upgrade',           label: '升级目录',   readonly: false }
+];
+
+function _evidenceRootOf(path) {
+    var roots = ['/var/upgrade', '/mnt/udisk/zhiban', '/tmp'];
+    for (var i = 0; i < roots.length; i++) {
+        if (path === roots[i] || path.indexOf(roots[i] + '/') === 0) return roots[i];
+    }
+    return null;
+}
 
 async function refreshFiles() {
     if (!S.wl.connected) return;
@@ -3676,25 +3645,43 @@ async function refreshFiles() {
     if (r.error) {
         if (r.error.indexOf('not installed') >= 0) {
             $('fileContainer').innerHTML = '<div class="empty-state">文件管理插件（files）未安装<br>在「插件管理」中安装后可用</div>';
+        } else {
+            $('fileContainer').innerHTML = '<div class="empty-state">打开目录失败: ' + escapeHtml(r.error) + '</div>';
         }
         return;
     }
     var d = r.data || r;
     var files = d.files || [];
+    var dirReadonly = !!d.readonly;
     var container = $('fileContainer');
+    var uploadBtn = $('btnUpload');
+    if (uploadBtn) uploadBtn.style.display = dirReadonly ? 'none' : '';
 
-    var parts = S.currentPath.split('/').filter(Boolean);
-    var navHtml = '<span class="file-nav-dim">/</span>';
-    var cumPath = '';
-    parts.forEach(function(p, i) {
+    /* 快捷证据区：按排障用途直达，不暴露裸根目录 */
+    var shortcutsHtml = '<div class="evidence-shortcuts">';
+    EVIDENCE_SHORTCUTS.forEach(function(sc) {
+        var active = S.currentPath === sc.path || S.currentPath.indexOf(sc.path + '/') === 0;
+        shortcutsHtml += '<button class="evidence-chip' + (active ? ' active' : '') + '" data-nav-path="'
+            + escapeHtml(sc.path) + '">' + escapeHtml(sc.label)
+            + '<span class="evidence-chip-tag">' + (sc.readonly ? '只读' : '可写') + '</span></button>';
+    });
+    shortcutsHtml += '</div>';
+
+    var root = _evidenceRootOf(S.currentPath) || '/var/upgrade';
+    var relParts = S.currentPath.slice(root.length).split('/').filter(Boolean);
+    var navHtml = '<span class="file-nav-link" data-nav-path="' + escapeHtml(root) + '">' + escapeHtml(root) + '</span>';
+    var cumPath = root;
+    relParts.forEach(function(p, i) {
         cumPath += '/' + p;
         navHtml += '<span class="file-nav-sep">/</span>';
-        if (i === 0) navHtml += '<span class="file-nav-dim">' + escapeHtml(p) + '</span>';
-        else if (i < parts.length - 1) navHtml += '<span class="file-nav-link" data-nav-path="' + escapeHtml(cumPath) + '">' + escapeHtml(p) + '</span>';
-        else navHtml += '<span>' + escapeHtml(p) + '</span>';
+        if (i === relParts.length - 1) navHtml += '<span>' + escapeHtml(p) + '</span>';
+        else navHtml += '<span class="file-nav-link" data-nav-path="' + escapeHtml(cumPath) + '">' + escapeHtml(p) + '</span>';
     });
 
-    var html = '<div class="file-nav">' + navHtml + '</div>';
+    var html = shortcutsHtml
+        + '<div class="file-nav">' + navHtml
+        + (dirReadonly ? '<span class="file-ro-badge" title="只读证据目录，禁止上传与删除">只读证据目录</span>' : '')
+        + '</div>';
 
     if (!files.length) {
         container.innerHTML = html + '<div class="empty-state">空目录</div>';
@@ -3708,13 +3695,14 @@ async function refreshFiles() {
         var nameClass = f.is_dir ? 'file-dir-link' : (f.protected ? 'file-name-cell file-protected' : 'file-name-cell');
         var filePath = S.currentPath.endsWith('/') ? S.currentPath + f.name : S.currentPath + '/' + f.name;
         var nameAttr = f.is_dir ? ' data-nav-path="' + escapeHtml(filePath) + '"' : '';
+        var fileReadonly = dirReadonly || !!f.readonly;
         html += '<tr>';
         html += '<td><span class="' + nameClass + '"' + nameAttr + ' style="cursor:pointer">' + escapeHtml(f.name) + (f.is_dir ? '/' : '') + '</span></td>';
         html += '<td>' + (f.is_dir ? '--' : formatSize(f.size)) + '</td>';
         html += '<td>' + formatFileTime(f.mtime) + '</td>';
         html += '<td class="file-actions">';
         if (!f.is_dir) html += '<button class="btn btn-ghost btn-xs" data-download="' + escapeHtml(filePath) + '">下载</button>';
-        if (!f.protected) html += '<button class="btn btn-danger btn-xs" data-delete="' + escapeHtml(filePath) + '">删除</button>';
+        if (!f.is_dir && !fileReadonly && !f.protected) html += '<button class="btn btn-danger btn-xs" data-delete="' + escapeHtml(filePath) + '">删除</button>';
         html += '</td></tr>';
     });
     html += '</tbody></table>';
@@ -3753,7 +3741,13 @@ async function deleteFile(path) {
     else toast('删除失败', 'error');
 }
 
-function triggerUpload() { $('uploadFile').click(); }
+function triggerUpload() {
+    if (_evidenceRootOf(S.currentPath) !== '/var/upgrade') {
+        toast('只读证据目录禁止上传，请切换到「升级目录」', 'error');
+        return;
+    }
+    $('uploadFile').click();
+}
 
 async function doUpload() {
     var fileInput = $('uploadFile');
