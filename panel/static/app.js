@@ -40,7 +40,7 @@ var MCP_TOOLS = [
 /* 已知插件的中文名与用途说明（未知插件显示原名称） */
 var PLUGIN_META = {
     files:     { cn: '文件与证据目录', desc: '升级目录文件管理 + 只读浏览运行日志/状态心跳等排障证据' },
-    procs:     { cn: '进程诊断',   desc: '只读查看进程清单与内存占用（已移除启停）' },
+    procs:     { cn: '进程诊断',   desc: '全量 /proc 进程与资源只读诊断，一键导出排障诊断包' },
     usb:       { cn: 'USB 模式',   desc: 'USB 存储模式查询与重选、存储卡开关（不装则无 USB 控制）' },
     lights:    { cn: '灯控管理',   desc: '屏幕背光/呼吸灯/按键背光三灯合一（不装则背光滑条与灯开关回落内置）' },
     battery:   { cn: '电池守护',   desc: '电池采样记录 + 低电关机守护（卸载后失去低电保护与电池详情，建议常驻）' },
@@ -1492,6 +1492,8 @@ function resetWirelessUI() {
     $('processContainer').innerHTML = '<div class="empty-state">等待连接设备...</div>';
     $('processSummary').textContent = '';
     _procCache = [];
+    _procSummary = {};
+    _diagBundleText = '';
     $('btnXwebdRestart').style.display = '';
     $('btnXwebdRemove').style.display = '';
     $('btnXwebdUpdate').style.display = '';
@@ -2295,69 +2297,132 @@ async function doPluginInstallSelected() {
 }
 
 var _procCache = [];
+var _procSummary = {};
+var _procQuery = '';
+var _procSort = 'rss';
+var _procKeyOnly = false;
+var _diagBundleText = '';
 
-function _procSortKey(p) {
-    var stateOrder = p.running ? 0 : 1;
-    var catOrder;
-    if (p.category === '核心') catOrder = 0;
-    else if (p.category === '系统') catOrder = 1;
-    else catOrder = 2;
-    return stateOrder * 10 + catOrder;
+function _procShellHtml() {
+    return '<div id="procSummaryBar" class="proc-summary-bar"></div>'
+        + '<div class="proc-controls">'
+        + '<input id="procSearch" type="text" class="proc-search" placeholder="搜索进程 / 命令行 / PID"'
+        + ' value="' + escapeHtml(_procQuery) + '" oninput="_procQuery=this.value;renderProcTable()">'
+        + '<select id="procSortSel" class="proc-sort" onchange="_procSort=this.value;renderProcTable()">'
+        + '<option value="rss"' + (_procSort === 'rss' ? ' selected' : '') + '>按内存</option>'
+        + '<option value="cpu"' + (_procSort === 'cpu' ? ' selected' : '') + '>按 CPU</option>'
+        + '<option value="pid"' + (_procSort === 'pid' ? ' selected' : '') + '>按 PID</option>'
+        + '<option value="etime"' + (_procSort === 'etime' ? ' selected' : '') + '>按运行时长</option>'
+        + '</select>'
+        + '<label class="proc-key-toggle"><input type="checkbox"' + (_procKeyOnly ? ' checked' : '')
+        + ' onchange="_procKeyOnly=this.checked;renderProcTable()"> 仅关键进程</label>'
+        + '</div>'
+        + '<div id="procTableWrap" class="process-table-wrap"></div>';
+}
+
+function _fmtUptime(sec) {
+    sec = Math.max(0, Math.floor(sec || 0));
+    if (sec < 60) return sec + 's';
+    var m = Math.floor(sec / 60), s = sec % 60;
+    if (m < 60) return m + 'm' + s + 's';
+    var h = Math.floor(m / 60);
+    if (h < 24) return h + 'h' + (m % 60) + 'm';
+    return Math.floor(h / 24) + 'd' + (h % 24) + 'h';
+}
+
+function _fmtKb(kb) {
+    kb = Number(kb || 0);
+    return kb >= 1024 ? (kb / 1024).toFixed(1) + ' MB' : kb + ' KB';
+}
+
+function _procStateCls(st) {
+    if (st === 'R') return 'proc-st-r';
+    if (st === 'Z' || st === 'D' || st === 'T') return 'proc-st-bad';
+    return 'proc-st-s';
 }
 
 function renderProcesses() {
-    var procs = _procCache.slice();
-    procs.sort(function(a, b) { return _procSortKey(a) - _procSortKey(b); });
+    var s = _procSummary || {};
+    var bar = $('procSummaryBar');
+    if (bar) {
+        var items = [
+            ['MemFree', _fmtKb(s.mem_free_kb), 'MemAvailable ' + _fmtKb(s.mem_avail_kb) + ' / MemTotal ' + _fmtKb(s.mem_total_kb)],
+            ['SUnreclaim', _fmtKb(s.sunreclaim_kb), 'Slab ' + _fmtKb(s.slab_kb)],
+            ['TCP slab', _fmtKb(s.tcp_slab_kb), 'TCP slabinfo 占用'],
+            ['CLOSE_WAIT', s.close_wait == null ? '--' : s.close_wait, 'socket 连接泄漏观察指标'],
+            ['总 fd', s.total_fd == null ? '--' : s.total_fd, '全系统打开的文件描述符总数'],
+            ['load1', s.load1 == null ? '--' : s.load1, '1 分钟平均负载'],
+            ['uptime', _fmtUptime(s.uptime_s), '系统已运行时长'],
+            ['进程 / 僵尸', (s.process_count == null ? '--' : s.process_count) + ' / ' + (s.zombie_count == null ? '--' : s.zombie_count), '全量 /proc 进程数']
+        ];
+        bar.innerHTML = items.map(function(it) {
+            return '<div class="proc-summary-item" title="' + escapeHtml(it[2]) + '">'
+                + '<span class="proc-summary-label">' + it[0] + '</span>'
+                + '<span class="proc-summary-val">' + escapeHtml(String(it[1])) + '</span></div>';
+        }).join('');
+    }
+    renderProcTable();
+}
 
-    var runningCount = 0;
-    var totalRss = 0;
-    procs.forEach(function(p) {
-        if (p.running) { runningCount++; totalRss += p.rss || 0; }
+function renderProcTable() {
+    var wrap = $('procTableWrap');
+    if (!wrap) return;
+    var procs = _procCache.slice();
+    var q = (_procQuery || '').trim().toLowerCase();
+    if (_procKeyOnly) procs = procs.filter(function(p) { return p.key; });
+    if (q) procs = procs.filter(function(p) {
+        return (p.name || '').toLowerCase().indexOf(q) >= 0
+            || (p.cmdline || '').toLowerCase().indexOf(q) >= 0
+            || (p.desc || '').toLowerCase().indexOf(q) >= 0
+            || String(p.pid || '').indexOf(q) >= 0;
     });
+    if (_procSort === 'cpu') procs.sort(function(a, b) { return (b.cpu || 0) - (a.cpu || 0); });
+    else if (_procSort === 'pid') procs.sort(function(a, b) { return (a.pid || 0) - (b.pid || 0); });
+    else if (_procSort === 'etime') procs.sort(function(a, b) { return (b.etime_s || 0) - (a.etime_s || 0); });
+    else procs.sort(function(a, b) { return (b.rss || 0) - (a.rss || 0); });
+
+    var totalRss = 0;
+    _procCache.forEach(function(p) { totalRss += p.rss || 0; });
     var summaryEl = $('processSummary');
-    if (summaryEl) summaryEl.textContent = '共 ' + procs.length + ' 个进程 · 运行中 ' + runningCount + ' · 总内存 ' + (totalRss / 1024).toFixed(1) + ' MB';
+    if (summaryEl) summaryEl.textContent = '共 ' + _procCache.length + ' 个进程 · 总内存 ' + (totalRss / 1024).toFixed(1) + ' MB';
 
     var colgroup = '<colgroup>'
-        + '<col style="width:18%">'
-        + '<col style="width:8%">'
-        + '<col style="width:12%">'
-        + '<col style="width:12%">'
-        + '<col style="width:38%">'
-        + '<col style="width:12%">'
+        + '<col style="width:18%"><col style="width:9%"><col style="width:7%">'
+        + '<col style="width:8%"><col style="width:9%"><col style="width:10%">'
+        + '<col style="width:10%"><col style="width:29%">'
         + '</colgroup>';
 
     var headHtml = '<table class="process-table process-table-head">' + colgroup + '<thead><tr>'
-        + '<th>进程</th><th>PID</th><th>内存</th>'
-        + '<th>类别</th>'
-        + '<th>说明</th>'
-        + '<th>状态</th>'
+        + '<th>进程</th><th>PID/PPID</th><th>状态</th><th>CPU%</th>'
+        + '<th>内存</th><th>线程/fd</th><th>时长</th><th>说明 / 命令行</th>'
         + '</tr></thead></table>';
 
     var bodyHtml = '<table class="process-table process-table-body">' + colgroup + '<tbody>';
     if (!procs.length) {
-        bodyHtml += '<tr><td colspan="6" style="text-align:center;color:var(--text-muted);padding:12px">暂无进程信息</td></tr>';
+        bodyHtml += '<tr><td colspan="8" style="text-align:center;color:var(--text-muted);padding:12px">无匹配进程</td></tr>';
     }
     procs.forEach(function(p) {
-        var rssStr = p.running ? (p.rss >= 1024 ? (p.rss / 1024).toFixed(1) + ' MB' : p.rss + ' KB') : '--';
-        var catCls = 'process-cat-' + (p.category === '核心' ? 'core' : p.category === '系统' ? 'sys' : 'opt');
-        var statusCls = p.running ? 'process-running' : 'process-stopped';
-        bodyHtml += '<tr class="' + statusCls + '">';
-        bodyHtml += '<td><span class="process-name">' + escapeHtml(p.name) + '</span></td>';
-        bodyHtml += '<td>' + (p.running ? p.pid : '--') + '</td>';
-        bodyHtml += '<td>' + rssStr + '</td>';
-        bodyHtml += '<td><span class="process-cat ' + catCls + '">' + escapeHtml(p.category) + '</span></td>';
-        bodyHtml += '<td class="process-desc" title="' + escapeHtml(p.desc) + '">' + escapeHtml(p.desc) + '</td>';
-        bodyHtml += '<td>' + (p.running
-            ? '<span class="process-state-on">● 运行中</span>'
-            : '<span class="process-state-off">○ 未运行</span>') + '</td>';
+        var rssStr = p.rss >= 1024 ? (p.rss / 1024).toFixed(1) + ' MB' : (p.rss || 0) + ' KB';
+        var st = p.state || '?';
+        var rowCls = (p.key ? 'proc-key ' : '') + (st === 'Z' || st === 'D' ? 'proc-abnormal' : '');
+        var detail = p.desc ? (p.desc + (p.cmdline ? ' · ' + p.cmdline : '')) : (p.cmdline || '');
+        bodyHtml += '<tr class="' + rowCls + '">';
+        bodyHtml += '<td><span class="process-name">' + (p.key ? '<span class="proc-key-mark" title="关键进程">★</span>' : '')
+            + escapeHtml(p.name) + '</span></td>';
+        bodyHtml += '<td class="proc-num" title="PPID ' + escapeHtml(String(p.ppid || 0)) + '">'
+            + escapeHtml(String(p.pid || 0)) + '<span class="proc-sub">/' + escapeHtml(String(p.ppid || 0)) + '</span></td>';
+        bodyHtml += '<td><span class="proc-state-tag ' + _procStateCls(st) + '">' + escapeHtml(st) + '</span></td>';
+        bodyHtml += '<td class="proc-num">' + Number(p.cpu || 0).toFixed(1) + '</td>';
+        bodyHtml += '<td class="proc-num">' + rssStr + '</td>';
+        bodyHtml += '<td class="proc-num">' + escapeHtml(String(p.threads || 0)) + ' / ' + escapeHtml(String(p.fd || 0)) + '</td>';
+        bodyHtml += '<td class="proc-num">' + _fmtUptime(p.etime_s) + '</td>';
+        bodyHtml += '<td class="process-desc" title="' + escapeHtml(detail) + '">' + escapeHtml(detail) + '</td>';
         bodyHtml += '</tr>';
     });
     bodyHtml += '</tbody></table>';
 
-    $('processContainer').innerHTML = '<div class="process-table-wrap">'
-        + '<div class="process-table-header">' + headHtml + '</div>'
-        + '<div class="process-table-scroll">' + bodyHtml + '</div>'
-        + '</div>';
+    wrap.innerHTML = '<div class="process-table-header">' + headHtml + '</div>'
+        + '<div class="process-table-scroll">' + bodyHtml + '</div>';
 }
 
 async function refreshProcesses() {
@@ -2365,21 +2430,23 @@ async function refreshProcesses() {
     var r = await api('/api/processes');
     if (r.error) {
         if (r.error.indexOf('not installed') >= 0) {
-            $('processContainer').innerHTML = '<div class="empty-state">进程管理插件（procs）未安装<br>在「插件管理」中安装后可用</div>';
+            $('processContainer').innerHTML = '<div class="empty-state">进程诊断插件（procs）未安装<br>在「插件管理」中安装后可用</div>';
             return;
         }
         if (r._retried) {
-            $('processContainer').innerHTML = '<div class="empty-state">获取进程列表失败</div>';
+            $('processContainer').innerHTML = '<div class="empty-state">获取进程诊断失败</div>';
         } else {
             setTimeout(async function() {
                 var r2 = await api('/api/processes');
                 if (r2.error) {
-                    $('processContainer').innerHTML = '<div class="empty-state">获取进程列表失败</div>';
+                    $('processContainer').innerHTML = '<div class="empty-state">获取进程诊断失败</div>';
                 } else {
                     _procCache = r2.processes || [];
+                    _procSummary = r2.summary || {};
                     if (!_procCache.length) {
                         $('processContainer').innerHTML = '<div class="empty-state">暂无进程信息</div>';
                     } else {
+                        if (!$('procTableWrap')) $('processContainer').innerHTML = _procShellHtml();
                         renderProcesses();
                     }
                 }
@@ -2388,11 +2455,54 @@ async function refreshProcesses() {
         return;
     }
     _procCache = r.processes || [];
+    _procSummary = r.summary || {};
     if (!_procCache.length) {
         $('processContainer').innerHTML = '<div class="empty-state">暂无进程信息</div>';
         return;
     }
+    if (!$('procTableWrap')) $('processContainer').innerHTML = _procShellHtml();
     renderProcesses();
+}
+
+async function exportDiagnosticBundle() {
+    if (!S.wl.connected) { toast('请先连接设备', 'error'); return; }
+    toast('正在生成排障诊断包...', 'info');
+    try {
+        var r = await fetch('/api/diagnostic/bundle');
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        _diagBundleText = await r.text();
+        $('diagBundleText').value = _diagBundleText;
+        showOverlay('diagBundleModal');
+    } catch (e) {
+        toast('生成诊断包失败: ' + e.message, 'error');
+    }
+}
+
+function copyDiagBundle() {
+    var el = $('diagBundleText');
+    if (!el || !el.value) return;
+    el.select();
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(el.value).then(
+            function() { toast('已复制诊断包全文', 'success'); },
+            function() { document.execCommand('copy'); toast('已复制诊断包全文', 'success'); }
+        );
+    } else {
+        document.execCommand('copy');
+        toast('已复制诊断包全文', 'success');
+    }
+}
+
+function downloadDiagBundle() {
+    if (!_diagBundleText) return;
+    var blob = new Blob([_diagBundleText], { type: 'text/plain;charset=utf-8' });
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'zhiban-diag-' + new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19) + '.txt';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(function() { URL.revokeObjectURL(a.href); }, 1000);
 }
 
 async function reselectUsbMode() {
