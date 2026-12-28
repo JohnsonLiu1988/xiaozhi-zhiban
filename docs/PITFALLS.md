@@ -492,6 +492,16 @@ struct input_event { struct { long tv_sec; long tv_usec; } time;
 - **踩坑**：本地模拟初版用 `STROKE=2`（0.25px）导致 18x20 细笔画粘连；四行严格对照后确定 `STROKE=1`（0.125px）+ soft alpha 最饱满且不糊。另注意 `word_def_draw()` 定义位置早于 `dash_blit_tint()`，需前向声明。
 - **验收**：CI 52255549922 → 52255829175 绿；字库 `adb push` 到 `/mnt/udisk/zhiban/background/gb2312_aa18.bin` 后 MD5 一致（`01471994e7cd4db9ebee1f032745b36c`）；热更 `2.3.54-dev.810+423999a`，PID 213 连续、`hot_update:true`；`/dev/fb0` 真机抓取 `infrastructure` 与长释义 `hello`：`n.` 平滑无马赛克、中文笔画边缘利落、两行释义行高 22px 与音标 chip 不重叠；三路日志仍 ERROR，`launcher_stub.log`/`xiaozhi.log` 0 行，`/mnt/udisk` 占用 19%。
 
+### 4.40 T5.55 设置页与识字页次要中文统一 GBFA：两档全字集 + 排版零跳变 ✅（2026-12-28，launcher 2.3.54-dev.814+7632efd）
+- **用户反馈**：「把设置页和识字页的次要中文也统一到这套字库」。
+- **现状**：两页次要中文全部经 `dash_text()`（18x20）与 `dash_tiny_text()`（12x14）绘制，已是 8x 超采样抗锯齿，但字形内嵌于 `dash_assets.h`，仅覆盖 345 个固定文案字；动态文本（WiFi SSID、拼音提示、页码等）一旦出现表外汉字就会缺字跳过。
+- **落地**：
+  1. `gen_aa_gbfont.py` 参数化为两档配置，18x20 档字节完全不变（MD5 `01471994…`），新增 `gb2312_aa14.bin`（14x16、13pt、无描边 + `crisp_alpha`，1.67MB）供次级小字/拼音/提示行；原 12x14 中文笔画过密发糊，放大到 14x16 后卡片剩余高度（y+30..y+46）与 58px 网格拼音仍可容纳。
+  2. `launcher_stub.c`：`aa_*` 改为 `g_aa[2]` 两档结构，`aa_ensure(id)` / `aa_lookup(id, cp, adv)` / `aa_ink_adv()` 按档加载 mmap；新增 `aa_adv_for()` 对齐内嵌 `glyph_metrics()` 的推进规则（`.` 4/3、空格 5/3、ASCII 墨宽 clamp、中文全宽）；`dash_text` / `dash_text_width` 优先 18x20 GBFA，`dash_tiny_text` / `dash_tiny_width` 优先 14x16 GBFA，内嵌字库仅作字库文件缺失回退；启动时 `aa_ensure_all()` 预热，识字主网格 24px 汉字（内容主体）与查词释义保持原有路径。
+  3. `.github/workflows/build-sync.yml`：`gb2312_aa14.bin` 纳入 CI 产物、artifact 与 `SOURCE_MD5`。
+- **踩坑**：验收期间连续抓图把设备 `/tmp` tmpfs（27MB）写满，导致 `dd if=/dev/fb0` 写 0 字节、`fx_event` 写入失败；清理 `/tmp/zb_fb_*.raw` 与 `/tmp/tap_*.bin` 后恢复。另后台任务执行 `git push` 被沙箱拦截读取 `~/.ssh/id_ed25519`，前台重试即成功。
+- **验收**：CI 52257880318 绿，单测 8/8 + 静态护栏全通过；`gb2312_aa14.bin` MD5 设备端一致（`af4161bd9a4c728e1c95ddb36261f667`）；热更 `2.3.54-dev.814+7632efd`，PID 213 连续；真机抓取设置中心、识字主卡、识字字库列表三页：SSID/状态行/开关说明/拼音/分页全部抗锯齿清晰、无溢出与缺字；三路日志仍 ERROR，`launcher_stub.log`/`xiaozhi.log` 0 行，`/tmp` 余 27.1MB，`/mnt/udisk` 22%。
+
 ---
 
 ## 附：本次音量键修复的教训一句话版
