@@ -53,6 +53,7 @@ BIG_CP = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz'-0123456789%"
 BW, BH = 42, 50  # 查词页单词大字（T5.53: 加大画布避免宽字母裁切）
 FONT_SMALL_ASCII = FONT_ASCII
 FONT_SMALL_CJK = "/System/Library/Fonts/Hiragino Sans GB.ttc"
+FONT_SMALL_CJK_INDEX = 2  # W6 中黑，与 GBFA 全字集一致（默认 index 0 为 W3 细体）
 
 # 查词页 IPA 音标字符表，与 gen_ipafont.py 完全一致（160 字形）
 IPA_CPS = sorted(set(ord(c) for c in (
@@ -204,7 +205,7 @@ def make_font(w, h, pt):
     T5.49: ASCII 改用 SFNS 且去掉 1px 描边（描边使小号英文/数字笔画粘连发糊），
     8x 超采样 + LANCZOS + 轻 alpha 收敛，与中文 Hiragino Sans GB 字重视觉对齐。"""
     fa = ImageFont.truetype(FONT_SMALL_ASCII, pt * SS)
-    fc = ImageFont.truetype(FONT_SMALL_CJK, pt * SS)
+    fc = ImageFont.truetype(FONT_SMALL_CJK, pt * SS, index=FONT_SMALL_CJK_INDEX)
     digit_bot = ImageDraw.Draw(Image.new("RGBA", (1, 1))).textbbox((0, 0), "0", font=fa)[3]
     atlas = bytearray()
     advs = bytearray()
@@ -230,11 +231,11 @@ def make_font(w, h, pt):
 
 
 def make_small_font():
-    return make_font(SW, SH, 16)
+    return make_font(SW, SH, 15)  # T5.56: W6 15pt 与 GBFA 18x20 档一致
 
 
 def make_tiny_font():
-    return make_font(TW, TH, 12)
+    return make_font(TW, TH, 12)  # T5.56: W6 12pt 与 GBFA 14x16 档一致
 
 
 def make_set_icon(kind):
@@ -336,9 +337,10 @@ def make_set_icon(kind):
 
 def make_big_ascii():
     """查词页单词大字 42x50 抗锯齿 alpha 字形 + 变宽 advance 表。
-    T5.53: 沿用 SFNSRounded 饱满字形（大字无描边不需改 SFNS），38pt + 8x 超采样
-    + crisp_alpha，配合取消深蓝阴影，消除毛边与灰边发糊。"""
-    f = ImageFont.truetype(FONT_ROUND, 38 * SS)
+    T5.56: 改用 SFNS Medium 38pt（取代圆头 Regular，笔画更扎实且与中文 W6 对齐），
+    8x 超采样 + crisp_alpha，配合取消深蓝阴影，消除毛边与灰边发糊。"""
+    f = ImageFont.truetype(FONT_ASCII, 38 * SS)
+    f.set_variation_by_name("Medium")
     atlas = bytearray()
     advs = bytearray()
     for ch in BIG_CP:

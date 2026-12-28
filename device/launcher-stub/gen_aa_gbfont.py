@@ -5,9 +5,9 @@
 升序排列便于设备端二分查找）。8x 超采样 + LANCZOS + 1B/px alpha，字体与
 dash_assets.h 的小字库同源（Hiragino Sans GB / SFNS）。
 
-两档产出：
-  gb2312_aa18.bin  18x20, 16pt, 0.125px 微描边 + soft alpha（主小字/查词释义）
-  gb2312_aa14.bin  14x16, 13pt, 无描边 + crisp_alpha（次级小字/拼音/提示行）
+两档产出（T5.56 字重优化：改用 Hiragino Sans GB W6 中黑，取代默认 W3 细体）：
+  gb2312_aa18.bin  18x20, W6 15pt, 无描边 + soft alpha（主小字/查词释义）
+  gb2312_aa14.bin  14x16, W6 12pt, 无描边 + crisp_alpha（次级小字/拼音/提示行）
 
 格式 GBFA（与 GBF2 同布局，仅像素格式不同）：
   0..7   "GBFA\\0\\0\\0\\0"
@@ -31,12 +31,13 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SRC = os.path.join(HERE, "gb2312_16.bin")
 SS = 8
 FONT_CJK = "/System/Library/Fonts/Hiragino Sans GB.ttc"
+FONT_CJK_INDEX = 2  # W6 中黑（默认 index 0 是 W3 细体，小字号下笔画发虚）
 FONT_ASCII = "/System/Library/Fonts/SFNS.ttf"
 
 # (文件名, 宽, 高, 字号pt, 超采样描边px, alpha策略)
 PROFILES = (
-    ("gb2312_aa18.bin", 18, 20, 16, 1, "soft"),
-    ("gb2312_aa14.bin", 14, 16, 13, 0, "crisp"),
+    ("gb2312_aa18.bin", 18, 20, 15, 0, "soft"),
+    ("gb2312_aa14.bin", 14, 16, 12, 0, "crisp"),
 )
 
 
@@ -74,7 +75,7 @@ def glyph_alpha(ch, cp, fa, fc, digit_bot, w, h, pt, stroke, mode):
 
 def gen_profile(cps, outdir, name, w, h, pt, stroke, mode):
     fa = ImageFont.truetype(FONT_ASCII, pt * SS)
-    fc = ImageFont.truetype(FONT_CJK, pt * SS)
+    fc = ImageFont.truetype(FONT_CJK, pt * SS, index=FONT_CJK_INDEX)
     digit_bot = ImageDraw.Draw(Image.new("RGBA", (1, 1))).textbbox((0, 0), "0", font=fa)[3]
 
     idx_off = 24
