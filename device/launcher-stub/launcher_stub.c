@@ -3412,7 +3412,7 @@ static void settings_draw(void)
     int y1 = 98, y2 = 178, y3 = 258, y4 = 338, y5 = 418;
 
     /* 分区 1：网络（WiFi 独立整行，不再与日期与时间同区） */
-    settings_section(78, "网络");
+    settings_section(76, "网络");
     g_set_wifi_x0 = gx - 8;      g_set_wifi_y0 = y1 - 8;
     g_set_wifi_x1 = gx + 752 + 8; g_set_wifi_y1 = y1 + ch + 8;
     settings_card(gx, y1, 752, ch, CARD, EDGE);
@@ -3428,7 +3428,7 @@ static void settings_draw(void)
     }
 
     /* 分区 2：声音与显示（S3 接线：音量/亮度 −+ 步进） */
-    settings_section(158, "声音与显示");
+    settings_section(156, "声音与显示");
     if (g_set_vol < 0) g_set_vol = settings_read_volume();
     if (g_set_bl < 0)  g_set_bl = bl_get();
     settings_card(gx, y2, cw, ch, CARD, EDGE);
@@ -3456,7 +3456,7 @@ static void settings_draw(void)
     if (g_set_bl > 0) fb_round_rect(ox + 18, y2 + 48, (cw - 36) * g_set_bl / 400, 5, 2, ACCENT);
 
     /* 分区 3：灯光（呼吸灯手动开关 + 夜间定时熄灯，共用 xwebd 权威态） */
-    settings_section(238, "灯光");
+    settings_section(236, "灯光");
     {
         int led_on = (g_set_led != 0);
         g_set_led_x0 = gx - 8;      g_set_led_y0 = y3 - 8;
@@ -3480,7 +3480,7 @@ static void settings_draw(void)
     }
 
     /* 分区 4：语音与外观（语音唤醒开关 + 主题 auto/light/dark 三态） */
-    settings_section(318, "语音与外观");
+    settings_section(316, "语音与外观");
     {
         int wakeup_on = settings_voice_wakeup_on();
         g_set_wakeup_x0 = gx - 8;      g_set_wakeup_y0 = y4 - 8;
@@ -3507,7 +3507,7 @@ static void settings_draw(void)
     dash_tiny_text(ox + 70, y4 + 30, line, MUTED);
 
     /* 分区 5：时间与关于（日期与时间 / 关于本机弹窗入口） */
-    settings_section(398, "时间与关于");
+    settings_section(396, "时间与关于");
     g_set_other_x0 = gx;         g_set_other_y0 = y5;
     g_set_other_x1 = gx + cw;    g_set_other_y1 = y5 + ch;
     settings_card(gx, y5, cw, ch, CARD, EDGE);

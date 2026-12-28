@@ -409,7 +409,14 @@ struct input_event { struct { long tv_sec; long tv_usec; } time;
 - **踩坑**：① `g_led_last_poll_ms` 定义在 `settings_open`/`settings_tick` 之后导致 CI 编译失败，状态变量必须放在首次引用之前；② 部署 xwebd 时 `ps -w | awk '/[x]webd/'` 匹配到了 adb shell 自己命令行里的 "xwebd" 字样，把当前 shell 一并 kill 导致后续命令没跑，须只按进程 comm 精确匹配；③ `fx_event` 触发设置中心要求格式 `"settings <mono_ms>"`（`mono_ms ≈ /proc/uptime×1000`），单独写 `settings` 会被 `sscanf != 2` 静默忽略；④ 模拟 goodix-ts 触摸注入 `ABS_MT_TRACKING_ID=-1` 时 `struct input_event` 的 value 为 `uint32`，需 `& 0xFFFFFFFF`；⑤ MQTT 控制消息经 `/tmp/service/mqtt_custom_server` 异步生效，亮度采样要等 2–3s 再看稳态，不能只看紧邻的一条读数。
 - **验收**：CI 52200367579 绿（首次 52200222751 因变量顺序失败）；三路热更新 PID 213/263 连续、uptime 连续；真机触摸注入点击设置中心呼吸灯卡，`brightness` 降至 0、`led=0`、`/api/services` `led.enabled=false`，两页 framebuffer 截图 ON/OFF 胶囊与字库均正确；面板 API 关/开与 `led_night` 开关持久化通过；临时将系统时间调至 22:30 实测夜间定时开启后亮度稳态归 0、恢复时间并关闭定时后呼吸曲线回来（`led=1` 手动态保留）；sair 二进制 strings 确认 4 个工具入库。
 
-- （暂无）
+### 4.30 T5.48 设置页布局重排 + 夜间熄灯开关 + 关于本机版本弹窗 ✅（2026-12-28，launcher 2.3.54-dev.733+03bf84d.dirty）
+- **用户反馈**：①「关于本机」版本号在卡片内超框截断；②设备端设置中心缺少「呼吸灯夜间熄灭」开关；③整体布局不合理，如顶栏右上角孤立的「自动 明亮」、WiFi 与「日期与时间」同在「网络」分区一行。
+- **落地**：
+  1. **语义重排为 5 组**：`网络`（WiFi 独立整行 752px，右侧「已连接」状态）/ `声音与显示`（系统音量 + 屏幕亮度）/ `灯光`（呼吸灯 + 夜间熄灯）/ `语音与外观`（语音唤醒 + 外观主题）/ `时间与关于`（日期与时间 + 关于本机）。卡片高 68→54、行距 80，顶栏右上角主题文字移除，主题状态只在「外观主题」卡副标题展示。
+  2. **夜间熄灯开关**：`settings_led_poll()` 同时解析 `/api/services` 的 `led.night_mode`，新增 `settings_toggle_led_night()` POST `{"service":"led_night","action":"enable|disable"}`，与面板/语音共用 xwebd 权威态；设置中心打开时与每 1s 同步，点击立即重绘。
+  3. **关于本机弹窗**：新增 `g_about_active` 独立子页状态机（`about_page_open/close/draw/tap`），卡片副标题改为「点按查看详情版本信息」，弹窗以 752px 宽卡片完整显示 `launcher` / `sair` 全版本串、IP、电量与充电态、系统时间，点按任意处返回设置中心；同步接入 `settings_tick`、`owner_is_active()`、tap/draw 分发。
+- **踩坑**：① `scripts/gen_dash_assets.py` 的 `TITLE_CHARS` 与 `SMALL_CP` 是**两套独立字库**——弹窗标题走 `dash_title_text`（`TITLE_CHARS`），补了 `SMALL_CP` 后顶栏「关于本机」仍整串空白，必须补 `TITLE_CHARS`；② 原 `SMALL_CP` 缺「屏」「幕」「启」，导致旧版「屏幕亮度」实际只显示「亮度」、夜间开关副标题「开启」缺字，本次一并补齐；③ 新增子页状态须同时接入 draw/tap/`settings_tick`/`owner_is_active()` 四处，否则会与充电动画或按键活动打架；④ `settings_section(y)` 标签占 `y-2..y+22`，卡片 y 需 ≥ `y+22` 才不重叠，最终取 `section y = 卡片 y - 22`。
+- **验收**：CI 52203670001 绿；真机触摸注入点击「夜间熄灯」卡，`led_night` 0→1、`night_mode` false→true 且持久配置同步；点击「关于本机」卡弹出完整版本 `2.3.54-dev.733+03bf84d.dirty` / `4.1.6-dev.600+3412aab`，双页 framebuffer 截图确认无超框、点按返回正常；launcher PID 213 连续、三路 ERROR、两份日志 0 行。
 
 ---
 

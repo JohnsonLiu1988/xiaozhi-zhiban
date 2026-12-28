@@ -43,7 +43,7 @@ SMALL_CP = list(range(32, 127)) + [ord(c) for c in dict.fromkeys(
     "版详情信息软件服务运行设备启屏幕")]
 SET_ICON_SZ = 48
 SET_ICON_KINDS = ("wifi", "status", "volume", "bright", "theme", "about", "clock")
-TITLE_CHARS = "设置查单词识字日期与时间充满电中已"
+TITLE_CHARS = "设置查单词识字日期与时间充满电中已关于本机"
 TITLE_W, TITLE_H = 36, 36
 TW, TH = 12, 14  # 紧凑抗锯齿字形（设置页次级信息行）
 BIG_CP = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz'-0123456789%"
