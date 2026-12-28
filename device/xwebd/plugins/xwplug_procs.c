@@ -109,6 +109,23 @@ static void json_escape(const char *src, char *dst, int dst_size)
     dst[j] = '\0';
 }
 
+/* 轻量整数扫描: 跳过前导空白/负号, 只处理数字; uClibc 下避免 strtoull 边界问题 */
+static unsigned long long parse_u64(const char **pp)
+{
+    const char *p = *pp;
+    while (*p == ' ' || *p == '\t') p++;
+    if (*p == '-' || *p == '+') p++; /* /proc/<pid>/stat 的 tpgid 可能为 -1 */
+    unsigned long long v = 0;
+    int any = 0;
+    while (*p >= '0' && *p <= '9') {
+        v = v * 10ULL + (unsigned)(*p - '0');
+        p++;
+        any = 1;
+    }
+    *pp = p;
+    return any ? v : 0;
+}
+
 /* 读取 /proc/stat 第一行 cpu 总 jiffies */
 static unsigned long long read_cpu_total(void)
 {
@@ -117,17 +134,14 @@ static unsigned long long read_cpu_total(void)
     char line[512];
     if (!fgets(line, sizeof(line), f)) { fclose(f); return 0; }
     fclose(f);
-    char *p = line;
+    const char *p = line;
     while (*p && *p != ' ' && *p != '\t') p++;
-    unsigned long long sum = 0, v;
-    char *end;
+    unsigned long long sum = 0;
     while (*p) {
-        while (*p == ' ' || *p == '\t') p++;
-        if (!*p) break;
-        v = strtoull(p, &end, 10);
-        if (end == p) break;
+        const char *before = p;
+        unsigned long long v = parse_u64(&p);
+        if (p == before) break;
         sum += v;
-        p = end;
     }
     return sum;
 }
@@ -141,23 +155,19 @@ static int read_stat_ticks(int pid, unsigned long long *ticks, unsigned long lon
     if (!f) return -1;
     if (!fgets(buf, sizeof(buf), f)) { fclose(f); return -1; }
     fclose(f);
-    char *p = strrchr(buf, ')');
+    const char *p = strrchr(buf, ')');
     if (!p) return -1;
     p++;
-    /* 从 field3(state) 起数: 11=utime, 12=stime, 19=starttime */
+    while (*p == ' ' || *p == '\t') p++;
+    if (!*p) return -1;
+    p++; /* field3: state 单字符 */
+    /* 从 field4(ppid) 起: 11=utime, 12=stime, 19=starttime */
     unsigned long long vals[20] = {0};
-    int idx = 0;
-    char *end;
-    while (*p && idx < 20) {
-        while (*p == ' ' || *p == '\t') p++;
-        if (!*p) break;
-        if (idx == 0) { vals[idx++] = (unsigned char)*p; p++; continue; } /* state 单字符 */
-        unsigned long long v = strtoull(p, &end, 10);
-        if (end == p) break;
-        vals[idx++] = v;
-        p = end;
+    for (int i = 1; i < 20; i++) {
+        const char *before = p;
+        vals[i] = parse_u64(&p);
+        if (p == before) return -1;
     }
-    if (idx < 20) return -1;
     *ticks = vals[11] + vals[12];
     *starttime = vals[19];
     return 0;
@@ -284,24 +294,37 @@ static int count_close_wait(void)
     return n;
 }
 
+/* 只解析非负小数的整数+小数部分, 避免 uClibc 浮点 fscanf/printf */
+static double parse_double_prefix(const char *p)
+{
+    double v = 0;
+    while (*p >= '0' && *p <= '9') { v = v * 10.0 + (double)(*p - '0'); p++; }
+    if (*p == '.') {
+        p++;
+        double frac = 0.1;
+        while (*p >= '0' && *p <= '9') { v += (double)(*p - '0') * frac; frac /= 10.0; p++; }
+    }
+    return v;
+}
+
 static double read_load1(void)
 {
     FILE *f = fopen("/proc/loadavg", "r");
     if (!f) return 0;
-    double v = 0;
-    if (fscanf(f, "%lf", &v) != 1) v = 0;
+    char line[128] = "";
+    if (!fgets(line, sizeof(line), f)) { fclose(f); return 0; }
     fclose(f);
-    return v;
+    return parse_double_prefix(line);
 }
 
 static double read_uptime(void)
 {
     FILE *f = fopen("/proc/uptime", "r");
     if (!f) return 0;
-    double v = 0;
-    if (fscanf(f, "%lf", &v) != 1) v = 0;
+    char line[128] = "";
+    if (!fgets(line, sizeof(line), f)) { fclose(f); return 0; }
     fclose(f);
-    return v;
+    return parse_double_prefix(line);
 }
 
 static int ep_list(const xwplug_req_t *req, char *resp, int resp_size)
