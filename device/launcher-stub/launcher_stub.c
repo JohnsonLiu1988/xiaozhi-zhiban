@@ -2648,8 +2648,10 @@ static int g_set_other_x0=0, g_set_other_y0=0, g_set_other_x1=0, g_set_other_y1=
 static int g_set_theme_x0=0, g_set_theme_y0=0, g_set_theme_x1=0, g_set_theme_y1=0;
 /* T5.43 语音唤醒开关卡热区 */
 static int g_set_wakeup_x0=0, g_set_wakeup_y0=0, g_set_wakeup_x1=0, g_set_wakeup_y1=0;
-/* T5.45 顶部呼吸灯开关卡热区 */
+/* T5.45 顶部呼吸灯开关卡热区与权威状态 */
 static int g_set_led_x0=0, g_set_led_y0=0, g_set_led_x1=0, g_set_led_y1=0;
+static int g_set_led = -1; /* -1=未知(绘制按开)，0=关，1=开 */
+static uint64_t g_led_last_poll_ms = 0;
 /* S3 音量/亮度 +- 热区 */
 static int g_set_vol_minus_x0=0,g_set_vol_minus_y0=0,g_set_vol_minus_x1=0,g_set_vol_minus_y1=0;
 static int g_set_vol_plus_x0=0, g_set_vol_plus_y0=0, g_set_vol_plus_x1=0, g_set_vol_plus_y1=0;
@@ -3263,9 +3265,6 @@ static void settings_toggle_voice_wakeup(void)
 
 /* T5.45 顶部呼吸灯开关：与面板、语音指令、夜间定时共用 xwebd 的 /api/services
  * 权威状态，设备端不另存一份配置，避免多处状态分裂。 */
-static int g_set_led = -1; /* -1=未知(绘制按开)，0=关，1=开 */
-static uint64_t g_led_last_poll_ms = 0;
-
 /* 轻量本地 HTTP 请求（仅 127.0.0.1:8080，超时 1.5s；要求 200） */
 static int settings_xwebd_http(const char *method, const char *path,
                                const char *body, char *resp, int resp_sz)
