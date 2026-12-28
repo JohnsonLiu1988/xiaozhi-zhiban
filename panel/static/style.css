@@ -28,6 +28,7 @@
   --wired-bg: rgba(91,33,182,0.12);
   --wired-border: rgba(91,33,182,0.25);
   --wireless-color: rgba(21,128,61,0.8);
+  --output-fs: 12px;
 }
 
 html { overflow-y: scroll; }
@@ -754,7 +755,7 @@ body {
   height: 400px;
   overflow-y: auto;
   font-family: "SF Mono", "Fira Code", "Cascadia Code", "Consolas", monospace;
-  font-size: 12px;
+  font-size: var(--output-fs);
   line-height: 1.7;
   background: #0c0c0c;
   border-radius: var(--radius-sm);
@@ -798,6 +799,7 @@ body {
   align-items: center;
   margin-bottom: 6px;
 }
+.log-panel-options .btn-xs { margin-left: auto; }
 .auto-refresh-xs {
   display: flex;
   align-items: center;
@@ -828,7 +830,7 @@ body {
 }
 
 .log-line { padding: 1px 0; white-space: pre-wrap; word-break: break-all; }
-.log-source { color: #6a9955; font-size: 11px; }
+.log-source { color: #6a9955; font-size: 0.92em; }
 .log-info { color: #d4d4d4; }
 .log-error { color: #f44747; }
 .log-warn { color: #e5c07b; }
@@ -1314,9 +1316,47 @@ body {
   border-radius: 6px;
   padding: 10px;
   font-family: "SF Mono", "Fira Code", Consolas, monospace;
-  font-size: 11px;
+  font-size: var(--output-fs);
   line-height: 1.5;
 }
+
+/* ---- 输出框字号缩放与全屏阅读(A+C, 2026-12-28) ----
+ * 字号统一走 --output-fs, 行高用相对值随字号自适应;
+ * 全屏只作用于浮层自身, 不改主页面高度, 避免触发 viewport RO 联动 */
+.output-zoom { display: inline-flex; align-items: center; gap: 4px; }
+.output-zoom-val {
+  font-size: 11px;
+  color: var(--text-muted);
+  min-width: 34px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.modal-header-actions { display: flex; align-items: center; gap: 8px; }
+.modal-wide {
+  width: 94vw;
+  max-width: none;
+  height: 90vh;
+  max-height: none;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.log-expand-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.log-expand-body .log-container { flex: 1; height: auto; min-height: 0; }
+.diag-bundle-modal { max-width: 880px; }
+.modal.modal-fullscreen {
+  width: 96vw;
+  max-width: none;
+  height: 92vh;
+  max-height: none;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.modal-fullscreen .modal-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.modal-fullscreen .modal-body > div:first-child { flex-shrink: 0; }
+.modal-fullscreen .diag-bundle-text { flex: 1; height: auto; resize: none; }
+
 .process-table-header {
   flex-shrink: 0;
   border-bottom: 1px solid var(--border-color);
