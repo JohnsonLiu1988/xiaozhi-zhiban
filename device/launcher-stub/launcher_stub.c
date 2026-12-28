@@ -1246,7 +1246,20 @@ static const struct ipa_glyph *ipa_glyph_find(uint32_t cp)
         if (g_ipa[i].cp == cp) return &g_ipa[i];
     return NULL;
 }
-/* 绘制含 IPA 的 UTF-8 字符串（ASCII 走 g_font，IPA 走 g_ipa，其它跳过）；
+/* T5.53: 查词页 IPA 抗锯齿字形（26x28，8x 超采样）优先，返回紧凑推进宽度 */
+static void dash_blit_tint(const uint8_t *alpha, int w, int h, int ox, int oy, uint16_t color);
+static int dash_ipa_lookup(uint32_t cp, const uint8_t **alpha)
+{
+    for (int i = 0; i < DASH_IPA_N; i++) {
+        if (g_dash_ipa_cp[i] == cp) {
+            *alpha = g_dash_ipa_atlas + (size_t)i * DASH_IPA_W * DASH_IPA_H;
+            return g_dash_ipa_adv[i];
+        }
+    }
+    return 0;
+}
+
+/* 绘制含 IPA 的 UTF-8 字符串（抗锯齿 IPA 字库优先，回退 24px 点阵 / 5x7 矢量）；
  * 返回像素宽度，便于居中排版。 */
 static int fb_ipa_text(int x, int y, int scale, uint16_t color, const char *s)
 {
@@ -1262,7 +1275,15 @@ static int fb_ipa_text(int x, int y, int scale, uint16_t color, const char *s)
             cp = ((p[0] & 0x0F) << 12) | ((p[1] & 0x3F) << 6) | (p[2] & 0x3F); len = 3;
         } else { p++; continue; }
         p += len;
-        /* 优先用 24px IPA 字库（清晰印刷体，按墨宽紧凑推进），失败回退 5x7 矢量字形 */
+        /* T5.53: 优先用 26x28 8x 超采样抗锯齿 IPA 字形（含 []，消除点阵锯齿与放大块感） */
+        const uint8_t *aa = NULL;
+        int aa_adv = dash_ipa_lookup(cp, &aa);
+        if (aa) {
+            dash_blit_tint(aa, DASH_IPA_W, DASH_IPA_H, cx, y, color);
+            cx += aa_adv;
+            continue;
+        }
+        /* 回退 24px IPA 点阵字库，失败再回退 5x7 矢量字形 */
         int ink_w = 0;
         const uint8_t *bm = ipa_font_lookup(cp, &ink_w);
         if (bm) {
@@ -2994,6 +3015,7 @@ static void dash_tiny_text(int x, int y, const char *s, uint16_t color);
 static int dash_tiny_width(const char *s);
 static void dash_tiny_center(int cx, int y, const char *s, uint16_t color);
 static void dash_big_center(int cx, int y, const char *s, uint16_t color, int shadow);
+static int dash_big_width(const char *s);
 
 /* 对指定逻辑行区间叠半透明暗化层（保留插画氛围，保证卡片文字对比度） */
 static void settings_dim_region(int y0, int y1, int a)
@@ -5392,10 +5414,16 @@ static void word_input_draw(void)
     dash_title_text(80, 14, "查单词", ov_title());
     /* 关闭统一用短按 HOME，不再绘制 X 按钮 */
 
-    /* 输入框：抗锯齿 18px 显示真实大小写 */
+    /* 输入框：40x48 抗锯齿大字显示真实大小写，长词回退 18px 小字 */
     settings_card(40, 84, 720, 60, card, accent);
-    dash_text(60, 104, g_word_input_buf[0] ? g_word_input_buf : "输入英文单词",
-              g_word_input_buf[0] ? ink : muted, 0);
+    if (g_word_input_buf[0]) {
+        if (dash_big_width(g_word_input_buf) <= 680)
+            dash_big_center(400, 90, g_word_input_buf, ink, 0);
+        else
+            dash_text(60, 104, g_word_input_buf, ink, 0);
+    } else {
+        dash_text(60, 104, "输入英文单词", muted, 0);
+    }
     dash_tiny_text(44, 152, "输入后点查询 查看音标与发音", muted);
 
     /* 三行字母：小写/大写切换 */
@@ -5535,17 +5563,17 @@ static void word_card_draw(void)
     g_word_chg_x1 = X + W - 72;  g_word_chg_y1 = Y + 66;
     overlay_btn(X + W - 180, Y + 6, 104, 56, "换词", accent, accent);
 
-    /* 单词大字（36x46 抗锯齿 ASCII 居中，长词自动缩 18px 小字） */
-    if (dash_text_width(g_word_text) <= W - 80)
-        dash_big_center(UI_W / 2, Y + 88, g_word_text, ink, 1);
+    /* 单词大字（40x48 SFNS 抗锯齿居中，无深蓝阴影避免灰边发糊；长词自动缩 18px 小字） */
+    if (dash_big_width(g_word_text) <= W - 80)
+        dash_big_center(UI_W / 2, Y + 84, g_word_text, ink, 0);
     else
-        dash_text_center(UI_W / 2, Y + 100, g_word_text, ink, 1);
+        dash_text_center(UI_W / 2, Y + 100, g_word_text, ink, 0);
 
-    /* 中文释义（1-2 行，gb2312 字库直接渲染） */
+    /* 中文释义（1-2 行，gb2312 字库直接渲染；加深对比度提升小字可读性） */
     if (g_word_def[0])
-        fb_subtitle(X + 40, Y + 140, W - 80, 2, muted, 16, g_word_def);
+        fb_subtitle(X + 40, Y + 140, W - 80, 2, ov_sub(), 16, g_word_def);
     else
-        fb_subtitle(X + 40, Y + 140, W - 80, 1, muted, 16,
+        fb_subtitle(X + 40, Y + 140, W - 80, 1, ov_sub(), 16,
                     g_word_busy ? "正在查询..." : "");
 
     /* 音标两行：chip 标签「美」「英」+ 24px IPA 字库（[] 围起，符合词典惯例） */
@@ -6929,15 +6957,22 @@ static void dash_tiny_center(int cx, int y, const char *s, uint16_t color)
     dash_tiny_text(cx - dash_tiny_width(s) / 2, y, s, color);
 }
 
-/* 查词页单词大字（36x46 抗锯齿 ASCII，缺失字符回退 dash_text） */
-static void dash_big_center(int cx, int y, const char *s, uint16_t color, int shadow)
+/* 查词页单词大字排版宽度（40x48 抗锯齿 ASCII，缺失字符按 12px 计） */
+static int dash_big_width(const char *s)
 {
-    if (!g_fb || !s) return;
     int total = 0;
     for (const char *q = s; *q; q++) {
         const char *p = strchr(g_dash_big_cp, *q);
         total += p ? g_dash_big_adv[p - g_dash_big_cp] : 12;
     }
+    return total;
+}
+
+/* 查词页单词大字（40x48 抗锯齿 ASCII，缺失字符回退 dash_text） */
+static void dash_big_center(int cx, int y, const char *s, uint16_t color, int shadow)
+{
+    if (!g_fb || !s) return;
+    int total = dash_big_width(s);
     int x = cx - total / 2;
     for (; *s; s++) {
         const char *p = strchr(g_dash_big_cp, *s);
@@ -7201,7 +7236,7 @@ static void fx_draw_charge_overlay(void)
         fb_rect(cx + off, cy + dy, w, 2, bolt);
     }
 
-    /* 36x46 抗锯齿百分比大字 */
+    /* 40x48 抗锯齿百分比大字 */
     char pstr[16];
     snprintf(pstr, sizeof(pstr), "%d%%", pct);
     dash_big_center(UI_W / 2, 320, pstr, full ? 0x1A63 : 0xBDF7, 1);
