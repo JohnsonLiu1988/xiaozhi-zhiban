@@ -2346,7 +2346,7 @@ function renderProcesses() {
     var bar = $('procSummaryBar');
     if (bar) {
         var items = [
-            ['MemFree', _fmtKb(s.mem_free_kb), 'MemAvailable ' + _fmtKb(s.mem_avail_kb) + ' / MemTotal ' + _fmtKb(s.mem_total_kb)],
+            ['MemFree', _fmtKb(s.mem_free_kb), (s.mem_avail_kb ? 'MemAvailable ' + _fmtKb(s.mem_avail_kb) + ' / ' : '') + 'MemTotal ' + _fmtKb(s.mem_total_kb)],
             ['SUnreclaim', _fmtKb(s.sunreclaim_kb), 'Slab ' + _fmtKb(s.slab_kb)],
             ['TCP slab', _fmtKb(s.tcp_slab_kb), 'TCP slabinfo 占用'],
             ['CLOSE_WAIT', s.close_wait == null ? '--' : s.close_wait, 'socket 连接泄漏观察指标'],
