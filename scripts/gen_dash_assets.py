@@ -13,10 +13,11 @@ from PIL import Image, ImageDraw, ImageFont
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, "device", "launcher-stub", "dash_assets.h")
-SS = 4
+SS = 8
 DW, DH = 48, 68
 ICON_SZ = 72
 FONT_ROUND = "/System/Library/Fonts/SFNSRounded.ttf"
+FONT_ASCII = "/System/Library/Fonts/SFNS.ttf"
 FONT_CJK = "/System/Library/Fonts/STHeiti Medium.ttc"
 
 CHARS = "0123456789:"
@@ -48,7 +49,7 @@ TITLE_W, TITLE_H = 36, 36
 TW, TH = 12, 14  # 紧凑抗锯齿字形（设置页次级信息行）
 BIG_CP = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz'-0123456789%"
 BW, BH = 36, 46  # 查词页单词大字
-FONT_SMALL_ASCII = "/System/Library/Fonts/SFNSRounded.ttf"
+FONT_SMALL_ASCII = FONT_ASCII
 FONT_SMALL_CJK = "/System/Library/Fonts/Hiragino Sans GB.ttc"
 
 
@@ -67,9 +68,14 @@ def pack_rgba(im):
     return bytes(out)
 
 
+def crisp_alpha(a):
+    """轻度收敛低 alpha 灰边，使 RGB565 屏上的英文/数字边缘更利落而不发糊"""
+    return 0 if a <= 8 else min(255, int((a - 8) * 255 / 235))
+
+
 def pack_alpha(im):
     """单色抗锯齿字形 -> 1B/像素 alpha（设备端按 tint 单色混合，省 2/3 体积）"""
-    return bytes(a for _, _, _, a in im.get_flattened_data())
+    return bytes(crisp_alpha(a) for _, _, _, a in im.get_flattened_data())
 
 
 def emit_array(f, name, raw):
@@ -159,21 +165,22 @@ def glyph_metrics(cp, tw_px, w, h):
     ASCII 按实际字宽变宽排版（消除等宽大间距），中文保持全宽居中；
     句点/空格单独收窄，使 IP 与版本号中的 '.' 贴紧数字。"""
     if cp == ord('.'):
-        adv = 4 if w == SW else 3
-        return adv, adv * SS // 2  # 点画在窄 advance 格中央，贴紧前后数字
+        return (4 if w == SW else 3), 0
     if cp == ord(' '):
         return (5 if w == SW else 3), 0
     if cp < 128:
-        pad = SS if w == TW else SS * 2
-        adv = (tw_px + pad + SS - 1) // SS + 2
-        return max(5, min(w - 2, adv)), SS
+        adv = (tw_px + SS + SS - 1) // SS + 2
+        return max(4, min(w - 1, adv)), 0  # 左对齐、不裁切右侧笔画
     return w, None  # 中文居中
 
 
 def make_font(w, h, pt):
-    """生成变宽抗锯齿字形 + advance 表，ASCII 与时钟同家族、汉字用 Hiragino Sans GB。"""
+    """生成变宽抗锯齿字形 + advance 表。
+    T5.49: ASCII 改用 SFNS 且去掉 1px 描边（描边使小号英文/数字笔画粘连发糊），
+    8x 超采样 + LANCZOS + 轻 alpha 收敛，与中文 Hiragino Sans GB 字重视觉对齐。"""
     fa = ImageFont.truetype(FONT_SMALL_ASCII, pt * SS)
     fc = ImageFont.truetype(FONT_SMALL_CJK, pt * SS)
+    digit_bot = ImageDraw.Draw(Image.new("RGBA", (1, 1))).textbbox((0, 0), "0", font=fa)[3]
     atlas = bytearray()
     advs = bytearray()
     for cp in SMALL_CP:
@@ -185,23 +192,13 @@ def make_font(w, h, pt):
             advs.append(adv)
             atlas.extend(pack_alpha(layer.resize((w, h), Image.Resampling.LANCZOS)))
             continue
-        if cp == ord('.'):
-            adv, cx = glyph_metrics(cp, 0, w, h)
-            r = (2 if w == SW else 1) * SS
-            cy = h * SS - (4 if w == SW else 3) * SS
-            d.ellipse((cx - r, cy - r, cx + r, cy + r), fill=(255, 255, 255, 255))
-            advs.append(adv)
-            atlas.extend(pack_alpha(layer.resize((w, h), Image.Resampling.LANCZOS)))
-            continue
         font = fa if cp < 128 else fc
-        sw = SS if cp < 128 else 0
-        bbox = d.textbbox((0, 0), ch, font=font, stroke_width=sw)
+        bbox = d.textbbox((0, 0), ch, font=font)
         tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
         adv, x_left = glyph_metrics(cp, tw, w, h)
         x = x_left - bbox[0] if x_left is not None else (w * SS - tw) // 2 - bbox[0]
-        y = (h * SS - th) // 2 - bbox[1] + (1 * SS if cp < 128 else 0)
-        d.text((x, y), ch, font=font, fill=(255, 255, 255, 255),
-               stroke_width=sw, stroke_fill=(255, 255, 255, 255))
+        y = (digit_bot - bbox[3]) if cp == ord('.') else (h * SS - th) // 2 - bbox[1]
+        d.text((x, y), ch, font=font, fill=(255, 255, 255, 255))
         advs.append(adv)
         atlas.extend(pack_alpha(layer.resize((w, h), Image.Resampling.LANCZOS)))
     return bytes(atlas), bytes(advs)
