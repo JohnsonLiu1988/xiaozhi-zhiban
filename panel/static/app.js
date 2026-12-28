@@ -1773,6 +1773,29 @@ async function refreshStatus() {
     }
 }
 
+/* 服务概览统一渲染：状态点 + 运行状态 + 版本号；PID/日志级别下沉为悬浮提示 */
+function setSvcOverview(id, state, version, detail) {
+    var el = $(id);
+    if (!el) return;
+    var states = {
+        running:       { cls: 'connected',     text: '已运行' },
+        native:        { cls: 'connected',     text: '原生运行中' },
+        stopped:       { cls: 'disconnected',  text: '未运行' },
+        not_installed: { cls: 'not-installed', text: '未安装' }
+    };
+    var st = states[state] || states.not_installed;
+    el.innerHTML = '<span class="conn-dot svc-overview-dot ' + st.cls + '"></span>' +
+        st.text + (version ? ' · v' + version : ' · --');
+    el.title = detail || '';
+}
+
+/* 概览「配置」直达对应设置卡片 */
+function openServiceSettings(cardId) {
+    switchWirelessTab('settings');
+    var el = document.getElementById(cardId);
+    if (el) setTimeout(function() { el.scrollIntoView({ behavior: 'smooth', block: 'center' }); }, 40);
+}
+
 async function refreshAssistantStatus() {
     if (!S.wl.connected) return;
     var r = await api('/api/assistant/status');
@@ -1813,8 +1836,12 @@ async function refreshAssistantStatus() {
         updateSairLocks();
         if (S.wl.sair) refreshConfig();
     }
-    var ovA = $('ovAssistantMeta');
-    if (ovA) ovA.textContent = label + (d.version ? ' · v' + d.version : '') + (d.pid ? ' · PID ' + d.pid : '');
+    var ovState = 'not_installed';
+    if (d.running) ovState = 'running';
+    else if (d.native_running) ovState = 'native';
+    else if (d.installed) ovState = 'stopped';
+    setSvcOverview('ovAssistantMeta', ovState, d.version,
+        (d.pid ? 'PID ' + d.pid : '') + (d.log_level ? ' · 日志 ' + d.log_level : ''));
     var depV = $('deployAssistantVersion');
     if (depV) depV.textContent = d.version || '--';
     var notInstalledEl = $('assistantNotInstalledOverlay');
@@ -1835,6 +1862,7 @@ async function refreshXwebdStatus() {
     try {
         var vr = await api('/api/xwebd/version');
         if (!vr.error && vr.version) {
+            running = true;
             S.xwebdVersion = vr.version;
             $('xwebdVersion').textContent = 'v' + vr.version;
             var depX = $('deployXwebdVersion');
@@ -1843,14 +1871,16 @@ async function refreshXwebdStatus() {
     } catch(e) {}
     try {
         var sr = await api('/api/services');
-        if (!sr.error && sr.telnet) {
+        if (!sr.error && sr.xwebd && sr.xwebd.running) {
             running = true;
             $('xwebdStatus').textContent = '运行中';
             updateConnStatus('xwebdConnStatus', true);
+        } else if (!sr.error) {
+            $('xwebdStatus').textContent = '未运行';
+            updateConnStatus('xwebdConnStatus', false);
         }
     } catch(e) {}
-    var ovX = $('ovXwebdMeta');
-    if (ovX) ovX.textContent = (running ? '运行中' : '未运行') + (S.xwebdVersion ? ' · v' + S.xwebdVersion : '');
+    setSvcOverview('ovXwebdMeta', running ? 'running' : 'stopped', S.xwebdVersion);
 }
 
 /* 启动器状态：版本、日志级别、待生效升级包 */
@@ -1867,8 +1897,9 @@ async function refreshLauncherStatus() {
     if (lv) lv.textContent = ver;
     var dlv = $('deployLauncherVersion');
     if (dlv) dlv.textContent = ver;
-    var ovL = $('ovLauncherMeta');
-    if (ovL) ovL.textContent = inst + ' · v' + ver + ' · 日志 ' + (d.log_level || '--');
+    var ovState = d.running ? 'running' : (d.installed ? 'stopped' : 'not_installed');
+    setSvcOverview('ovLauncherMeta', ovState, ver === 'unknown' ? '' : ver,
+        (d.pid ? 'PID ' + d.pid : '') + (d.log_level ? ' · 日志 ' + d.log_level : ''));
     var status = $('launcherConnStatus');
     if (status) {
         status.innerHTML = '<span class="conn-dot ' + (d.installed ? 'connected' : 'disconnected') + '"></span>' + inst;
