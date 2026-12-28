@@ -1234,7 +1234,88 @@ body {
 .process-table-wrap {
   display: flex;
   flex-direction: column;
-  height: 420px;
+  height: 340px;
+}
+.proc-summary-bar {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+  margin-bottom: 8px;
+}
+.proc-summary-item {
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  padding: 5px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.proc-summary-label { font-size: 10px; color: var(--text-muted); }
+.proc-summary-val {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+  font-family: "SF Mono", "Fira Code", Consolas, monospace;
+  white-space: nowrap;
+}
+.proc-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.proc-search, .proc-sort {
+  font-size: 11px;
+  padding: 5px 8px;
+  border: 1px solid var(--border-color);
+  border-radius: 5px;
+  background: var(--bg-input);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+}
+.proc-search { flex: 1; min-width: 0; }
+.proc-search:focus, .proc-sort:focus { border-color: var(--border-focus); outline: none; }
+.proc-key-toggle {
+  font-size: 11px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+}
+.proc-key-mark { color: var(--warning); font-size: 10px; margin-right: 2px; }
+.proc-num {
+  font-family: "SF Mono", "Fira Code", Consolas, monospace;
+  font-size: 11px;
+  white-space: nowrap;
+}
+.proc-sub { color: var(--text-muted); font-size: 10px; }
+.proc-state-tag {
+  display: inline-block;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 5px;
+  border-radius: 3px;
+}
+.proc-st-r { background: rgba(50,240,140,0.15); color: var(--success); }
+.proc-st-s { background: rgba(255,255,255,0.06); color: var(--text-secondary); }
+.proc-st-bad { background: rgba(239,68,68,0.18); color: var(--danger); }
+.proc-key .process-name { color: var(--warning); }
+.proc-abnormal td { background: rgba(239,68,68,0.06); }
+.diag-bundle-text {
+  width: 100%;
+  height: 50vh;
+  resize: vertical;
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  padding: 10px;
+  font-family: "SF Mono", "Fira Code", Consolas, monospace;
+  font-size: 11px;
+  line-height: 1.5;
 }
 .process-table-header {
   flex-shrink: 0;
@@ -1300,22 +1381,6 @@ body {
 .process-cat-opt {
   background: rgba(229,192,123,0.15);
   color: #e5c07b;
-}
-.process-state-on {
-  font-size: 11px;
-  color: var(--success);
-  white-space: nowrap;
-}
-.process-state-off {
-  font-size: 11px;
-  color: var(--text-muted);
-  white-space: nowrap;
-}
-.process-stopped {
-  opacity: 0.55;
-}
-.process-stopped .process-name {
-  text-decoration: line-through;
 }
 .timeout-row {
   display: grid;

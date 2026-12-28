@@ -751,6 +751,106 @@ def _api_processes_control(handler, xwebd, body, query):
     return {"error": "进程管理为只读诊断，已移除启停操作"}, 403
 
 
+def _fetch_device_text(xwebd, path, max_bytes=262144):
+    """读取设备只读证据文件原始文本(经 /api/files/download)"""
+    url = f"http://{xwebd.host}:{xwebd.port}/api/files/download?path={url_quote(path, safe='')}"
+    with urlopen(Request(url), timeout=10) as resp:
+        return resp.read(max_bytes).decode("utf-8", "replace")
+
+
+def _tail_lines(text, n):
+    lines = text.replace("\r\n", "\n").split("\n")
+    return "\n".join(lines[-n:])
+
+
+@_api_route("GET", "/api/diagnostic/bundle")
+@_requires_xwebd
+def _api_diagnostic_bundle(handler, xwebd, body, query):
+    """一键导出排障诊断包: 三端版本 + 资源摘要 + 全量进程表 + 证据日志尾部"""
+    proc_data = xwebd._request("GET", "/api/processes", timeout=10) or {}
+    summary = proc_data.get("summary") or {}
+    procs = proc_data.get("processes") or []
+
+    def safe_text(path, max_bytes=262144):
+        try:
+            return _fetch_device_text(xwebd, path, max_bytes).strip()
+        except Exception as e:
+            return f"(读取失败: {e})"
+
+    def safe_json(path, key="version"):
+        txt = safe_text(path, 8192)
+        try:
+            return json.loads(txt).get(key, "")
+        except Exception:
+            return ""
+
+    xwebd_ver = (xwebd._request("GET", "/api/version") or {}).get("version", "")
+    launcher_ver = safe_json("/tmp/launcher_status.json")
+    sair_ver = safe_json("/tmp/sair_status.json")
+
+    lines = [
+        "=== 智伴排障诊断包 ===",
+        f"生成时间: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
+        f"设备地址: {xwebd.host}:{xwebd.port}",
+        "",
+        "--- 版本 ---",
+        f"xwebd:    {xwebd_ver}",
+        f"launcher: {launcher_ver}",
+        f"sair:     {sair_ver}",
+        "",
+        "--- 资源摘要 (/proc) ---",
+        f"MemTotal={summary.get('mem_total_kb')}KB  MemFree={summary.get('mem_free_kb')}KB  "
+        f"MemAvailable={summary.get('mem_avail_kb')}KB",
+        f"SUnreclaim={summary.get('sunreclaim_kb')}KB  Slab={summary.get('slab_kb')}KB  "
+        f"TCP slab={summary.get('tcp_slab_kb')}KB",
+        f"CLOSE_WAIT={summary.get('close_wait')}  总fd={summary.get('total_fd')}  "
+        f"load1={summary.get('load1')}  uptime={summary.get('uptime_s')}s",
+        f"进程数={summary.get('process_count')}  僵尸={summary.get('zombie_count')}",
+        "",
+        "--- 全量进程表 (按 RSS 降序, * = 关键进程) ---",
+        "PID   PPID STAT  CPU%  RSS(KB) THR  FD  ETIME(s) NAME  CMDLINE",
+    ]
+    for p in sorted(procs, key=lambda x: -(x.get("rss") or 0)):
+        lines.append(
+            f"{p.get('pid', 0):>5} {p.get('ppid', 0):>5} {p.get('state', '?'):<4} "
+            f"{p.get('cpu', 0):>5.1f} {p.get('rss', 0):>7} {p.get('threads', 0):>3} "
+            f"{p.get('fd', 0):>3} {p.get('etime_s', 0):>8} {p.get('name', '')} "
+            f"{'*' if p.get('key') else ''} {p.get('cmdline', '')}"
+        )
+
+    lines += [
+        "",
+        "--- 心跳 (/var/upgrade/.last_heartbeat) ---",
+        safe_text("/var/upgrade/.last_heartbeat", 4096),
+        "",
+        "--- reboot_reason.log (末 20 行) ---",
+        _tail_lines(safe_text("/mnt/udisk/zhiban/logs/reboot_reason.log", 65536), 20),
+        "",
+        "--- slab_watch.log (末 40 行) ---",
+        _tail_lines(safe_text("/mnt/udisk/zhiban/logs/slab_watch.log", 131072), 40),
+        "",
+        "--- health_stub.log (末 20 行) ---",
+        _tail_lines(safe_text("/mnt/udisk/zhiban/logs/health_stub.log", 65536), 20),
+        "",
+        "--- 配置快照 ---",
+        "xwebd_persist.conf: " + safe_text("/var/upgrade/xwebd_persist.conf", 4096).replace("\n", " | "),
+        ".voice_wakeup: " + safe_text("/var/upgrade/.voice_wakeup", 256),
+        ".launcher_log_level: " + safe_text("/var/upgrade/.launcher_log_level", 256),
+        ".sair_log_level: " + safe_text("/var/upgrade/.sair_log_level", 256),
+        "",
+    ]
+
+    payload = "\n".join(lines).encode("utf-8")
+    filename = "zhiban-diag-" + datetime.now().strftime("%Y%m%d-%H%M%S") + ".txt"
+    handler.send_response(200)
+    handler.send_header("Content-Type", "text/plain; charset=utf-8")
+    handler.send_header("Content-Disposition", f'attachment; filename="{filename}"')
+    handler.send_header("Content-Length", str(len(payload)))
+    handler.end_headers()
+    handler.wfile.write(payload)
+    return _STREAM_SENTINEL
+
+
 @_api_route("GET", "/api/usb/mode")
 @_requires_xwebd
 def _api_usb_mode(handler, xwebd, body, query):
