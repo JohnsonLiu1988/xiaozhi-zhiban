@@ -482,7 +482,7 @@ struct input_event { struct { long tv_sec; long tv_usec; } time;
   2. `launcher_stub.c`：新增 `dash_big_width()` 用于长词降级判断与输入框大字排版；新增 `ov_def()`（深墨/浅青）与 `word_def_draw()`（中文推进 `px+2`、行高 `px+10`），释义不再用 `fb_subtitle()` 的零字距与浅灰；充电动画百分比同步受益于 42x50 大字。
 - **踩坑（两轮真机返工）**：① 首版 IPA 用 26x28 居中锚点却以「最右墨迹列 +2」推进，字距比墨宽大近一倍且 `crisp_alpha` 使细笔画发虚；② 第二版改左对齐时误写 `dx = SS - left` 再 paste 已裁剪的图，导致负坐标裁剪、`[]` 与 `ˈ` 等窄字形整字丢失——正确做法是 `paste(crop(left..right+1), (SS, 0))`；③ 触摸注入排查期间发现 `/dev/input/event2` 的 ABS 注入在热更后不可靠，改用 `/tmp/fx_event` 的 `word <ts> <word>` 入口可稳定触发查词卡验收。
 - **验收**：CI 52252881959 → 52253262209 → 52254174172 绿，`test_wake_hud.py --unit` 31/31 + 静态护栏 8/8；真机热更 `2.3.54-dev.804+68c88f6`、PID 213 连续、`hot_update:true`，`/dev/fb0` 抓取 `hello` 与 `infrastructure` 两张结果卡：`infrastructure` 大字边缘利落无灰边、释义深墨透气、`[ˈɪnfrəstrʌktʃər]` / `[ˈɪnfrəstrʌktʃə(r)]` 平滑饱满；三路日志仍 ERROR，`launcher_stub.log`/`xiaozhi.log` 均 0 行，`/var/upgrade` 41%。
-### 4.39 T5.54 抗锯齿中文点阵字库：GBFA 18x20 全字集 + 查词释义接入 ✅（2026-12-28，launcher 2.3.54-dev.808+d0ba4b5）
+### 4.39 T5.54 抗锯齿中文点阵字库：GBFA 18x20 全字集 + 查词释义接入 ✅（2026-12-28，launcher 2.3.54-dev.810+423999a）
 - **用户反馈**：「继续，把抗锯齿中文点阵字库也做出来」——T5.53 后查词页大字与 IPA 已抗锯齿，中文释义仍是 16px 1bit 点阵，且 `n.` 等英文走 5x7 放大 2 倍，锯齿与马赛克明显。
 - **方案**：释义内容是词典动态返回（384B 任意汉字），不能只扩 `dash_assets.h` 的固定文案字表；改为独立 mmap 只读全字集字库，避免占用仅 57MB 设备内存中的堆空间。
 - **落地**：
@@ -490,7 +490,7 @@ struct input_event { struct { long tv_sec; long tv_usec; } time;
   2. `launcher_stub.c`：新增 `aa_ensure()` / `aa_lookup()` / `aa_ink_adv()`（`res_open("background/gb2312_aa18.bin")` 优先 udisk，mmap 只读，不命中或格式不符回退 16px GBF16）；`word_def_draw()` 改用 `dash_blit_tint()` 混合抗锯齿 alpha，中文 +2px 字距、ASCII 按真实墨宽推进、行高 22px；`dash_blit_tint` 补前向声明。
   3. `.github/workflows/build-sync.yml`：字库纳入 CI 产物拷贝、artifact 与 `SOURCE_MD5`。
 - **踩坑**：本地模拟初版用 `STROKE=2`（0.25px）导致 18x20 细笔画粘连；四行严格对照后确定 `STROKE=1`（0.125px）+ soft alpha 最饱满且不糊。另注意 `word_def_draw()` 定义位置早于 `dash_blit_tint()`，需前向声明。
-- **验收**：CI 52255549922 绿；字库 `adb push` 到 `/mnt/udisk/zhiban/background/gb2312_aa18.bin` 后 MD5 一致（`01471994e7cd4db9ebee1f032745b36c`）；热更 `2.3.54-dev.808+d0ba4b5`，PID 213 连续、`hot_update:true`；`/dev/fb0` 真机抓取 `infrastructure` 与长释义 `hello`：`n.` 平滑无马赛克、中文笔画边缘利落、两行释义与音标 chip 不重叠；三路日志仍 ERROR。
+- **验收**：CI 52255549922 → 52255829175 绿；字库 `adb push` 到 `/mnt/udisk/zhiban/background/gb2312_aa18.bin` 后 MD5 一致（`01471994e7cd4db9ebee1f032745b36c`）；热更 `2.3.54-dev.810+423999a`，PID 213 连续、`hot_update:true`；`/dev/fb0` 真机抓取 `infrastructure` 与长释义 `hello`：`n.` 平滑无马赛克、中文笔画边缘利落、两行释义行高 22px 与音标 chip 不重叠；三路日志仍 ERROR，`launcher_stub.log`/`xiaozhi.log` 0 行，`/mnt/udisk` 占用 19%。
 
 ---
 
