@@ -472,6 +472,7 @@ struct input_event { struct { long tv_sec; long tv_usec; } time;
 - **根因**：`app.js` 三处分别硬编码——xwebd 为 `运行中 · v…`，sair 额外拼 `PID`，launcher 用安装态「已注入」并额外拼「日志 ERROR」；`/api/launcher/status` 实际已返回 `running`（`/proc/<pid>/exe` 校验）却未使用。另 `refreshXwebdStatus()` 误用 `sr.telnet` 判断 xwebd 运行，而 `/api/services` 中 `telnet` 是对象 `{"running":...}`，恒为 truthy。
 - **修复**（`panel/static/app.js`、`index.html`、`style.css`）：新增 `setSvcOverview(id, state, version, detail)` 统一渲染 `<span class="conn-dot svc-overview-dot …></span>已运行 · v<版本>`；状态值统一按进程运行态（`running`/`native`/`stopped`/`not_installed` → 已运行/原生运行中/未运行/未安装）；PID 与日志级别下沉为 meta 的 `title` 悬浮提示，设置页原字段不变；xwebd 判据改为 `sr.xwebd.running`；三行「配置」按钮改 `openServiceSettings()` 直达各自设置卡片。
 - **原则**：同一列表内的多行摘要必须同构（相同字段、相同状态语义、相同文案）；调试细节放悬浮提示或专页，不混入概览正文。
+- **验收**：面板服务重启后以真实设备响应执行三处刷新函数，三行输出分别为 `已运行 · v1.6.0-dev.745+395e93a`、`已运行 · v4.1.6-dev.614+395e93a`（`title="PID 263 · 日志 ERROR"`）、`已运行 · v2.3.54-dev.748+147fb79`（`title="PID 213 · 日志 ERROR"`）；四种异常状态与 `openServiceSettings()` 单测通过；`py_compile`/`node --check` 通过。
 
 ### 4.38 T5.53 查词页字体模糊：大字去阴影 + IPA 抗锯齿字库 + 释义增字距 ✅（2026-12-28，launcher 2.3.54-dev.804+68c88f6）
 - **用户反馈**：「查单词页面的字体也需要优化一下，现在看起来有点模糊」——T5.49 已优化小字，但查词结果卡仍由三套粗糙渲染叠加：单词大字（36x46 SFNSRounded + `dash_big_center(..., shadow=1)` 深蓝偏移阴影）、中文释义（16px 1bit 点阵、`muted` 浅灰、零字距）、IPA 音标（24px 1bit 点阵 + `[]`/ASCII 走 5x7 放大 4 倍）。
@@ -481,7 +482,15 @@ struct input_event { struct { long tv_sec; long tv_usec; } time;
   2. `launcher_stub.c`：新增 `dash_big_width()` 用于长词降级判断与输入框大字排版；新增 `ov_def()`（深墨/浅青）与 `word_def_draw()`（中文推进 `px+2`、行高 `px+10`），释义不再用 `fb_subtitle()` 的零字距与浅灰；充电动画百分比同步受益于 42x50 大字。
 - **踩坑（两轮真机返工）**：① 首版 IPA 用 26x28 居中锚点却以「最右墨迹列 +2」推进，字距比墨宽大近一倍且 `crisp_alpha` 使细笔画发虚；② 第二版改左对齐时误写 `dx = SS - left` 再 paste 已裁剪的图，导致负坐标裁剪、`[]` 与 `ˈ` 等窄字形整字丢失——正确做法是 `paste(crop(left..right+1), (SS, 0))`；③ 触摸注入排查期间发现 `/dev/input/event2` 的 ABS 注入在热更后不可靠，改用 `/tmp/fx_event` 的 `word <ts> <word>` 入口可稳定触发查词卡验收。
 - **验收**：CI 52252881959 → 52253262209 → 52254174172 绿，`test_wake_hud.py --unit` 31/31 + 静态护栏 8/8；真机热更 `2.3.54-dev.804+68c88f6`、PID 213 连续、`hot_update:true`，`/dev/fb0` 抓取 `hello` 与 `infrastructure` 两张结果卡：`infrastructure` 大字边缘利落无灰边、释义深墨透气、`[ˈɪnfrəstrʌktʃər]` / `[ˈɪnfrəstrʌktʃə(r)]` 平滑饱满；三路日志仍 ERROR，`launcher_stub.log`/`xiaozhi.log` 均 0 行，`/var/upgrade` 41%。
-- **验收**：面板服务重启后以真实设备响应执行三处刷新函数，三行输出分别为 `已运行 · v1.6.0-dev.745+395e93a`、`已运行 · v4.1.6-dev.614+395e93a`（`title="PID 263 · 日志 ERROR"`）、`已运行 · v2.3.54-dev.748+147fb79`（`title="PID 213 · 日志 ERROR"`）；四种异常状态与 `openServiceSettings()` 单测通过；`py_compile`/`node --check` 通过。
+### 4.39 T5.54 抗锯齿中文点阵字库：GBFA 18x20 全字集 + 查词释义接入 ✅（2026-12-28，launcher 2.3.54-dev.808+d0ba4b5）
+- **用户反馈**：「继续，把抗锯齿中文点阵字库也做出来」——T5.53 后查词页大字与 IPA 已抗锯齿，中文释义仍是 16px 1bit 点阵，且 `n.` 等英文走 5x7 放大 2 倍，锯齿与马赛克明显。
+- **方案**：释义内容是词典动态返回（384B 任意汉字），不能只扩 `dash_assets.h` 的固定文案字表；改为独立 mmap 只读全字集字库，避免占用仅 57MB 设备内存中的堆空间。
+- **落地**：
+  1. `device/launcher-stub/gen_aa_gbfont.py`：复用 `gb2312_16.bin` 的 7445 字并补齐 ASCII 0x20-0x7E（7540 字形升序），Hiragino Sans GB / SFNS 16pt + 8x 超采样 + LANCZOS + 1 超采样像素（0.125px）微描边 + soft alpha（去 <=3 灰边），输出 `gb2312_aa18.bin`（18x20、1B/px alpha、2.65MB）。格式 `GBFA` 与 `GBF2` 同布局（magic + count/idx/bmp + w/h + 8B 索引项），便于设备端复用二分查找。
+  2. `launcher_stub.c`：新增 `aa_ensure()` / `aa_lookup()` / `aa_ink_adv()`（`res_open("background/gb2312_aa18.bin")` 优先 udisk，mmap 只读，不命中或格式不符回退 16px GBF16）；`word_def_draw()` 改用 `dash_blit_tint()` 混合抗锯齿 alpha，中文 +2px 字距、ASCII 按真实墨宽推进、行高 22px；`dash_blit_tint` 补前向声明。
+  3. `.github/workflows/build-sync.yml`：字库纳入 CI 产物拷贝、artifact 与 `SOURCE_MD5`。
+- **踩坑**：本地模拟初版用 `STROKE=2`（0.25px）导致 18x20 细笔画粘连；四行严格对照后确定 `STROKE=1`（0.125px）+ soft alpha 最饱满且不糊。另注意 `word_def_draw()` 定义位置早于 `dash_blit_tint()`，需前向声明。
+- **验收**：CI 52255549922 绿；字库 `adb push` 到 `/mnt/udisk/zhiban/background/gb2312_aa18.bin` 后 MD5 一致（`01471994e7cd4db9ebee1f032745b36c`）；热更 `2.3.54-dev.808+d0ba4b5`，PID 213 连续、`hot_update:true`；`/dev/fb0` 真机抓取 `infrastructure` 与长释义 `hello`：`n.` 平滑无马赛克、中文笔画边缘利落、两行释义与音标 chip 不重叠；三路日志仍 ERROR。
 
 ---
 

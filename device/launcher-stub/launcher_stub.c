@@ -5617,7 +5617,7 @@ static int word_def_draw(int x0, int y0, int max_w, int max_lines, uint16_t colo
     if (!g_fb || !s || !s[0]) return 0;
     aa_ensure();
     int px = g_gb_px ? g_gb_px : 16;
-    int s_ascii = 2, line_h = AA_H + 3;
+    int s_ascii = 2, line_h = AA_H + 2;
     int x = x0, y = y0, line = 1;
     const unsigned char *p = (const unsigned char *)s;
     while (*p) {
