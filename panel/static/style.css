@@ -1333,6 +1333,7 @@ body {
 }
 .modal-header-actions { display: flex; align-items: center; gap: 8px; }
 .modal-wide {
+  position: relative;
   width: 94vw;
   max-width: none;
   height: 90vh;
@@ -1351,6 +1352,54 @@ body {
 .panel-expand-body .process-table-wrap { flex: 1; min-height: 0; height: auto; }
 .panel-expand-body .file-container > * { flex-shrink: 0; }
 .panel-expand-body .proc-summary-bar { grid-template-columns: repeat(8, 1fr); }
+
+/* ---- 拖拽调高度(B, 2026-12-28): 浮点写入 + rAF 节流 + 浮层同款 handle ---- */
+.resizable { display: flex; flex-direction: column; }
+.resizable > .log-container,
+.resizable > .file-container,
+.resizable > .process-table-wrap { flex: none; }
+.resizable > .file-container,
+.resizable > .process-table-wrap { min-height: 160px; }
+.resize-handle {
+  height: 10px;
+  cursor: ns-resize;
+  display: flex; align-items: center; justify-content: center;
+  border-radius: 0 0 6px 6px;
+  touch-action: none;
+  user-select: none;
+}
+.resize-handle::after {
+  content: '';
+  width: 36px; height: 3px;
+  border-radius: 2px;
+  background: rgba(255,255,255,0.16);
+  transition: background 0.15s, width 0.15s;
+}
+.resize-handle:hover::after { background: var(--accent); width: 52px; }
+.panel-expand-body .resizable { flex: 1; min-height: 0; }
+.panel-expand-body .resizable > .log-container,
+.panel-expand-body .resizable > .file-container,
+.panel-expand-body .resizable > .process-table-wrap {
+  flex: 1; height: auto; min-height: 0;
+}
+.panel-expand-body .resize-handle { display: none; }
+.modal-resize-handle {
+  position: absolute;
+  right: 10px; bottom: 5px;
+  width: 44px; height: 16px;
+  cursor: ns-resize;
+  touch-action: none;
+  user-select: none;
+  display: flex; align-items: center; justify-content: center;
+}
+.modal-resize-handle::after {
+  content: '';
+  width: 30px; height: 3px;
+  border-radius: 2px;
+  background: rgba(255,255,255,0.22);
+  transition: background 0.15s, width 0.15s;
+}
+.modal-resize-handle:hover::after { background: var(--accent); width: 44px; }
 .diag-bundle-modal { max-width: 880px; }
 .modal.modal-fullscreen {
   width: 96vw;

@@ -2575,6 +2575,122 @@ function initOutputZoom() {
     restoreOutputZoom();
 }
 
+/* ---- B: 底部拖拽调高度(浮点写入 + rAF 节流, 三栏日志同组联动) ----
+ * 只写浮点 px, 避免整数 scrollHeight 舍入触发 viewport RO 震荡循环 */
+var RESIZE_HEIGHTS_KEY = 'zb_panel_heights';
+var RESIZE_SPECS = [
+    { id: 'logXwebd', group: 'logs', min: 200 },
+    { id: 'logAssistant', group: 'logs', min: 200 },
+    { id: 'logLauncher', group: 'logs', min: 200 },
+    { id: 'logPanelWired', group: 'panelWired', min: 200 },
+    { id: 'procTableWrap', group: 'procTable', min: 160 },
+    { id: 'fileContainer', group: 'files', min: 160 }
+];
+
+function _getResizeHeights() {
+    try { return JSON.parse(localStorage.getItem(RESIZE_HEIGHTS_KEY) || '{}') || {}; }
+    catch (e) { return {}; }
+}
+function _saveResizeHeight(group, h) {
+    var map = _getResizeHeights();
+    map[group] = h;
+    try { localStorage.setItem(RESIZE_HEIGHTS_KEY, JSON.stringify(map)); } catch (e) {}
+}
+function _resizeTargets(group) {
+    if (group === 'logs') return ['logXwebd', 'logAssistant', 'logLauncher'].map($);
+    var spec = RESIZE_SPECS.filter(function(s) { return s.group === group; })[0];
+    return spec ? [$(spec.id)] : [];
+}
+function _resizeBounds(group) {
+    var spec = RESIZE_SPECS.filter(function(s) { return s.group === group; })[0];
+    var min = spec ? spec.min : 160;
+    return { min: min, max: Math.max(min + 100, window.innerHeight * 0.7) };
+}
+
+function _bindDragResize(handle, getStartHeight, getBounds, applyFn) {
+    var startY = null, startHeight = 0, bounds = null, dy = 0, raf = 0;
+    function apply() {
+        raf = 0;
+        var h = Math.max(bounds.min, Math.min(bounds.max, startHeight + dy));
+        applyFn(h);
+    }
+    handle.addEventListener('pointerdown', function(e) {
+        if (e.button !== 0) return;
+        e.preventDefault();
+        startHeight = getStartHeight();
+        bounds = getBounds();
+        startY = e.clientY;
+        dy = 0;
+        try { handle.setPointerCapture(e.pointerId); } catch (err) {}
+        function move(ev) {
+            if (startY === null) return;
+            dy = ev.clientY - startY;
+            if (!raf) raf = requestAnimationFrame(apply);
+        }
+        function up() {
+            startY = null;
+            handle.removeEventListener('pointermove', move);
+            handle.removeEventListener('pointerup', up);
+            handle.removeEventListener('pointercancel', up);
+            if (raf) { cancelAnimationFrame(raf); apply(); }
+        }
+        handle.addEventListener('pointermove', move);
+        handle.addEventListener('pointerup', up);
+        handle.addEventListener('pointercancel', up);
+    });
+}
+
+function initResizablePanels() {
+    var saved = _getResizeHeights();
+    RESIZE_SPECS.forEach(function(sp) {
+        var el = $(sp.id);
+        if (!el || (el.parentElement && el.parentElement.classList.contains('resizable'))) return;
+        var wrap = document.createElement('div');
+        wrap.className = 'resizable';
+        el.parentNode.insertBefore(wrap, el);
+        wrap.appendChild(el);
+        var handle = document.createElement('div');
+        handle.className = 'resize-handle';
+        handle.setAttribute('data-resize-handle', sp.group);
+        handle.title = '拖拽调整高度';
+        wrap.appendChild(handle);
+        if (isFinite(saved[sp.group])) {
+            var h = Math.max(sp.min, Math.min(saved[sp.group], window.innerHeight * 0.7));
+            el.style.height = h + 'px';
+        }
+    });
+    document.querySelectorAll('[data-resize-handle]').forEach(function(handle) {
+        var group = handle.getAttribute('data-resize-handle');
+        _bindDragResize(handle,
+            function() {
+                var targets = _resizeTargets(group);
+                return targets[0] ? targets[0].getBoundingClientRect().height : 400;
+            },
+            function() { return _resizeBounds(group); },
+            function(h) {
+                _resizeTargets(group).forEach(function(el) { if (el) el.style.height = h + 'px'; });
+                _saveResizeHeight(group, h);
+            });
+    });
+    /* 全屏浮层右下角 handle: 同一套拖拽机制调浮层高度, 内容区 flex:1 填满 */
+    var expandModal = $('panelExpandModal');
+    var mhandle = expandModal && expandModal.querySelector('[data-modal-resize]');
+    var mbox = expandModal && expandModal.querySelector('.modal');
+    if (mhandle && mbox) {
+        var initH = isFinite(saved.expandModal)
+            ? Math.max(window.innerHeight * 0.45, Math.min(saved.expandModal, window.innerHeight * 0.95))
+            : window.innerHeight * 0.9;
+        mbox.style.height = initH + 'px';
+        _bindDragResize(mhandle,
+            function() { return mbox.getBoundingClientRect().height; },
+            function() { return { min: window.innerHeight * 0.45, max: window.innerHeight * 0.95 }; },
+            function(h) {
+                mbox.style.height = h + 'px';
+                _saveResizeHeight('expandModal', h);
+            });
+    }
+}
+
 /* 通用全屏阅读: 直接移动目标容器节点(可选附带按钮如上传控件)到浮层,
  * SSE 自动刷新/搜索排序/上传下载与滚动位置无缝延续; 关闭时还原到原 DOM 位置 */
 function openLogExpand(source) {
@@ -2588,6 +2704,9 @@ function openPanelExpand(containerId, title, extraIds) {
     if (!body) return;
     var titleEl = $('panelExpandTitle');
     if (titleEl) titleEl.textContent = title || '详情';
+    /* 若容器已包 .resizable, 连同底部 handle 一起移动(全屏态由 CSS 隐藏该 handle) */
+    var target = (container.parentElement && container.parentElement.classList.contains('resizable'))
+        ? container.parentElement : container;
     var extras = [];
     var actions = $('panelExpandActions');
     (extraIds || []).forEach(function(id) {
@@ -2598,12 +2717,12 @@ function openPanelExpand(containerId, title, extraIds) {
         }
     });
     _panelExpandBackup = {
-        node: container,
-        parent: container.parentNode,
-        next: container.nextSibling,
+        node: target,
+        parent: target.parentNode,
+        next: target.nextSibling,
         extras: extras
     };
-    body.appendChild(container);
+    body.appendChild(target);
     showOverlay('panelExpandModal');
 }
 
@@ -4214,6 +4333,7 @@ document.addEventListener('DOMContentLoaded', function() {
     renderMcpTools();
     restoreHost();
     initOutputZoom();
+    initResizablePanels();
 
     var discoverBox = $('discoverResults');
     if (discoverBox) {
