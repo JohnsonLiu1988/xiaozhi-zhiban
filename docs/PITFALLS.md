@@ -439,6 +439,7 @@ struct input_event { struct { long tv_sec; long tv_usec; } time;
 - **根因**：`scripts/version.sh` 用 `git status --porcelain --untracked-files=no` 判定 `.dirty`，范围包含所有已跟踪文件，而 `device/*/prebuilt/*` 也是被 git 跟踪的。CI 顺序编译 `assistant → xwebd → launcher`，每个 `build.sh` 都会把二进制与 `version.h` 覆盖回 `prebuilt/`，因此第一个模块干净（`4.1.6-dev.608+c9a3ed5`）、后两个模块在计算版本时必然看到前序产物变更而误报 `1.6.0-dev.739+c9a3ed5.dirty` / `2.3.54-dev.739+c9a3ed5.dirty`，违背 `README.md`「同一提交重复构建版本一致」的约定。
 - **修复**：`version.sh` 的 dirty 判定加 pathspec `-- . ':!*/prebuilt/*' ':!*/build/*'`，仅统计源码/资源改动；本地改源码未提交仍带 `.dirty`，CI 纯提交构建与 tag 发布均不带。
 - **原则**：`.dirty` 语义是「源码含未提交变更、不可由 commit 复现」，构建脚本自身回写的产物不能算作源码脏；版本后缀只由提交与源码状态决定，与构建顺序无关。
+- **验收**：CI 52209319852 绿，三端版本全部无 `.dirty` 且同一 SHA `4f57d32`（sair `4.1.6-dev.611+4f57d32` / xwebd `1.6.0-dev.742+4f57d32` / launcher `2.3.54-dev.742+4f57d32`）；`verify_launcher_artifact.sh` 20 PASS/0 FAIL；临时仓库模拟确认「仅产物变更→不 dirty、源码变更→dirty」。
 
 ---
 
