@@ -2466,6 +2466,7 @@ async function refreshProcesses() {
 
 async function exportDiagnosticBundle() {
     if (!S.wl.connected) { toast('请先连接设备', 'error'); return; }
+    closePanelExpand();
     toast('正在生成排障诊断包...', 'info');
     try {
         var r = await fetch('/api/diagnostic/bundle');
@@ -2511,7 +2512,7 @@ var OUTPUT_FS_MIN = 10;
 var OUTPUT_FS_MAX = 16;
 var OUTPUT_FS_DEFAULT = 12;
 var _outputFs = OUTPUT_FS_DEFAULT;
-var _logExpandBackup = null;
+var _panelExpandBackup = null;
 
 var LOG_EXPAND_TITLES = {
     panel: '面板日志',
@@ -2568,36 +2569,54 @@ function initOutputZoom() {
     });
     document.addEventListener('keydown', function(e) {
         if (e.key !== 'Escape') return;
-        if (_logExpandBackup) closeLogExpand();
+        if (_panelExpandBackup) closePanelExpand();
         else if ($('diagBundleModal') && $('diagBundleModal').style.display === 'flex') closeDiagBundleModal();
     });
     restoreOutputZoom();
 }
 
-/* 全屏阅读直接移动原 .log-container 节点, SSE 自动刷新与滚动位置无缝延续,
- * 关闭时还原到原 DOM 位置; 不复制内容, 不额外触发日志请求 */
+/* 通用全屏阅读: 直接移动目标容器节点(可选附带按钮如上传控件)到浮层,
+ * SSE 自动刷新/搜索排序/上传下载与滚动位置无缝延续; 关闭时还原到原 DOM 位置 */
 function openLogExpand(source) {
-    var container = $(getLogContainerId(source));
-    if (!container || _logExpandBackup) return;
-    var body = $('logExpandBody');
-    if (!body) return;
-    var titleEl = $('logExpandTitle');
-    if (titleEl) titleEl.textContent = (LOG_EXPAND_TITLES[source] || '日志') + ' · 全屏';
-    _logExpandBackup = {
-        node: container,
-        parent: container.parentNode,
-        next: container.nextSibling
-    };
-    body.appendChild(container);
-    showOverlay('logExpandModal');
+    openPanelExpand(getLogContainerId(source), (LOG_EXPAND_TITLES[source] || '日志') + ' · 全屏');
 }
 
-function closeLogExpand() {
-    if (!_logExpandBackup) return;
-    var b = _logExpandBackup;
-    _logExpandBackup = null;
-    hideOverlay('logExpandModal');
+function openPanelExpand(containerId, title, extraIds) {
+    var container = $(containerId);
+    if (!container || _panelExpandBackup) return;
+    var body = $('panelExpandBody');
+    if (!body) return;
+    var titleEl = $('panelExpandTitle');
+    if (titleEl) titleEl.textContent = title || '详情';
+    var extras = [];
+    var actions = $('panelExpandActions');
+    (extraIds || []).forEach(function(id) {
+        var el = $(id);
+        if (el && actions) {
+            extras.push({ node: el, parent: el.parentNode, next: el.nextSibling });
+            actions.appendChild(el);
+        }
+    });
+    _panelExpandBackup = {
+        node: container,
+        parent: container.parentNode,
+        next: container.nextSibling,
+        extras: extras
+    };
+    body.appendChild(container);
+    showOverlay('panelExpandModal');
+}
+
+function closePanelExpand() {
+    if (!_panelExpandBackup) return;
+    var b = _panelExpandBackup;
+    _panelExpandBackup = null;
+    hideOverlay('panelExpandModal');
     if (b.parent) b.parent.insertBefore(b.node, b.next);
+    /* 逆序还原附带节点, 确保相邻节点的原始 nextSibling 已在父节点中 */
+    (b.extras || []).reverse().forEach(function(x) {
+        if (x.parent) x.parent.insertBefore(x.node, x.next);
+    });
 }
 
 function toggleDiagFullscreen() {
