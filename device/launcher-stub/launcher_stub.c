@@ -3478,7 +3478,7 @@ static void settings_draw(void)
         if (lplus) *lplus = 0;
         char *plus = strchr(vv, '+');
         if (plus) *plus = 0;
-        snprintf(line, sizeof(line), "launcher %.14s · sair %.14s", vlab, vv);
+        snprintf(line, sizeof(line), "launcher %.10s · sair %.10s", vlab, vv);
         dash_tiny_text(ox + 70, y4 + 36, line, MUTED);
     }
 }
