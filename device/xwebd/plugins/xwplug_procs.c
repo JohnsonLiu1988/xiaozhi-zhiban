@@ -90,6 +90,12 @@ static int cmp_pid(const void *a, const void *b)
     return ((const proc_entry_t *)a)->pid - ((const proc_entry_t *)b)->pid;
 }
 
+static void dbg_mark(const char *s)
+{
+    FILE *f = fopen("/tmp/procs_dbg.log", "a");
+    if (f) { fputs(s, f); fputc('\n', f); fclose(f); }
+}
+
 static void json_escape(const char *src, char *dst, int dst_size)
 {
     int j = 0;
@@ -301,9 +307,11 @@ static double read_uptime(void)
 static int ep_list(const xwplug_req_t *req, char *resp, int resp_size)
 {
     (void)req;
+    dbg_mark("enter");
     memset(g_procs, 0, sizeof(g_procs));
     int count = 0;
     unsigned long long cpu0 = read_cpu_total();
+    dbg_mark("cpu0");
 
     DIR *d = opendir("/proc");
     if (!d) { snprintf(resp, resp_size, "{\"error\":\"cannot open proc\"}"); return 500; }
@@ -327,6 +335,7 @@ static int ep_list(const xwplug_req_t *req, char *resp, int resp_size)
         count++;
     }
     closedir(d);
+    dbg_mark("scan_done");
 
     /* 短间隔二次采样, 计算瞬时 CPU%(相对全机总 jiffies) 与运行时长 */
     usleep(120000);
@@ -345,6 +354,7 @@ static int ep_list(const xwplug_req_t *req, char *resp, int resp_size)
         }
     }
     qsort(g_procs, count, sizeof(g_procs[0]), cmp_pid);
+    dbg_mark("sampled");
 
     long mem_total = 0, mem_free = 0, mem_avail = 0, sunreclaim = 0, slab = 0;
     parse_meminfo(&mem_total, &mem_free, &mem_avail, &sunreclaim, &slab);
@@ -355,15 +365,19 @@ static int ep_list(const xwplug_req_t *req, char *resp, int resp_size)
     }
 
     int pos = 0;
+    int load1_100 = (int)(read_load1() * 100.0 + 0.5);
+    if (load1_100 < 0) load1_100 = 0;
     APPEND_PRINTF(resp, pos, resp_size,
         "{\"summary\":{"
         "\"mem_total_kb\":%ld,\"mem_free_kb\":%ld,\"mem_avail_kb\":%ld,"
         "\"sunreclaim_kb\":%ld,\"slab_kb\":%ld,\"tcp_slab_kb\":%d,"
-        "\"close_wait\":%d,\"total_fd\":%d,\"load1\":%.2f,\"uptime_s\":%.0f,"
+        "\"close_wait\":%d,\"total_fd\":%d,\"load1\":%d.%02d,\"uptime_s\":%d,"
         "\"process_count\":%d,\"zombie_count\":%d},"
         "\"processes\":[",
         mem_total, mem_free, mem_avail, sunreclaim, slab, read_tcp_slab_kb(),
-        count_close_wait(), total_fd, read_load1(), uptime1, count, zombie);
+        count_close_wait(), total_fd, load1_100 / 100, load1_100 % 100, (int)uptime1,
+        count, zombie);
+    dbg_mark("head_done");
 
     for (int i = 0; i < count; i++) {
         proc_entry_t *p = &g_procs[i];
@@ -372,17 +386,22 @@ static int ep_list(const xwplug_req_t *req, char *resp, int resp_size)
         json_escape(p->cmd, ecmd, sizeof(ecmd));
         json_escape(p->category, ecat, sizeof(ecat));
         json_escape(p->desc, edesc, sizeof(edesc));
+        int cpu10 = (int)(p->cpu * 10.0 + 0.5);
+        if (cpu10 < 0) cpu10 = 0;
+        if (cpu10 > 1000) cpu10 = 1000;
         APPEND_PRINTF(resp, pos, resp_size, "%s", i ? "," : "");
         APPEND_PRINTF(resp, pos, resp_size,
             "{\"name\":\"%s\",\"pid\":%d,\"ppid\":%d,\"state\":\"%c\","
-            "\"cpu\":%.1f,\"rss\":%d,\"threads\":%d,\"fd\":%d,\"etime_s\":%d,"
+            "\"cpu\":%d.%d,\"rss\":%d,\"threads\":%d,\"fd\":%d,\"etime_s\":%d,"
             "\"cmdline\":\"%s\",\"key\":%s,\"running\":true,"
             "\"category\":\"%s\",\"desc\":\"%s\"}",
-            ename, p->pid, p->ppid, p->state, p->cpu, p->rss, p->threads, p->fd,
-            p->etime_s, ecmd, p->key ? "true" : "false", ecat, edesc);
+            ename, p->pid, p->ppid, p->state, cpu10 / 10, cpu10 % 10,
+            p->rss, p->threads, p->fd, p->etime_s, ecmd,
+            p->key ? "true" : "false", ecat, edesc);
         if (pos >= resp_size - 512) break; /* 留出闭合括号空间, 防破坏 JSON */
     }
     APPEND_PRINTF(resp, pos, resp_size, "]}");
+    dbg_mark("done");
     return 200;
 }
 
