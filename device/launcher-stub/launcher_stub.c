@@ -2456,44 +2456,28 @@ static void standby_reload_if_changed(void)
 /* T5.26: 休眠界面复用既有函数的前向声明 */
 static void settings_dim_region(int y0, int y1, int a);
 static void dash_blend_px(int x, int y, uint16_t c, int a);
+static void dash_blit_rgba(const uint8_t *rgba, int w, int h, int ox, int oy);
 static void dash_text_center(int center_x, int y, const char *s, uint16_t color, int shadow);
 
-/* 抗锯齿时钟（复用 dash_assets.h 48x68 预渲染数字，1.25x 双线性放大，零新增资源）
- * T5.28: 收紧字号与冒号间距（数字 60px 推进、冒号 18px），让 24 小时格式更连贯紧凑。 */
+/* T5.50: 屏保大时钟使用 dash_assets.h 原生 60x85 预渲染字形 1:1 直绘，
+ * 取代原 48x68 位图 1.25x 双线性放大（放大插值会把白色主体与深蓝阴影混出彩边/毛边）。
+ * 保持 T5.28 的紧凑推进：数字 60px、冒号 30px。 */
 static void saver_clock_draw(int cx, int y, const char *s)
 {
     static const char keys[] = "0123456789:";
-    const int DW = DASH_DIGIT_CW * 5 / 4; /* 60 */
-    const int DH = DASH_DIGIT_CH * 5 / 4; /* 85 */
+    const int DW = DASH_SAVER_DIGIT_CW; /* 60 */
+    const int DH = DASH_SAVER_DIGIT_CH; /* 85 */
     int adv[16], total = 0, n = 0;
     for (; s[n] && n < 16; n++) { adv[n] = (s[n] == ':') ? 30 : DW; total += adv[n]; }
     int x = cx - total / 2;
     for (int i = 0; i < n; i++) {
         const char *p = strchr(keys, s[i]);
         int k = p ? (int)(p - keys) : 0;
-        const uint8_t *g = g_dash_digit_atlas + (size_t)k * DASH_DIGIT_CW * DASH_DIGIT_CH * 3;
-        /* 冒号字形占满 60px 格子但墨迹居中，左移 (DW-adv)/2 使其精确落在窄推进槽中央，
-         * 否则冒号会紧贴右侧分钟数字 */
+        const uint8_t *g = g_dash_saver_digit_atlas +
+                           (size_t)k * DASH_SAVER_DIGIT_CW * DASH_SAVER_DIGIT_CH * 3;
+        /* 冒号字形占满 60px 格子但墨迹居中，左移 (DW-adv)/2 使其精确落在窄推进槽中央 */
         int ox = (adv[i] < DW) ? (x - (DW - adv[i]) / 2) : x;
-        for (int dy = 0; dy < DH; dy++) {
-            int sy = dy * 4 / 5, fy = (dy * 4) % 5;
-            int sy1 = sy + 1 < DASH_DIGIT_CH ? sy + 1 : sy;
-            for (int dx = 0; dx < DW; dx++) {
-                int sx = dx * 4 / 5, fx = (dx * 4) % 5;
-                int sx1 = sx + 1 < DASH_DIGIT_CW ? sx + 1 : sx;
-                const uint8_t *q00 = g + ((size_t)sy  * DASH_DIGIT_CW + sx ) * 3;
-                const uint8_t *q10 = g + ((size_t)sy  * DASH_DIGIT_CW + sx1) * 3;
-                const uint8_t *q01 = g + ((size_t)sy1 * DASH_DIGIT_CW + sx ) * 3;
-                const uint8_t *q11 = g + ((size_t)sy1 * DASH_DIGIT_CW + sx1) * 3;
-                int w00 = (5 - fx) * (5 - fy), w10 = fx * (5 - fy);
-                int w01 = (5 - fx) * fy,       w11 = fx * fy;
-                int a = (q00[2] * w00 + q10[2] * w10 + q01[2] * w01 + q11[2] * w11) / 25;
-                if (!a) continue;
-                int r = (q00[0] * w00 + q10[0] * w10 + q01[0] * w01 + q11[0] * w11) / 25;
-                int gg = (q00[1] * w00 + q10[1] * w10 + q01[1] * w01 + q11[1] * w11) / 25;
-                dash_blend_px(ox + dx, y + dy, (uint16_t)(r | (gg << 8)), a);
-            }
-        }
+        dash_blit_rgba(g, DW, DH, ox, y);
         x += adv[i];
     }
 }

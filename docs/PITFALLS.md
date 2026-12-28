@@ -418,7 +418,7 @@ struct input_event { struct { long tv_sec; long tv_usec; } time;
 - **踩坑**：① `scripts/gen_dash_assets.py` 的 `TITLE_CHARS` 与 `SMALL_CP` 是**两套独立字库**——弹窗标题走 `dash_title_text`（`TITLE_CHARS`），补了 `SMALL_CP` 后顶栏「关于本机」仍整串空白，必须补 `TITLE_CHARS`；② 原 `SMALL_CP` 缺「屏」「幕」「启」，导致旧版「屏幕亮度」实际只显示「亮度」、夜间开关副标题「开启」缺字，本次一并补齐；③ 新增子页状态须同时接入 draw/tap/`settings_tick`/`owner_is_active()` 四处，否则会与充电动画或按键活动打架；④ `settings_section(y)` 标签占 `y-2..y+22`，卡片 y 需 ≥ `y+22` 才不重叠，最终取 `section y = 卡片 y - 22`。
 - **验收**：CI 52203670001 绿；真机触摸注入点击「夜间熄灯」卡，`led_night` 0→1、`night_mode` false→true 且持久配置同步；点击「关于本机」卡弹出完整版本 `2.3.54-dev.733+03bf84d.dirty` / `4.1.6-dev.600+3412aab`，双页 framebuffer 截图确认无超框、点按返回正常；launcher PID 213 连续、三路 ERROR、两份日志 0 行。
 
-### 4.31 T5.49 英文/数字小字模糊与边缘粗糙：去除 ASCII 1px 描边 + 8x 超采样 ✅（2026-12-28，launcher 2.3.54-dev.736+<sha>）
+### 4.31 T5.49 英文/数字小字模糊与边缘粗糙：去除 ASCII 1px 描边 + 8x 超采样 ✅（2026-12-28，launcher 2.3.54-dev.737+b764d87.dirty）
 - **用户反馈**：「个人觉得英文和数字的显示很模糊，边缘很粗糙，能否优化一下」——设置页 `WIFI 6-801`、`IP 192.168.8.116 2.4G`、`20 / 40`、`OFF` 与「关于本机」版本串（`launcher 2.3.54-dev.735+0a6674c.dirty` 等）笔画粘连发糊，尤以小字为甚；中文与 dashboard 48x68 大时钟则清晰。
 - **根因**：`scripts/gen_dash_assets.py` 的 `make_font()` 对 ASCII 统一加 `stroke_width = SS`（4x 超采样下即 **1 逻辑像素描边**），且使用圆头粗重的 `SFNSRounded.ttf`，16pt 在 18x20、12pt 在 12x14 格子里加粗后笔画互相粘连；`'.'` 还被单独画成 4px 直径圆点，advance 仅 4px，与数字贴死。而 `dash_blit_tint()` 的 alpha 混合本身是正确的抗锯齿，问题在**字库生成阶段已把笔画糊死**，非设备端混合 bug。
 - **落地**：
@@ -426,6 +426,13 @@ struct input_event { struct { long tv_sec; long tv_usec; } time;
   2. 超采样 `SS` 4→8；`pack_alpha()` 增加 `crisp_alpha()` 轻度收敛低 alpha 灰边（`a<=8→0`、其余 `(a-8)*255/235`），让 RGB565 屏上边缘更利落而不产生硬锯齿。
   3. `'.'` 直接用字体渲染并按数字底对齐（`digit_bot - bbox[3]`），不再手绘大圆点；`glyph_metrics()` ASCII 左对齐 `x_left=0`、advance = 字宽 + 2px（上限 `w-1`），避免右侧裁切。
 - **验证方法**：从新旧 `dash_assets.h` 提取 `g_dash_small_font`/`g_dash_tiny_font` + advance 表，按设备 `dash_blit_tint` 的 alpha 混合公式在浅色卡片上模拟渲染对比；`WIFI 6-801` 宽度 130→108px、`launcher 2.3.54-dev.735+0a6674c.dirty` 484→386px，英文更清爽且不会超框。
+
+### 4.32 T5.50 休眠屏保时钟模糊：原生 60×85 数字字形取代 1.25× 双线性放大 ✅（2026-12-28，launcher 2.3.54-dev.738+<sha>）
+- **用户反馈**：「休眠面板上时钟显示也很模糊，请优化一下」——屏保 `21:18` 边缘出现明显红/绿/蓝彩边与锯齿，而 dashboard 48×68 大时钟 `09:55` 清晰。
+- **根因**：`saver_clock_draw()` 为沿用 T5.28 的 60px 紧凑推进，把 `g_dash_digit_atlas`（48×68）做 **1.25× 双线性放大**到 60×85，并对 RGB565 颜色与 alpha 逐像素重新插值。位图放大后白主体与深蓝阴影在亚像素边缘混合，再经 RGB565 量化即产生彩色毛边与二次模糊；dashboard 用 1:1 直绘故无此问题。
+- **修复**：`scripts/gen_dash_assets.py` 重构 `make_digit_atlas(w,h,pt,stroke,sx,sy)`，新增 `g_dash_saver_digit_atlas`（60×85、70pt、8× 超采样 + LANCZOS，与 dashboard 同风格），`saver_clock_draw()` 改为 `dash_blit_rgba()` 1:1 直绘，保留数字 60px / 冒号 30px 推进与冒号居中偏移。字库 +168KB（`/var/upgrade` 6.4MB 可用，影响可忽略）。
+- **原则**：预渲染位图切忌非整数倍软件插值放大；需要更大字号时直接以目标像素尺寸重新超采样生成，1:1 输出。
+- **验证方法**：从新旧 `dash_assets.h` 提取数字图集，按设备 `dash_blend_px` 混合公式在深色背景上模拟 `21:18`，旧版边缘可见红绿彩边与阶梯，新版边缘平滑、阴影柔和；真机进入屏保抓帧确认。
 
 ---
 

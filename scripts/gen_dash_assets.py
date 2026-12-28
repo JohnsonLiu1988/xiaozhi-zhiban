@@ -15,6 +15,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, "device", "launcher-stub", "dash_assets.h")
 SS = 8
 DW, DH = 48, 68
+SDW, SDH = 60, 85  # T5.50: 屏保大时钟原生尺寸（取代 1.25x 双线性放大）
 ICON_SZ = 72
 FONT_ROUND = "/System/Library/Fonts/SFNSRounded.ttf"
 FONT_ASCII = "/System/Library/Fonts/SFNS.ttf"
@@ -86,25 +87,32 @@ def emit_array(f, name, raw):
     f.write("};\n\n")
 
 
-def make_digits():
-    font = ImageFont.truetype(FONT_ROUND, 56 * SS)
+def make_digit_atlas(w, h, pt, stroke, sx, sy):
+    """大时钟数字 RGBA 字形：8x 超采样 + LANCZOS + 柔和深蓝阴影 + 白色主体。"""
+    font = ImageFont.truetype(FONT_ROUND, pt * SS)
     atlas = bytearray()
     for ch in CHARS:
-        layer = Image.new("RGBA", (DW * SS, DH * SS), (0, 0, 0, 0))
+        layer = Image.new("RGBA", (w * SS, h * SS), (0, 0, 0, 0))
         d = ImageDraw.Draw(layer)
-        bbox = d.textbbox((0, 0), ch, font=font, stroke_width=3 * SS)
+        bbox = d.textbbox((0, 0), ch, font=font, stroke_width=stroke * SS)
         tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
-        x = (DW * SS - tw) // 2 - bbox[0]
-        y = (DH * SS - th) // 2 - bbox[1]
-        # 柔和深蓝阴影
-        d.text((x + 2 * SS, y + 3 * SS), ch, font=font,
-               fill=(0, 45, 90, 150), stroke_width=3 * SS, stroke_fill=(0, 45, 90, 150))
-        # 白色主体
+        x = (w * SS - tw) // 2 - bbox[0]
+        y = (h * SS - th) // 2 - bbox[1]
+        d.text((x + sx * SS, y + sy * SS), ch, font=font,
+               fill=(0, 45, 90, 150), stroke_width=stroke * SS, stroke_fill=(0, 45, 90, 150))
         d.text((x, y), ch, font=font,
-               fill=(255, 255, 255, 255), stroke_width=3 * SS, stroke_fill=(255, 255, 255, 255))
-        small = layer.resize((DW, DH), Image.Resampling.LANCZOS)
-        atlas.extend(pack_rgba(small))
+               fill=(255, 255, 255, 255), stroke_width=stroke * SS, stroke_fill=(255, 255, 255, 255))
+        atlas.extend(pack_rgba(layer.resize((w, h), Image.Resampling.LANCZOS)))
     return bytes(atlas)
+
+
+def make_digits():
+    return make_digit_atlas(DW, DH, 56, 3, 2, 3)
+
+
+def make_saver_digits():
+    """T5.50: 屏保 60x85 原生字形，1:1 直绘，消除 48x68 1.25x 放大插值彩边。"""
+    return make_digit_atlas(SDW, SDH, 70, 3, 3, 4)
 
 
 def make_icon(kind, dark=False, size=ICON_SZ):
@@ -344,6 +352,7 @@ def make_title():
 
 def main():
     digits = make_digits()
+    saver_digits = make_saver_digits()
     lit = make_icon("lit")
     word = make_icon("word")
     lit_dark = make_icon("lit", dark=True)
@@ -364,6 +373,8 @@ def main():
         f.write("#ifndef DASH_ASSETS_H\n#define DASH_ASSETS_H\n\n")
         f.write("#define DASH_DIGIT_CW %d\n#define DASH_DIGIT_CH %d\n#define DASH_DIGIT_N %d\n"
                 % (DW, DH, len(CHARS)))
+        f.write("#define DASH_SAVER_DIGIT_CW %d\n#define DASH_SAVER_DIGIT_CH %d\n"
+                % (SDW, SDH))
         f.write("#define DASH_ICON_SZ %d\n" % ICON_SZ)
         f.write("#define DASH_SET_ICON_SZ %d\n#define DASH_SET_ICON_N %d\n" %
                 (SET_ICON_SZ, len(SET_ICON_KINDS)))
@@ -375,6 +386,7 @@ def main():
         f.write("#define DASH_BIG_W %d\n#define DASH_BIG_H %d\n#define DASH_BIG_N %d\n\n" %
                 (BW, BH, len(BIG_CP)))
         emit_array(f, "g_dash_digit_atlas", digits)
+        emit_array(f, "g_dash_saver_digit_atlas", saver_digits)
         emit_array(f, "g_dash_icon_lit", lit)
         emit_array(f, "g_dash_icon_word", word)
         emit_array(f, "g_dash_icon_lit_dark", lit_dark)
@@ -407,9 +419,10 @@ def main():
     icons = (len(lit) + len(word) + len(lit_dark) + len(word_dark) +
              sum(len(x) for x in set_icons) +
              len(lit48) + len(word48) + len(lit48_dark) + len(word48_dark) + len(gear) + len(battery))
-    print("dash_assets.h: digits=%d icons=%d title=%d small=%d(%d glyphs) tiny=%d big=%d total=%d bytes" %
-          (len(digits), icons, len(title), len(small), len(SMALL_CP), len(tiny), len(big),
-           len(digits) + icons + len(title) + len(small) + len(tiny) + len(big)))
+    print("dash_assets.h: digits=%d saver=%d icons=%d title=%d small=%d(%d glyphs) tiny=%d big=%d total=%d bytes" %
+          (len(digits), len(saver_digits), icons, len(title), len(small), len(SMALL_CP),
+           len(tiny), len(big),
+           len(digits) + len(saver_digits) + icons + len(title) + len(small) + len(tiny) + len(big)))
     return 0
 
 
