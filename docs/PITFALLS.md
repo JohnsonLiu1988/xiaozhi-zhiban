@@ -511,6 +511,16 @@ struct input_event { struct { long tv_sec; long tv_usec; } time;
 - **踩坑**：首版把覆盖率写成逐行标量 `cov`，导致整块田字格被填成灰色/红色矩形；改为逐像素 `cov[200]` + 子行 `hit[200]` 后正常。定点坐标 `(y*4+sub)*255+127` 与 `pts_y*200*4` 同源，勿退回整数量化坐标。
 - **验收**：CI 52261331054 绿，单测 8/8 + 静态护栏通过；热更 `2.3.54-dev.822+451ac5d`，PID 213 连续、`hot_update:true`；`/dev/fb0` 真机抓取「天」与 15 笔「影」的灰底稿及动态笔顺完成态：斜边阶梯消失、笔画交叉无加深、红笔完全覆盖灰底稿且无灰边；三路日志仍 ERROR，`launcher_stub.log`/`xiaozhi.log` 0 行，`/tmp` 余 27.1MB，`/mnt/udisk` 22%。
 
+### 4.42 T5.57 识字字库表汉字：纠正 16px 点阵误判 + 26x26 同源楷体抗锯齿 ✅（2026-12-28，launcher 2.3.54-dev.826+52f88d4）
+- **用户反馈**：「识字应用中的字库表中显示的汉字可以优化吗？」
+- **纠正 §4.41 的误判**：§4.41 曾认为字库表 24px 汉字走 `gb2312_24.bin` 1bit 点阵并据此判定「网格不换字体」。复核代码发现 `lit_lib_draw()` 调用的是 `fb_subtitle(..., 24, e.hanzi)`，而 `fb_subtitle()` 内部走 `gb_lookup()`（主字库固定 `gb_ensure(16)`），即网格汉字实际是 **16×16 1bit 硬边点阵**（`gb2312_16.bin`），`px=24` 只影响推进宽度与坐标；CI 自 T5.35 起已停止打包 `gb2312_24.bin`，设备 `/mnt/udisk/zhiban/background/` 也没有该文件。因此格子里的字偏小、偏左上、锯齿明显，与周围已抗锯齿的拼音/状态行/分页栏反差很大。
+- **对比实测**：并排比较当前 16px GBF16、24px GBF2 点阵、Hiragino W6 24×26、以及田字格 `glyphs.bin` 200×200 楷体 BOX 降采样到 26×26 + 3×3 膨胀混合 0.35/0.55 + gamma 0.78。UKai 加粗 0.35 笔画浓度与 Hiragino W6 接近、楷体同源、复杂字（影/森/学）不粘连；0.55 过粗略糊。
+- **落地**：
+  1. 新增 `device/launcher-stub/gen_lit_lib_font.py`：从 `data/glyphs.bin`（与田字格 200px 大字同源 Arphic UKai 轮廓）降采样生成 `lit_lib_aa.bin`（GBFA、26×26、299 去重汉字按 cp 升序、204,540B ≈ 200KB），不增加全字集体积。
+  2. `launcher_stub.c`：`g_aa[3]` 新增 `AA_LIT=2`（26×26），`aa_ensure_all()` 预热；`lit_lib_draw()` 取 `e.hanzi` 的 codepoint 走 `aa_lookup(AA_LIT, cp)` + `dash_blit_tint` 居中绘制于 `gx+16, gy+2`（26px 占 gy+2..gy+27，与 gy+30 起的拼音留 2px 间隙），字库缺失回退原 `fb_subtitle`。
+  3. `.github/workflows/build-sync.yml`：`lit_lib_aa.bin` 纳入拷贝、artifact 与 `SOURCE_MD5`。
+- **验收**：CI 52262743906 绿，静态验证 23 PASS / 0 FAIL；MD5 设备端一致（`793d012e7647fd0ae0c681545bc7f94d`）；热更 `2.3.54-dev.826+52f88d4`，PID 213 连续、`hot_update:true`；真机抓图 `docs/screenshots/T5.57-lit-lib-aa.png` 对比 `T5.18-lib-light.png`：汉字更大更饱满、边缘平滑、格内居中、与田字格字形风格一致，无重叠或溢出；三路日志仍 ERROR，`launcher_stub.log`/`xiaozhi.log` 0 行，`/tmp` 余 27.1MB，`/mnt/udisk` 22%。
+
 ---
 
 ## 附：本次音量键修复的教训一句话版
