@@ -6389,8 +6389,11 @@ static void lit_poly_accum(const uint8_t *pts, int n)
     if (n < 3) return;
     int xs[256];
     for (int y = 0; y < 200; y++) {
-        uint8_t cov = 0;
+        uint8_t cov[200];
+        memset(cov, 0, sizeof(cov));
         for (int sub = 0; sub < LIT_AA_SS; sub++) {
+            uint8_t hit[200];
+            memset(hit, 0, sizeof(hit));
             /* 子行中心用定点坐标 (0..200*4*255)，避免量化坐标取整造成纵向重复采样 */
             int sy = (y * LIT_AA_SS + sub) * 255 + 127;
             int cnt = 0;
@@ -6413,18 +6416,17 @@ static void lit_poly_accum(const uint8_t *pts, int n)
                 if (x1 < 0 || x0 >= 200 * LIT_AA_SS) continue;
                 if (x0 < 0) x0 = 0;
                 if (x1 > 200 * LIT_AA_SS) x1 = 200 * LIT_AA_SS;
-                for (int x = x0; x < x1; x++) {
-                    uint8_t v = cov + 64; /* 1/4 子行覆盖；4 子行全中 = 256 -> 255 */
-                    if (v > 255) v = 255;
-                    if (v > cov) cov = v;
-                }
+                for (int x = x0; x < x1; x++) hit[x >> 2]++;
+            }
+            /* 4x4 共 16 子像素，每子像素 16 alpha；满覆盖 256 -> 255 */
+            for (int x = 0; x < 200; x++) {
+                int v = cov[x] + hit[x] * 16;
+                cov[x] = v > 255 ? 255 : (uint8_t)v;
             }
         }
-        if (cov) {
-            uint8_t *row = g_lit_cov + y * 200;
-            for (int x = 0; x < 200; x++)
-                if (cov > row[x]) row[x] = cov;
-        }
+        uint8_t *row = g_lit_cov + y * 200;
+        for (int x = 0; x < 200; x++)
+            if (cov[x] > row[x]) row[x] = cov[x];
     }
 }
 
