@@ -799,8 +799,8 @@ def _api_diagnostic_bundle(handler, xwebd, body, query):
         f"sair:     {sair_ver}",
         "",
         "--- 资源摘要 (/proc) ---",
-        f"MemTotal={summary.get('mem_total_kb')}KB  MemFree={summary.get('mem_free_kb')}KB  "
-        f"MemAvailable={summary.get('mem_avail_kb')}KB",
+        f"MemTotal={summary.get('mem_total_kb')}KB  MemFree={summary.get('mem_free_kb')}KB"
+        + (f"  MemAvailable={summary.get('mem_avail_kb')}KB" if summary.get('mem_avail_kb') else ""),
         f"SUnreclaim={summary.get('sunreclaim_kb')}KB  Slab={summary.get('slab_kb')}KB  "
         f"TCP slab={summary.get('tcp_slab_kb')}KB",
         f"CLOSE_WAIT={summary.get('close_wait')}  总fd={summary.get('total_fd')}  "
