@@ -332,6 +332,9 @@ static int ep_list(const xwplug_req_t *req, char *resp, int resp_size)
             snprintf(p->category, sizeof(p->category), "%s", info->category);
             snprintf(p->desc, sizeof(p->desc), "%s", info->desc);
         }
+        char mark[32];
+        snprintf(mark, sizeof(mark), "pid=%d", p->pid);
+        dbg_mark(mark);
         count++;
     }
     closedir(d);
