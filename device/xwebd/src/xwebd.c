@@ -15,6 +15,7 @@
  */
 #include "xwebd_config.h"
 #include "plugin_gateway.h"
+#include "evidence_paths.h"
 #include "zb_log_paths.h"
 #include "zb_log_level.h"
 
@@ -502,7 +503,10 @@ static int url_decode(const char *src, char *dst, int dst_size) {
     return i;
 }
 
-static int validate_path(const char *raw_path, char *resolved, size_t resolved_size) {
+/* 路径校验: URL解码 + ".."拒绝 + realpath 收敛 + 证据白名单。
+ * writable 非 NULL 时输出是否可写（只读证据根/只读快照文件为 0）。
+ * 下载/浏览传 NULL 即可覆盖只读证据目录；上传/删除/部署必须检查 writable==1。 */
+static int validate_path(const char *raw_path, char *resolved, size_t resolved_size, int *writable) {
     char decoded[PATH_MAX];
     url_decode(raw_path, decoded, sizeof(decoded));
 
@@ -518,10 +522,7 @@ static int validate_path(const char *raw_path, char *resolved, size_t resolved_s
         resolved[resolved_size - 1] = '\0';
     }
 
-    if (strncmp(resolved, XWEBD_BASE_DIR, XWEBD_BASE_DIR_LEN) != 0) return -1;
-    char next_char = resolved[XWEBD_BASE_DIR_LEN];
-    if (next_char != '/' && next_char != '\0') return -1;
-
+    if (!evidence_check(resolved, writable, NULL)) return -1;
     return 0;
 }
 
@@ -1746,7 +1747,7 @@ static int handle_download_file(int fd, const char *body, const char *query) {
     }
 
     char resolved[PATH_MAX];
-    if (validate_path(path_val, resolved, sizeof(resolved)) != 0)
+    if (validate_path(path_val, resolved, sizeof(resolved), NULL) != 0)
         return send_error(fd, 400, "Invalid or unsafe path");
 
     struct stat st;
@@ -1954,8 +1955,9 @@ static int handle_post_assistant_deploy(int fd, const char *body, const char *qu
         char path_val[PATH_MAX] = "";
         if (parse_json_str(body, "path", path_val, sizeof(path_val)) == 0 && path_val[0]) {
             char resolved[PATH_MAX];
-            if (validate_path(path_val, resolved, sizeof(resolved)) != 0)
-                return send_error(fd, 400, "Invalid path");
+            int writable = 0;
+            if (validate_path(path_val, resolved, sizeof(resolved), &writable) != 0 || !writable)
+                return send_error(fd, 400, "Invalid or read-only path");
             strncpy(sair_new_path, resolved, sizeof(sair_new_path) - 1);
         }
     }
@@ -2308,8 +2310,9 @@ static int launcher_upgrade_common(int fd, const char *body, int default_hot) {
     char path_val[PATH_MAX] = "";
     if (body && *body && parse_json_str(body, "path", path_val, sizeof(path_val)) == 0 && path_val[0]) {
         char resolved[PATH_MAX];
-        if (validate_path(path_val, resolved, sizeof(resolved)) != 0)
-            return send_error(fd, 400, "Invalid path");
+        int writable = 0;
+        if (validate_path(path_val, resolved, sizeof(resolved), &writable) != 0 || !writable)
+            return send_error(fd, 400, "Invalid or read-only path");
         snprintf(src_path, sizeof(src_path), "%s", resolved);
     }
 
@@ -2572,9 +2575,10 @@ static void do_upload_child(int client_fd, const char *boundary, int content_len
     snprintf(final_path, sizeof(final_path), "%s/%s", XWEBD_BASE_DIR, filename);
 
     char resolved[PATH_MAX];
-    if (validate_path(final_path, resolved, sizeof(resolved)) != 0) {
+    int writable = 0;
+    if (validate_path(final_path, resolved, sizeof(resolved), &writable) != 0 || !writable) {
         remove(tmp_path);
-        send_error(client_fd, 400, "Invalid destination path");
+        send_error(client_fd, 400, "Invalid or read-only destination path");
         _exit(1);
     }
 
@@ -2634,9 +2638,10 @@ static void do_upload_raw_child(int client_fd, const char *filename, int content
     snprintf(final_path, sizeof(final_path), "%s/%s", XWEBD_BASE_DIR, filename);
 
     char resolved[PATH_MAX];
-    if (validate_path(final_path, resolved, sizeof(resolved)) != 0) {
+    int writable = 0;
+    if (validate_path(final_path, resolved, sizeof(resolved), &writable) != 0 || !writable) {
         remove(tmp_path);
-        send_error(client_fd, 400, "Invalid destination path");
+        send_error(client_fd, 400, "Invalid or read-only destination path");
         _exit(1);
     }
 
@@ -2861,8 +2866,9 @@ static int handle_request(int client_fd) {
         return xwplug_forward(client_fd, "GET", "files/cleanup", query, NULL, 0);
     if (strcmp(method, "GET") == 0 && strcmp(path, "/api/processes") == 0)
         return xwplug_forward(client_fd, "GET", "procs/list", query, NULL, 0);
+    /* 进程管理只读化(T5.56): 不再转发启停命令, 也不再调用 killall/system */
     if (strcmp(method, "POST") == 0 && strcmp(path, "/api/processes/control") == 0)
-        return xwplug_forward(client_fd, "POST", "procs/control", query, body, body_received);
+        return send_error(client_fd, 403, "Process control removed (read-only diagnostics)");
     if (strcmp(method, "GET") == 0 && strcmp(path, "/api/usb/mode") == 0)
         return xwplug_forward(client_fd, "GET", "usb/mode", query, NULL, 0);
     if (strcmp(method, "POST") == 0 && strcmp(path, "/api/usb/mode") == 0)

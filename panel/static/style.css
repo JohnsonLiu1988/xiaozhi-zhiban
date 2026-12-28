@@ -682,6 +682,49 @@ body {
 .file-nav-link:hover { text-decoration: underline; }
 .file-nav-sep { color: var(--text-muted); }
 .file-nav-dim { cursor: default; opacity: 0.5; }
+.file-ro-badge {
+  margin-left: auto;
+  font-size: 10px;
+  padding: 2px 7px;
+  border-radius: 4px;
+  background: rgba(245,158,11,0.14);
+  color: var(--warning);
+  white-space: nowrap;
+}
+
+.evidence-shortcuts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+.evidence-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 9px;
+  font-size: 12px;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  background: var(--bg-secondary);
+  color: var(--text-secondary);
+  cursor: pointer;
+  font-family: var(--font-sans);
+}
+.evidence-chip:hover { border-color: var(--border-hover); color: var(--text-primary); }
+.evidence-chip.active {
+  border-color: var(--border-focus);
+  background: rgba(50,240,140,0.08);
+  color: var(--accent);
+}
+.evidence-chip-tag {
+  font-size: 10px;
+  padding: 1px 4px;
+  border-radius: 3px;
+  background: rgba(255,255,255,0.06);
+  color: var(--text-muted);
+}
+.evidence-chip.active .evidence-chip-tag { color: var(--accent); }
 
 .file-table { width: 100%; border-collapse: collapse; font-size: 13px; }
 .file-table th {
@@ -1258,40 +1301,21 @@ body {
   background: rgba(229,192,123,0.15);
   color: #e5c07b;
 }
-.process-locked {
-  font-size: 10px;
+.process-state-on {
+  font-size: 11px;
+  color: var(--success);
+  white-space: nowrap;
+}
+.process-state-off {
+  font-size: 11px;
   color: var(--text-muted);
-  font-style: italic;
+  white-space: nowrap;
 }
 .process-stopped {
   opacity: 0.55;
 }
 .process-stopped .process-name {
   text-decoration: line-through;
-}
-.proc-filter-th {
-  white-space: nowrap;
-}
-.proc-filter-th span {
-  vertical-align: middle;
-  margin-right: 4px;
-}
-.proc-filter-select {
-  font-size: 11px;
-  padding: 2px 6px;
-  border: 1px solid var(--border-color);
-  border-radius: 4px;
-  background: var(--bg-input);
-  color: var(--text-primary);
-  font-family: var(--font-sans);
-  vertical-align: middle;
-  cursor: pointer;
-}
-.process-actions {
-  white-space: nowrap;
-}
-.process-actions .btn-xs {
-  margin-right: 3px;
 }
 .timeout-row {
   display: grid;

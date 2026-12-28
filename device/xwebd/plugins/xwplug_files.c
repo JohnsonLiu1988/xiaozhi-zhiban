@@ -1,18 +1,22 @@
 /**
  * @file xwplug_files.c
- * @brief 文件管理插件（《09 方案》B1, 首个功能迁移样板）
+ * @brief 文件浏览与排障证据台插件（《09 方案》B1，T5.56 打开只读证据目录）
  *
- * 端点(经 /api/plugin/files/<sub> 或旧路径 /api/files* 改写访问):
- *   GET  /list?path=/var/upgrade  -> 目录清单 JSON
- *   GET  /delete?path=...         -> 删除单个文件
- *   POST /batch-delete {"paths":[...]} -> 批量删除
- *   GET  /cleanup                 -> 清理垃圾文件
+ * 端点(经 /api/plugin/files/<sub> 或旧路径改写访问):
+ *   GET  /list?path=/mnt/udisk/zhiban/logs -> 目录清单 JSON(含 readonly 标记)
+ *   GET  /delete?path=...                  -> 删除单个文件(仅可写根)
+ *   POST /batch-delete {"paths":[...]}     -> 批量删除(仅可写根)
+ *   GET  /cleanup                          -> 清理升级目录临时文件
  *
- * download/upload(大文件流式)留 xwebd 核心内置, 不迁插件。
- * 安全: validate_path(路径逃逸防护)+is_protected_file(保护清单)与 xwebd 内置同源。
+ * 路径白名单与读写策略见 include/evidence_paths.h:
+ *   /var/upgrade         可读写(保护清单不变)
+ *   /mnt/udisk/zhiban    只读(运行日志/持久化数据)
+ *   /tmp                 只读(状态/心跳/命令)
+ * download/upload(大文件流式)留 xwebd 核心内置, 与此处共用同一白名单。
  */
 
 #include "xwplug_common.h"
+#include "evidence_paths.h"
 #include <sys/stat.h>
 #include <dirent.h>
 #include <limits.h>
@@ -62,8 +66,8 @@ static void url_decode(const char *src, char *dst, int dst_size)
     dst[o] = '\0';
 }
 
-/* 路径校验: 解码+..拒绝+realpath 收敛到 BASE_DIR 内 */
-static int validate_path(const char *raw_path, char *resolved, int resolved_size)
+/* 路径校验: 解码+..拒绝+realpath 收敛到允许根, 输出该路径是否可写 */
+static int validate_path(const char *raw_path, char *resolved, int resolved_size, int *writable)
 {
     char decoded[PATH_MAX];
     url_decode(raw_path, decoded, sizeof(decoded));
@@ -76,10 +80,7 @@ static int validate_path(const char *raw_path, char *resolved, int resolved_size
     } else {
         snprintf(resolved, resolved_size, "%s", real_resolved);
     }
-    if (strncmp(resolved, FILES_BASE_DIR, FILES_BASE_DIR_LEN) != 0) return -1;
-    char next_char = resolved[FILES_BASE_DIR_LEN];
-    if (next_char != '/' && next_char != '\0') return -1;
-    return 0;
+    return evidence_check(resolved, writable, NULL) ? 0 : -1;
 }
 
 static void json_escape(const char *src, char *dst, int dst_size)
@@ -114,15 +115,28 @@ static int query_get(const char *query, const char *key, char *out, int out_size
     return 0;
 }
 
+/* 校验路径在可写根且非受保护文件；返回 0=拒绝, 1=允许, -1=只读证据路径 */
+static int validate_writable(const char *raw_path, char *resolved, int resolved_size)
+{
+    int writable = 0;
+    if (validate_path(raw_path, resolved, resolved_size, &writable) != 0) return 0;
+    if (!writable) return -1;
+    if (is_in_list(k_protect, evidence_basename(resolved))) return 0;
+    return 1;
+}
+
 /* ---- 各端点 ---- */
 
 static int ep_list(const xwplug_req_t *req, char *resp, int resp_size)
 {
-    char path_val[PATH_MAX] = "";
+    char path_val[PATH_MAX] = FILES_BASE_DIR;
     query_get(req->query, "path", path_val, sizeof(path_val));
 
     char resolved[PATH_MAX];
-    if (validate_path(path_val, resolved, sizeof(resolved)) != 0) {
+    int writable = 0;
+    const char *label = "";
+    if (validate_path(path_val, resolved, sizeof(resolved), &writable) != 0 ||
+        evidence_check(resolved, NULL, &label) != 1) {
         snprintf(resp, resp_size, "{\"error\":\"Invalid or unsafe path\"}");
         return 400;
     }
@@ -133,11 +147,14 @@ static int ep_list(const xwplug_req_t *req, char *resp, int resp_size)
         return 404;
     }
 
-    char esc_path[PATH_MAX];
+    char esc_path[PATH_MAX], esc_label[128];
     json_escape(resolved, esc_path, sizeof(esc_path));
+    json_escape(label, esc_label, sizeof(esc_label));
 
     int len = 0;
-    APPEND_PRINTF(resp, len, resp_size, "{\"path\":\"%s\",\"files\":[", esc_path);
+    APPEND_PRINTF(resp, len, resp_size,
+        "{\"path\":\"%s\",\"readonly\":%s,\"label\":\"%s\",\"files\":[",
+        esc_path, writable ? "false" : "true", esc_label);
 
     struct dirent *ent;
     int first = 1;
@@ -148,15 +165,22 @@ static int ep_list(const xwplug_req_t *req, char *resp, int resp_size)
         snprintf(full_path, sizeof(full_path), "%s/%s", resolved, ent->d_name);
         struct stat st;
         if (stat(full_path, &st) != 0) continue;
+        /* 只展示普通文件与目录, 跳过 /tmp 下的 socket/fifo 等节点 */
+        if (!S_ISREG(st.st_mode) && !S_ISDIR(st.st_mode)) continue;
 
         if (!first) APPEND_PRINTF(resp, len, resp_size, ",");
         first = 0;
 
         char esc_name[512];
         json_escape(ent->d_name, esc_name, sizeof(esc_name));
+        int file_writable = 0;
+        evidence_check(full_path, &file_writable, NULL);
         APPEND_PRINTF(resp, len, resp_size,
-            "{\"name\":\"%s\",\"size\":%ld,\"is_dir\":%s,\"mtime\":%ld}",
-            esc_name, (long)st.st_size, S_ISDIR(st.st_mode) ? "true" : "false", (long)st.st_mtime);
+            "{\"name\":\"%s\",\"size\":%ld,\"is_dir\":%s,\"mtime\":%ld,"
+            "\"readonly\":%s,\"protected\":%s}",
+            esc_name, (long)st.st_size, S_ISDIR(st.st_mode) ? "true" : "false", (long)st.st_mtime,
+            file_writable ? "false" : "true",
+            is_in_list(k_protect, ent->d_name) ? "true" : "false");
 
         if (len >= resp_size - 256) break; /* 防溢出截断(与内置同策略) */
     }
@@ -171,14 +195,13 @@ static int ep_delete(const xwplug_req_t *req, char *resp, int resp_size)
     query_get(req->query, "path", path_val, sizeof(path_val));
 
     char resolved[PATH_MAX];
-    if (validate_path(path_val, resolved, sizeof(resolved)) != 0) {
-        snprintf(resp, resp_size, "{\"error\":\"Invalid or unsafe path\"}");
-        return 400;
+    int wc = validate_writable(path_val, resolved, sizeof(resolved));
+    if (wc == -1) {
+        snprintf(resp, resp_size, "{\"error\":\"Read-only evidence path\"}");
+        return 403;
     }
-    const char *fname = strrchr(resolved, '/');
-    fname = fname ? fname + 1 : resolved;
-    if (is_in_list(k_protect, fname)) {
-        snprintf(resp, resp_size, "{\"error\":\"Cannot delete protected file\"}");
+    if (wc == 0) {
+        snprintf(resp, resp_size, "{\"error\":\"Invalid, unsafe or protected path\"}");
         return 400;
     }
     if (remove(resolved) != 0) {
@@ -213,11 +236,8 @@ static int ep_batch_delete(const xwplug_req_t *req, char *resp, int resp_size)
         if (*p == '"') p++;
 
         char resolved[PATH_MAX];
-        if (validate_path(path_val, resolved, sizeof(resolved)) == 0) {
-            const char *fname = strrchr(resolved, '/');
-            fname = fname ? fname + 1 : resolved;
-            if (!is_in_list(k_protect, fname) && remove(resolved) == 0) deleted++;
-        }
+        if (validate_writable(path_val, resolved, sizeof(resolved)) == 1 &&
+            remove(resolved) == 0) deleted++;
     }
     snprintf(resp, resp_size, "{\"deleted\":%d}", deleted);
     return 200;
@@ -229,6 +249,7 @@ static int ep_cleanup(const xwplug_req_t *req, char *resp, int resp_size)
     long cleaned_bytes = 0;
     int cleaned_files = 0;
 
+    /* 仅清理可写的升级目录, 绝不触碰只读证据根 */
     DIR *dir = opendir(FILES_BASE_DIR);
     if (!dir) { snprintf(resp, resp_size, "{\"error\":\"Cannot open base directory\"}"); return 500; }
 
@@ -240,7 +261,7 @@ static int ep_cleanup(const xwplug_req_t *req, char *resp, int resp_size)
         snprintf(full_path, sizeof(full_path), "%s/%s", FILES_BASE_DIR, ent->d_name);
         struct stat st;
         if (stat(full_path, &st) != 0 || S_ISDIR(st.st_mode)) continue;
-        if (is_in_list(k_protect, ent->d_name)) continue;
+        if (is_in_list(k_protect, ent->d_name) || evidence_is_readonly_file(full_path)) continue;
 
         if (is_in_list(k_truncate, ent->d_name)) {
             long old_size = st.st_size;
