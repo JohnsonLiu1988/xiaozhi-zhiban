@@ -553,21 +553,36 @@ static const uint8_t *subf_lookup(uint32_t cp)
     return NULL;
 }
 
-/* ---- T5.54 抗锯齿中英点阵字库（GBFA, 18x20, 1B/px alpha, mmap 只读）----
- * 供查词页中文释义使用；8x 超采样 + LANCZOS 生成，与 dash_assets.h 的 18x20
- * 小字库同源。找不到或格式不符时回退 16px GBF16 点阵，保证旧设备可用。 */
-#define AA_W 18
-#define AA_H 20
-static uint8_t *g_aa = NULL;
-static size_t g_aa_size = 0;
-static void *g_aa_map = NULL;
-static size_t g_aa_map_size = 0;
-static uint32_t g_aa_count = 0, g_aa_index = 0, g_aa_bitmap = 0;
+/* ---- T5.54/T5.55 抗锯齿中英点阵字库（GBFA, 1B/px alpha, mmap 只读）----
+ * 两档全字集（7445 汉字 + ASCII 0x20-0x7E），8x 超采样生成，与 dash_assets.h 同源：
+ *   [0] 18x20 主小字 / 查词释义（gb2312_aa18.bin）
+ *   [1] 14x16 次级小字 / 拼音 / 提示行（gb2312_aa14.bin）
+ * 找不到或格式不符时回退内嵌字库 / 16px GBF16 点阵，保证旧设备可用。 */
+#define AA_N 2
+#define AA_MAIN 0
+#define AA_SUB  1
+#define AA_MAIN_W 18
+#define AA_MAIN_H 20
+#define AA_SUB_W  14
+#define AA_SUB_H  16
+struct aa_font {
+    const char *rel;
+    int w, h;
+    void *map; size_t map_size;
+    uint8_t *data; size_t size;
+    uint32_t count, index, bitmap;
+};
+static struct aa_font g_aa[AA_N] = {
+    { "background/gb2312_aa18.bin", AA_MAIN_W, AA_MAIN_H, 0 },
+    { "background/gb2312_aa14.bin", AA_SUB_W, AA_SUB_H, 0 },
+};
 
-static void aa_ensure(void)
+static void aa_ensure(int id)
 {
-    if (g_aa) return;
-    int fd = res_open("background/gb2312_aa18.bin");
+    if (id < 0 || id >= AA_N) return;
+    struct aa_font *f = &g_aa[id];
+    if (f->data) return;
+    int fd = res_open(f->rel);
     if (fd < 0) return;
     struct stat st;
     if (fstat(fd, &st) != 0 || st.st_size < 24) { close(fd); return; }
@@ -579,32 +594,40 @@ static void aa_ensure(void)
     if (memcmp(p, "GBFA", 4) != 0) { munmap(m, (size_t)st.st_size); return; }
     memcpy(&w, p + 20, 2);
     memcpy(&h, p + 22, 2);
-    if (w != AA_W || h != AA_H) { munmap(m, (size_t)st.st_size); return; }
-    g_aa_map = m; g_aa_map_size = (size_t)st.st_size;
-    g_aa = p; g_aa_size = (size_t)st.st_size;
-    memcpy(&g_aa_count, p + 8, 4);
-    memcpy(&g_aa_index, p + 12, 4);
-    memcpy(&g_aa_bitmap, p + 16, 4);
+    if (w != f->w || h != f->h) { munmap(m, (size_t)st.st_size); return; }
+    f->map = m; f->map_size = (size_t)st.st_size;
+    f->data = p; f->size = (size_t)st.st_size;
+    memcpy(&f->count, p + 8, 4);
+    memcpy(&f->index, p + 12, 4);
+    memcpy(&f->bitmap, p + 16, 4);
     LOG_D("aa font loaded %dx%d chars=%u size=%u", w, h,
-          (unsigned)g_aa_count, (unsigned)g_aa_size);
+          (unsigned)f->count, (unsigned)f->size);
 }
 
 /* 命中返回字形 alpha 起点；*adv=0 表示 ASCII 需按墨宽计算 */
-static const uint8_t *aa_lookup(uint32_t cp, int *adv)
+static const uint8_t *aa_lookup(int id, uint32_t cp, int *adv)
 {
-    if (!g_aa) return NULL;
-    uint32_t lo = 0, hi = g_aa_count;
-    const uint32_t glyph_bytes = AA_W * AA_H;
+    if (id < 0 || id >= AA_N) return NULL;
+    struct aa_font *f = &g_aa[id];
+    aa_ensure(id);
+    if (!f->data) return NULL;
+    uint32_t lo = 0, hi = f->count;
+    const uint32_t glyph_bytes = (uint32_t)(f->w * f->h);
     while (lo < hi) {
         uint32_t mid = (lo + hi) / 2;
-        uint8_t *e = g_aa + g_aa_index + mid * 8;
+        uint8_t *e = f->data + f->index + mid * 8;
         uint32_t u, off;
         memcpy(&u, e, 4);
         if (u == cp) {
             memcpy(&off, e + 4, 4);
-            if ((uint64_t)g_aa_bitmap + off + glyph_bytes > (uint64_t)g_aa_size) return NULL;
-            if (adv) *adv = (cp == ' ') ? 5 : ((cp < 128) ? 0 : AA_W);
-            return g_aa + g_aa_bitmap + off;
+            if ((uint64_t)f->bitmap + off + glyph_bytes > (uint64_t)f->size) return NULL;
+            if (adv) {
+                if (cp == ' ') *adv = (f->w == AA_MAIN_W) ? 5 : 3;
+                else if (cp == '.') *adv = (f->w == AA_MAIN_W) ? 4 : 3;
+                else if (cp < 128) *adv = 0;
+                else *adv = f->w;
+            }
+            return f->data + f->bitmap + off;
         }
         if (u < cp) lo = mid + 1;
         else hi = mid;
@@ -612,13 +635,19 @@ static const uint8_t *aa_lookup(uint32_t cp, int *adv)
     return NULL;
 }
 
-static int aa_ink_adv(const uint8_t *alpha)
+static int aa_ink_adv(const uint8_t *alpha, int w, int h)
 {
     int maxc = -1;
-    for (int y = 0; y < AA_H; y++)
-        for (int x = AA_W - 1; x > maxc; x--)
-            if (alpha[y * AA_W + x]) { maxc = x; break; }
+    for (int y = 0; y < h; y++)
+        for (int x = w - 1; x > maxc; x--)
+            if (alpha[y * w + x]) { maxc = x; break; }
     return maxc < 0 ? 4 : (maxc + 2);
+}
+
+static void aa_ensure_all(void)
+{
+    aa_ensure(AA_MAIN);
+    aa_ensure(AA_SUB);
 }
 
 /* ---- T5.12 独立 IPA 音标字库（GBF2，24px，/var/upgrade/background/ipa_24.bin）----
@@ -5615,9 +5644,9 @@ static void dash_blit_tint(const uint8_t *alpha, int w, int h, int ox, int oy, u
 static int word_def_draw(int x0, int y0, int max_w, int max_lines, uint16_t color, const char *s)
 {
     if (!g_fb || !s || !s[0]) return 0;
-    aa_ensure();
+    aa_ensure(AA_MAIN);
     int px = g_gb_px ? g_gb_px : 16;
-    int s_ascii = 2, line_h = AA_H + 2;
+    int s_ascii = 2, line_h = AA_MAIN_H + 2;
     int x = x0, y = y0, line = 1;
     const unsigned char *p = (const unsigned char *)s;
     while (*p) {
@@ -5627,15 +5656,15 @@ static int word_def_draw(int x0, int y0, int max_w, int max_lines, uint16_t colo
             line++; x = x0; y += line_h; continue;
         }
         int adv = (cp >= 0x80) ? (px + 2) : (6 * s_ascii + 1);
-        const uint8_t *g = aa_lookup(cp, &adv);
-        if (g && adv == 0) adv = aa_ink_adv(g);
-        if (g && adv > AA_W + 2) adv = AA_W + 2;
+        const uint8_t *g = aa_lookup(AA_MAIN, cp, &adv);
+        if (g && adv == 0) adv = aa_ink_adv(g, AA_MAIN_W, AA_MAIN_H);
+        if (g && adv > AA_MAIN_W + 2) adv = AA_MAIN_W + 2;
         if (x + adv > x0 + max_w) {
             if (line >= max_lines) break;
             line++; x = x0; y += line_h;
         }
         if (g) {
-            dash_blit_tint(g, AA_W, AA_H, x, y, color);
+            dash_blit_tint(g, AA_MAIN_W, AA_MAIN_H, x, y, color);
         } else if (cp < 0x80) {
             char tmp[2] = {(char)cp, 0};
             fb_ascii(x, y + 2, s_ascii, color, tmp);
@@ -6998,6 +7027,19 @@ static int dash_glyph_idx(uint32_t cp)
     return -1;
 }
 
+/* T5.55: 统一走 GBFA 全字集抗锯齿字库，内嵌字库仅作字库文件缺失时回退 */
+static int aa_adv_for(int id, uint32_t cp, const uint8_t *alpha)
+{
+    struct aa_font *f = &g_aa[id];
+    if (cp == ' ') return (f->w == AA_MAIN_W) ? 5 : 3;
+    if (cp == '.') return (f->w == AA_MAIN_W) ? 4 : 3;
+    if (cp < 128) {
+        int a = aa_ink_adv(alpha, f->w, f->h);
+        return a < 4 ? 4 : (a > f->w - 1 ? f->w - 1 : a);
+    }
+    return f->w;
+}
+
 /* 变宽排版：ASCII 按实际字形宽度推进，中文保持全宽；'.' 窄推进贴紧数字 */
 static int dash_text_width(const char *s)
 {
@@ -7005,7 +7047,10 @@ static int dash_text_width(const char *s)
     int w = 0;
     const unsigned char *p = (const unsigned char *)s;
     while (*p) {
-        int k = dash_glyph_idx(utf8_next(&p));
+        uint32_t cp = utf8_next(&p);
+        const uint8_t *g = aa_lookup(AA_MAIN, cp, NULL);
+        if (g) { w += aa_adv_for(AA_MAIN, cp, g); continue; }
+        int k = dash_glyph_idx(cp);
         w += k >= 0 ? g_dash_small_adv[k] : 10;
     }
     return w;
@@ -7017,13 +7062,22 @@ static void dash_text(int x, int y, const char *s, uint16_t color, int shadow)
     int cx = x;
     const unsigned char *p = (const unsigned char *)s;
     while (*p) {
-        int k = dash_glyph_idx(utf8_next(&p));
+        uint32_t cp = utf8_next(&p);
+        const uint8_t *g = aa_lookup(AA_MAIN, cp, NULL);
+        if (g) {
+            int adv = aa_adv_for(AA_MAIN, cp, g);
+            if (shadow) dash_blit_tint(g, AA_MAIN_W, AA_MAIN_H, cx + 1, y + 1, 0x014A);
+            dash_blit_tint(g, AA_MAIN_W, AA_MAIN_H, cx, y, color);
+            cx += adv;
+            continue;
+        }
+        int k = dash_glyph_idx(cp);
         int adv = 10;
         if (k >= 0) {
             adv = g_dash_small_adv[k];
-            const uint8_t *g = g_dash_small_font + (size_t)k * DASH_SMALL_W * DASH_SMALL_H;
-            if (shadow) dash_blit_tint(g, DASH_SMALL_W, DASH_SMALL_H, cx + 1, y + 1, 0x014A);
-            dash_blit_tint(g, DASH_SMALL_W, DASH_SMALL_H, cx, y, color);
+            const uint8_t *bg = g_dash_small_font + (size_t)k * DASH_SMALL_W * DASH_SMALL_H;
+            if (shadow) dash_blit_tint(bg, DASH_SMALL_W, DASH_SMALL_H, cx + 1, y + 1, 0x014A);
+            dash_blit_tint(bg, DASH_SMALL_W, DASH_SMALL_H, cx, y, color);
         }
         cx += adv;
     }
@@ -7040,7 +7094,10 @@ static int dash_tiny_width(const char *s)
     int w = 0;
     const unsigned char *p = (const unsigned char *)s;
     while (*p) {
-        int k = dash_glyph_idx(utf8_next(&p));
+        uint32_t cp = utf8_next(&p);
+        const uint8_t *g = aa_lookup(AA_SUB, cp, NULL);
+        if (g) { w += aa_adv_for(AA_SUB, cp, g); continue; }
+        int k = dash_glyph_idx(cp);
         w += k >= 0 ? g_dash_tiny_adv[k] : 6;
     }
     return w;
@@ -7052,12 +7109,20 @@ static void dash_tiny_text(int x, int y, const char *s, uint16_t color)
     int cx = x;
     const unsigned char *p = (const unsigned char *)s;
     while (*p) {
-        int k = dash_glyph_idx(utf8_next(&p));
+        uint32_t cp = utf8_next(&p);
+        const uint8_t *g = aa_lookup(AA_SUB, cp, NULL);
+        if (g) {
+            int adv = aa_adv_for(AA_SUB, cp, g);
+            dash_blit_tint(g, AA_SUB_W, AA_SUB_H, cx, y, color);
+            cx += adv;
+            continue;
+        }
+        int k = dash_glyph_idx(cp);
         int adv = 6;
         if (k >= 0) {
             adv = g_dash_tiny_adv[k];
-            const uint8_t *g = g_dash_tiny_font + (size_t)k * DASH_TINY_W * DASH_TINY_H;
-            dash_blit_tint(g, DASH_TINY_W, DASH_TINY_H, cx, y, color);
+            const uint8_t *bg = g_dash_tiny_font + (size_t)k * DASH_TINY_W * DASH_TINY_H;
+            dash_blit_tint(bg, DASH_TINY_W, DASH_TINY_H, cx, y, color);
         }
         cx += adv;
     }
@@ -7912,6 +7977,7 @@ int main(int argc, char **argv)
     if (bl_get() == 0) bl_set(200); /* 上次熄屏未恢复时兜底点亮 */
     gb_ensure(16);
     subf_ensure();
+    aa_ensure_all(); /* T5.55: 预热两档 GBFA 抗锯齿字库 mmap */
     g_sub[0] = 0;
     /* T5.20: 预热识字资产 mmap，消除首次点击识字图标时的加载等待 */
     lit_load();
