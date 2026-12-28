@@ -521,6 +521,14 @@ struct input_event { struct { long tv_sec; long tv_usec; } time;
   3. `.github/workflows/build-sync.yml`：`lit_lib_aa.bin` 纳入拷贝、artifact 与 `SOURCE_MD5`。
 - **验收**：CI 52262743906 绿，静态验证 23 PASS / 0 FAIL；MD5 设备端一致（`793d012e7647fd0ae0c681545bc7f94d`）；热更 `2.3.54-dev.826+52f88d4`，PID 213 连续、`hot_update:true`；真机抓图 `docs/screenshots/T5.57-lit-lib-aa.png` 对比 `T5.18-lib-light.png`：汉字更大更饱满、边缘平滑、格内居中、与田字格字形风格一致，无重叠或溢出；三路日志仍 ERROR，`launcher_stub.log`/`xiaozhi.log` 0 行，`/tmp` 余 27.1MB，`/mnt/udisk` 22%。
 
+### 4.43 T5.58 查词中文释义被 2 行硬截断：扩至 3 行 + 省略号兜底 ✅（2026-12-28，launcher 2.3.54-dev.830+45f5f45）
+- **用户反馈**：「查单词应用中，中文释义是否有可能被截断？我正在看 hello，感觉被截断了」。
+- **根因**：`word_card_draw()` 调用 `word_def_draw(X+40, Y+140, W-80, 2, ...)`，最多 2 行（每行 640px ÷ 20px ≈ 32 汉字，合计约 64 字），超出直接 `break` 丢弃且无任何提示。有道 `hello` 首条释义完整为「int. 喂，你好（用于问候或打招呼）；喂，你好（打电话时的招呼语）；喂，你好（引起别人注意的招呼语）；<非正式>喂，嘿 (认为别人说了蠢话或分心)；<英，旧>嘿（表示惊讶）」，真机第二行末尾恰好停在 `<`。数据层 `json_str(resp,"i",def,384)` 与 `g_word_def[384]` 容量均足够，**截断只发生在绘制层**。
+- **落地**：
+  1. `word_def_draw()` 改为「先算后排」：缓存最多 160 个字形位置，行高 `AA_MAIN_H+1`（21px），`max_lines=3`；超容量时在末行预留 `...` 宽度（39px）并回退末尾会溢出的字形，再绘制 `...`，杜绝停在 `<` 这类残缺处。
+  2. `word_card_draw()`：释义起点 `Y+138`、`max_lines=3`（末行底 Y+200）；音标两行 chip 下移至 `Y+206` / `Y+246`（底 Y+280），发音按钮 `Y+296` 不变，仍留 16px 间隙。
+- **验收**：CI 52264862397 绿，静态验证 23 PASS / 0 FAIL；热更 `2.3.54-dev.830+45f5f45`，PID 213 连续；真机抓图 `T5.58-word-hello-def3.png`（hello 完整显示到「<英，旧>嘿（表示惊讶）」）、`T5.58-word-go-ellipsis.png`（go 386 字符超长，末行补 `...` 无残字/重叠）、`set` 3 行完整；三路日志仍 ERROR、0 行，`/tmp` 余 27.1MB，`/mnt/udisk` 22%。
+
 ---
 
 ## 附：本次音量键修复的教训一句话版
