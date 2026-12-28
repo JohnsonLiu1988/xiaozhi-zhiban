@@ -472,6 +472,15 @@ struct input_event { struct { long tv_sec; long tv_usec; } time;
 - **根因**：`app.js` 三处分别硬编码——xwebd 为 `运行中 · v…`，sair 额外拼 `PID`，launcher 用安装态「已注入」并额外拼「日志 ERROR」；`/api/launcher/status` 实际已返回 `running`（`/proc/<pid>/exe` 校验）却未使用。另 `refreshXwebdStatus()` 误用 `sr.telnet` 判断 xwebd 运行，而 `/api/services` 中 `telnet` 是对象 `{"running":...}`，恒为 truthy。
 - **修复**（`panel/static/app.js`、`index.html`、`style.css`）：新增 `setSvcOverview(id, state, version, detail)` 统一渲染 `<span class="conn-dot svc-overview-dot …></span>已运行 · v<版本>`；状态值统一按进程运行态（`running`/`native`/`stopped`/`not_installed` → 已运行/原生运行中/未运行/未安装）；PID 与日志级别下沉为 meta 的 `title` 悬浮提示，设置页原字段不变；xwebd 判据改为 `sr.xwebd.running`；三行「配置」按钮改 `openServiceSettings()` 直达各自设置卡片。
 - **原则**：同一列表内的多行摘要必须同构（相同字段、相同状态语义、相同文案）；调试细节放悬浮提示或专页，不混入概览正文。
+
+### 4.38 T5.53 查词页字体模糊：大字去阴影 + IPA 抗锯齿字库 + 释义增字距 ✅（2026-12-28，launcher 2.3.54-dev.804+68c88f6）
+- **用户反馈**：「查单词页面的字体也需要优化一下，现在看起来有点模糊」——T5.49 已优化小字，但查词结果卡仍由三套粗糙渲染叠加：单词大字（36x46 SFNSRounded + `dash_big_center(..., shadow=1)` 深蓝偏移阴影）、中文释义（16px 1bit 点阵、`muted` 浅灰、零字距）、IPA 音标（24px 1bit 点阵 + `[]`/ASCII 走 5x7 放大 4 倍）。
+- **根因**：① 大字阴影先以 `0x014A` 画在 `(x+1,y+2)` 再叠主体，抗锯齿边缘与深色混合出灰边发糊；② 1bit 点阵在 RGB565 屏上锯齿明显，方括号与重音符号尤其粗糙；③ 释义 16px 中文按 `px` 无间距推进，长释义笔画粘连、颜色偏浅。
+- **落地**：
+  1. `scripts/gen_dash_assets.py`：`BW/BH` 36x46 → 42x50，大字 `SFNSRounded 38pt + 8x 超采样 + crisp_alpha`，`dash_big_center` 调用改 `shadow=0`；新增 160 字形 `g_dash_ipa_atlas`（Arial Unicode 26pt、20x28、8x 超采样 + 0.25px 微描边 + 软 alpha），按墨迹左对齐、推进宽度 = 真实墨宽 + 2px，`[]` 沿用 T5.25 上移 3px；`fb_ipa_text()` 优先 `dash_ipa_lookup()` + `dash_blit_tint()`，保留 `ipa_24.bin` / 5x7 回退。
+  2. `launcher_stub.c`：新增 `dash_big_width()` 用于长词降级判断与输入框大字排版；新增 `ov_def()`（深墨/浅青）与 `word_def_draw()`（中文推进 `px+2`、行高 `px+10`），释义不再用 `fb_subtitle()` 的零字距与浅灰；充电动画百分比同步受益于 42x50 大字。
+- **踩坑（两轮真机返工）**：① 首版 IPA 用 26x28 居中锚点却以「最右墨迹列 +2」推进，字距比墨宽大近一倍且 `crisp_alpha` 使细笔画发虚；② 第二版改左对齐时误写 `dx = SS - left` 再 paste 已裁剪的图，导致负坐标裁剪、`[]` 与 `ˈ` 等窄字形整字丢失——正确做法是 `paste(crop(left..right+1), (SS, 0))`；③ 触摸注入排查期间发现 `/dev/input/event2` 的 ABS 注入在热更后不可靠，改用 `/tmp/fx_event` 的 `word <ts> <word>` 入口可稳定触发查词卡验收。
+- **验收**：CI 52252881959 → 52253262209 → 52254174172 绿，`test_wake_hud.py --unit` 31/31 + 静态护栏 8/8；真机热更 `2.3.54-dev.804+68c88f6`、PID 213 连续、`hot_update:true`，`/dev/fb0` 抓取 `hello` 与 `infrastructure` 两张结果卡：`infrastructure` 大字边缘利落无灰边、释义深墨透气、`[ˈɪnfrəstrʌktʃər]` / `[ˈɪnfrəstrʌktʃə(r)]` 平滑饱满；三路日志仍 ERROR，`launcher_stub.log`/`xiaozhi.log` 均 0 行，`/var/upgrade` 41%。
 - **验收**：面板服务重启后以真实设备响应执行三处刷新函数，三行输出分别为 `已运行 · v1.6.0-dev.745+395e93a`、`已运行 · v4.1.6-dev.614+395e93a`（`title="PID 263 · 日志 ERROR"`）、`已运行 · v2.3.54-dev.748+147fb79`（`title="PID 213 · 日志 ERROR"`）；四种异常状态与 `openServiceSettings()` 单测通过；`py_compile`/`node --check` 通过。
 
 ---
