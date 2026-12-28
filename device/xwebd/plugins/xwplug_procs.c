@@ -315,6 +315,7 @@ static int ep_list(const xwplug_req_t *req, char *resp, int resp_size)
 
     DIR *d = opendir("/proc");
     if (!d) { snprintf(resp, resp_size, "{\"error\":\"cannot open proc\"}"); return 500; }
+    dbg_mark("opendir");
     struct dirent *e;
     while ((e = readdir(d)) != NULL && count < PROC_MAX) {
         char *end;
@@ -322,19 +323,24 @@ static int ep_list(const xwplug_req_t *req, char *resp, int resp_size)
         if (*end != '\0' || pid <= 0) continue;
         proc_entry_t *p = &g_procs[count];
         p->pid = (int)pid;
+        char mark[32];
+        snprintf(mark, sizeof(mark), "p%d", p->pid);
+        dbg_mark(mark);
         if (read_status(p->pid, p) != 0) continue;
+        dbg_mark("status");
         read_cmdline(p->pid, p->cmd, sizeof(p->cmd));
+        dbg_mark("cmd");
         if (read_stat_ticks(p->pid, &p->t0, NULL) != 0) p->t0 = 0;
+        dbg_mark("stat");
         p->fd = count_fd(p->pid);
+        dbg_mark("fd");
         const process_info_t *info = find_info(p->name, p->cmd);
         if (info) {
             p->key = 1;
             snprintf(p->category, sizeof(p->category), "%s", info->category);
             snprintf(p->desc, sizeof(p->desc), "%s", info->desc);
         }
-        char mark[32];
-        snprintf(mark, sizeof(mark), "pid=%d", p->pid);
-        dbg_mark(mark);
+        dbg_mark("info");
         count++;
     }
     closedir(d);
