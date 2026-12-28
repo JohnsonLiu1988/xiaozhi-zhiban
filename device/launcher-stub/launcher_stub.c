@@ -553,6 +553,74 @@ static const uint8_t *subf_lookup(uint32_t cp)
     return NULL;
 }
 
+/* ---- T5.54 抗锯齿中英点阵字库（GBFA, 18x20, 1B/px alpha, mmap 只读）----
+ * 供查词页中文释义使用；8x 超采样 + LANCZOS 生成，与 dash_assets.h 的 18x20
+ * 小字库同源。找不到或格式不符时回退 16px GBF16 点阵，保证旧设备可用。 */
+#define AA_W 18
+#define AA_H 20
+static uint8_t *g_aa = NULL;
+static size_t g_aa_size = 0;
+static void *g_aa_map = NULL;
+static size_t g_aa_map_size = 0;
+static uint32_t g_aa_count = 0, g_aa_index = 0, g_aa_bitmap = 0;
+
+static void aa_ensure(void)
+{
+    if (g_aa) return;
+    int fd = res_open("background/gb2312_aa18.bin");
+    if (fd < 0) return;
+    struct stat st;
+    if (fstat(fd, &st) != 0 || st.st_size < 24) { close(fd); return; }
+    void *m = mmap(NULL, st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
+    close(fd);
+    if (m == MAP_FAILED) return;
+    uint8_t *p = (uint8_t *)m;
+    uint16_t w = 0, h = 0;
+    if (memcmp(p, "GBFA", 4) != 0) { munmap(m, (size_t)st.st_size); return; }
+    memcpy(&w, p + 20, 2);
+    memcpy(&h, p + 22, 2);
+    if (w != AA_W || h != AA_H) { munmap(m, (size_t)st.st_size); return; }
+    g_aa_map = m; g_aa_map_size = (size_t)st.st_size;
+    g_aa = p; g_aa_size = (size_t)st.st_size;
+    memcpy(&g_aa_count, p + 8, 4);
+    memcpy(&g_aa_index, p + 12, 4);
+    memcpy(&g_aa_bitmap, p + 16, 4);
+    LOG_D("aa font loaded %dx%d chars=%u size=%u", w, h,
+          (unsigned)g_aa_count, (unsigned)g_aa_size);
+}
+
+/* 命中返回字形 alpha 起点；*adv=0 表示 ASCII 需按墨宽计算 */
+static const uint8_t *aa_lookup(uint32_t cp, int *adv)
+{
+    if (!g_aa) return NULL;
+    uint32_t lo = 0, hi = g_aa_count;
+    const uint32_t glyph_bytes = AA_W * AA_H;
+    while (lo < hi) {
+        uint32_t mid = (lo + hi) / 2;
+        uint8_t *e = g_aa + g_aa_index + mid * 8;
+        uint32_t u, off;
+        memcpy(&u, e, 4);
+        if (u == cp) {
+            memcpy(&off, e + 4, 4);
+            if ((uint64_t)g_aa_bitmap + off + glyph_bytes > (uint64_t)g_aa_size) return NULL;
+            if (adv) *adv = (cp == ' ') ? 5 : ((cp < 128) ? 0 : AA_W);
+            return g_aa + g_aa_bitmap + off;
+        }
+        if (u < cp) lo = mid + 1;
+        else hi = mid;
+    }
+    return NULL;
+}
+
+static int aa_ink_adv(const uint8_t *alpha)
+{
+    int maxc = -1;
+    for (int y = 0; y < AA_H; y++)
+        for (int x = AA_W - 1; x > maxc; x--)
+            if (alpha[y * AA_W + x]) { maxc = x; break; }
+    return maxc < 0 ? 4 : (maxc + 2);
+}
+
 /* ---- T5.12 独立 IPA 音标字库（GBF2，24px，/var/upgrade/background/ipa_24.bin）----
  * 不动 297KB 主字库，独立加载约 13KB；找不到时回退 5x7 矢量字形。 */
 static uint8_t *g_ipaf = NULL;
@@ -5539,12 +5607,17 @@ static void word_wrap_ipa(const char *src, char *dst, size_t n)
     snprintf(dst, n, "[%.*s]", (int)len, src);
 }
 
-/* 查词释义：16px 点阵增加 2px 字距透气，避免长释义笔画粘连；最多两行 */
+/* 前向声明（抗锯齿 tint 混合定义在下方绘制区） */
+static void dash_blit_tint(const uint8_t *alpha, int w, int h, int ox, int oy, uint16_t color);
+
+/* 查词释义：18x20 抗锯齿中英点阵（GBFA），中文 +2px 字距、ASCII 按墨宽推进；最多两行。
+ * 字库缺失时回退 16px GBF16 点阵 + 5x7 ASCII。 */
 static int word_def_draw(int x0, int y0, int max_w, int max_lines, uint16_t color, const char *s)
 {
     if (!g_fb || !s || !s[0]) return 0;
+    aa_ensure();
     int px = g_gb_px ? g_gb_px : 16;
-    int s_ascii = 2, line_h = px + 10;
+    int s_ascii = 2, line_h = AA_H + 3;
     int x = x0, y = y0, line = 1;
     const unsigned char *p = (const unsigned char *)s;
     while (*p) {
@@ -5553,20 +5626,25 @@ static int word_def_draw(int x0, int y0, int max_w, int max_lines, uint16_t colo
             if (line >= max_lines) break;
             line++; x = x0; y += line_h; continue;
         }
-        int w = (cp < 0x80) ? (6 * s_ascii + 1) : (px + 2);
-        if (x + w > x0 + max_w) {
+        int adv = (cp >= 0x80) ? (px + 2) : (6 * s_ascii + 1);
+        const uint8_t *g = aa_lookup(cp, &adv);
+        if (g && adv == 0) adv = aa_ink_adv(g);
+        if (g && adv > AA_W + 2) adv = AA_W + 2;
+        if (x + adv > x0 + max_w) {
             if (line >= max_lines) break;
             line++; x = x0; y += line_h;
         }
-        if (cp < 0x80) {
+        if (g) {
+            dash_blit_tint(g, AA_W, AA_H, x, y, color);
+        } else if (cp < 0x80) {
             char tmp[2] = {(char)cp, 0};
             fb_ascii(x, y + 2, s_ascii, color, tmp);
         } else {
-            const uint8_t *g = gb_lookup(cp);
-            if (g) fb_glyph_n(x, y, color, g, px);
+            const uint8_t *bg = gb_lookup(cp);
+            if (bg) fb_glyph_n(x, y, color, bg, px);
             else fb_ascii(x, y + 2, s_ascii, color, "?");
         }
-        x += w;
+        x += adv;
     }
     return line;
 }
@@ -5602,7 +5680,7 @@ static void word_card_draw(void)
     else
         dash_text_center(UI_W / 2, Y + 100, g_word_text, ink, 0);
 
-    /* 中文释义（1-2 行，字距 +2px 透气 + 深墨对比度） */
+    /* 中文释义（1-2 行，18x20 抗锯齿中英点阵 + 深墨对比度） */
     if (g_word_def[0])
         word_def_draw(X + 40, Y + 140, W - 80, 2, ov_def(), g_word_def);
     else
