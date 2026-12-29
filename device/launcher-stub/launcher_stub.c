@@ -3629,11 +3629,14 @@ static void settings_toggle_pill(int x, int y, int on)
                   on ? 0xFFFF : g_pal.edge);
 }
 
+static void power_page_draw(void); /* T5.60 前向声明 */
+
 /* 主设置页绘制（T5.48 语义重排：网络独立整行，日期与时间移入「时间与关于」，
  * 顶栏右上角孤立主题状态移除，主题状态仅在「外观主题」卡片内展示；
  * 新增「夜间定时熄灯」开关，「关于本机」改为弹窗显示完整版本） */
 static void settings_draw(void)
 {
+    if (g_settings_page == 2) { power_page_draw(); return; } /* T5.60 电源与定时子页 */
     const uint16_t CARD = g_pal.card, EDGE = g_pal.edge;
     const uint16_t INK = g_pal.ink, MUTED = g_pal.muted, ACCENT = g_pal.accent;
     overlay_bg_init(OVERLAY_BG_SETTINGS);
