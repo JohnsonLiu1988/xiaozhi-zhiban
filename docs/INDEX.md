@@ -80,7 +80,7 @@
 | `T5.59-dash-wifi-aa.png` | T5.59 dashboard WiFi 图标 4×4 子像素抗锯齿 |
 | `T5.60-power-lowbat-guard.png` / `T5.61-power-timed-shutdown.png` / `T5.61-dash-countdown.png` | T5.60/T5.61 电源与定时子页低电保护、定时关机档位与 dashboard 到期前提示条 |
 | `T5.62-settings-power-hierarchy.png` / `T5.62-power-subpage-hierarchy.png` | T5.62 设置页「电源与定时」内容入口与次级「返回」层级区分及子页验收 |
-| `T5.63-settings-home.png` / `T5.63-{power,display,lightvoice,network,time,about}.png` / `T5.63-back-by-mask.png` | T5.63 一级 6 分类目录、六类二级弹窗与遮罩返回验收 |
+| `T5.63-settings-home.png` / `T5.63-{power,display,lightvoice,network,time,about}.png` / `T5.63-back-by-mask.png` / `T5.63-power-final.png` | T5.63 一级 6 分类目录、六类二级弹窗、遮罩返回与最终弹窗视觉验收 |
 | [`design-src/`](screenshots/design-src/) | 设计稿源文件 `.miora`（非截图，供对照） |
 
 ---

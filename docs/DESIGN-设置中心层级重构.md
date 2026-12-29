@@ -167,6 +167,6 @@ static int g_settings_cat = SET_CAT_NONE;
 - **代码**：`device/launcher-stub/launcher_stub.c` 删除 `g_settings_page` 与顶栏电源入口，改为单一 `g_settings_cat` 枚举 + `settings_cat_open()` / `settings_back_to_home()` / `settings_home_draw()` / `settings_modal_draw()` / `settings_modal_tap()`；`about_page_close()`、`time_page_close()`、`wifi_dlg_close()` 统一收敛到 `settings_back_to_home()`。
 - **视觉微调**：`settings_home_draw(int with_back)`，弹窗底图传 0 隐藏背景返回按钮，消除右上角两个「返回」重叠。
 - **CI / 热更**：CI `52478447692` 全绿；热更 `2.3.54-dev.862+2cda916`，PID 207 连续；视觉微调后版本见 `prebuilt/version.h`。
-- **真机抓帧**：`T5.63-settings-home.png`（一级 6 分类）、`T5.63-power.png` / `T5.63-display.png` / `T5.63-lightvoice.png`（三个模态弹窗）、`T5.63-network.png` / `T5.63-time.png` / `T5.63-about.png`（三个复用弹窗）、`T5.63-back-by-mask.png`（遮罩返回一级目录）。
+- **真机抓帧**：`T5.63-settings-home.png`（一级 6 分类）、`T5.63-power.png` / `T5.63-display.png` / `T5.63-lightvoice.png`（三个模态弹窗）、`T5.63-network.png` / `T5.63-time.png` / `T5.63-about.png`（三个复用弹窗）、`T5.63-back-by-mask.png`（遮罩返回一级目录）、`T5.63-power-final.png`（视觉微调后弹窗只有一个返回按钮）。
 - **交互验收**：电源弹窗内定时关机 15→30 分钟档循环生效且 `/api/services` 同步；点弹窗外遮罩回一级目录、一级目录摘要同步刷新；验收后已 POST 恢复 `timed_shutdown=0`。
 - **下一步**：方案 A（22:15 指定时间点关机）现在可落到「电源与定时」→「定时关机」第三层弹窗，不再需要顶栏特权入口。
