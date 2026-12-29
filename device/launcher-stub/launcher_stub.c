@@ -3598,7 +3598,7 @@ static void settings_led_poll(void)
         }
         /* T5.64: 同步定时关机 mode/minutes/at/repeat/deadline（重启不丢） */
         const char *ts = strstr(pw, "\"timed_shutdown\":");
-        if (ts && ts - pw <= 128) {
+        if (ts && ts - pw <= 160) {
             const char *md = strstr(ts, "\"mode\":");
             const char *at = strstr(ts, "\"at\":");
             const char *rp = strstr(ts, "\"repeat\":");
@@ -3606,14 +3606,15 @@ static void settings_led_poll(void)
             const char *dl = strstr(ts, "\"deadline\":");
             int mode = -1, atv = 0, rep = 0, mins = -1;
             long deadline = 0;
-            if (md && md - ts <= 16) mode = atoi(md + 7);
-            if (at && at - ts <= 48) {
+            /* "timed_shutdown": 本身 17 字节，md 偏移至少 17，阈值必须留余量 */
+            if (md && md - ts <= 24) mode = atoi(md + 7);
+            if (at && at - ts <= 56) {
                 int hh = 0, mm = 0;
                 if (sscanf(at + 6, "%2d:%2d", &hh, &mm) == 2) atv = hh * 100 + mm;
             }
-            if (rp && rp - ts <= 64) rep = atoi(rp + 9) ? 1 : 0;
-            if (mn && mn - ts <= 80) mins = atoi(mn + 10);
-            if (dl && dl - ts <= 112) deadline = atol(dl + 11);
+            if (rp && rp - ts <= 72) rep = atoi(rp + 9) ? 1 : 0;
+            if (mn && mn - ts <= 88) mins = atoi(mn + 10);
+            if (dl && dl - ts <= 120) deadline = atol(dl + 11);
             if (mode >= 0 && (mode != g_tsd_mode || atv != g_tsd_at ||
                               rep != g_tsd_repeat || mins != g_timed_min ||
                               deadline != g_timed_deadline)) {
