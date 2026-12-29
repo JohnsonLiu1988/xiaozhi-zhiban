@@ -82,7 +82,7 @@
 | `T5.62-settings-power-hierarchy.png` / `T5.62-power-subpage-hierarchy.png` | T5.62 设置页「电源与定时」内容入口与次级「返回」层级区分及子页验收 |
 | `T5.63-settings-home.png` / `T5.63-{power,display,lightvoice,network,time,about}.png` / `T5.63-back-by-mask.png` / `T5.63-power-final.png` | T5.63 一级 6 分类目录、六类二级弹窗、遮罩返回与最终弹窗视觉验收 |
 | `T5.64-home.png` / `T5.64-power-daily.png` / `T5.64-tsd-at.png` / `T5.64-tsd-back-to-power.png` | T5.64 指定时间点定时关机：一级目录「定时ON」、电源弹窗每日 22:15 精确倒计时、第三层时间点设置与逐级返回 |
-| `T5.65-power-tpo.png` / `T5.65-tsp-at.png` / `T5.65-tpo-desktop.png` | T5.65 指定时间点定时开机：电源弹窗「定时开机」卡、第三层 `SET_CAT_TSP` 时间点设置、18:03 到点自动开机后桌面 |
+| `T5.65-power-tpo.png` / `T5.65-tsp-at.png` / `T5.65-tpo-desktop.png` / `T5.65-b0-charger-desktop.png` | T5.65 指定时间点定时开机：电源弹窗「定时开机」卡、第三层 `SET_CAT_TSP` 时间点设置、18:03 到点自动开机桌面，以及真断电拔电后 B0 兜底进入 charger 模式拉起的桌面 |
 | [`design-src/`](screenshots/design-src/) | 设计稿源文件 `.miora`（非截图，供对照） |
 
 ---
