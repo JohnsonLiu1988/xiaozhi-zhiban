@@ -7360,7 +7360,7 @@ static void wake_hud_draw(void)
 static void dash_wifi_icon(int x, int y, int bars, uint16_t col, uint16_t dim)
 {
     static const int rad[3] = { 4, 8, 12 };  /* 1/4 像素单位见下方 R = rad[k]*4 */
-    int cx4 = (x + 10) * 4, cy4 = (y + 16) * 4;
+    int cx4 = 10 * 4, cy4 = 16 * 4;          /* 20x20 图标内的局部圆心 */
     const uint16_t off_color = 0xE2C7;       /* 断连斜杠/圆点：橙红 */
     for (int py = 0; py < 20; py++) {
         for (int px = 0; px < 20; px++) {
@@ -7379,8 +7379,8 @@ static void dash_wifi_icon(int x, int y, int bars, uint16_t col, uint16_t dim)
                         }
                     }
                     if (d2 <= 6 * 6) dot++;
-                    if (bars == 0 && (px * 4 + sx + 2) >= (x + 3) * 4 &&
-                        (px * 4 + sx + 2) <= (x + 17) * 4 && abs(X + Y) <= 4)
+                    if (bars == 0 && (px * 4 + sx + 2) >= 3 * 4 &&
+                        (px * 4 + sx + 2) <= 17 * 4 && abs(X + Y) <= 4)
                         slash++;
                 }
             }

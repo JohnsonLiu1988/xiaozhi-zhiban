@@ -287,3 +287,54 @@ stub sound_fx.c ── audio_track_* ──> audio_service (pid 176) ──> spe
 **待用户决策**：是否按路线 A 实施 T5.2（需 CI 编译 + 部署一版，重启验证）；或先保持现状待有明确弹窗触发场景再做。
 
 ---
+
+## 九、定时开关机：原厂与竞品调研及可行性评估（2026-12-29）
+
+> 触发：用户要求支持定时开关机，实现前先评估竞品与原厂实现。本节仅调研与方案评估，不含设备二进制改动。
+
+### 9.1 原厂实现（智伴 1X 固件实测）
+
+| 能力 | 证据 | 交互形态 |
+|---|---|---|
+| **定时关机** | `/usr/lib/setting.so` `settings_scene_timed_shutdown.c`、`systime_set_timed_shutdown_time`；`/usr/local/resource/setting/s800480_style_1/settings_zh_CN.str` | 设置菜单独立项「定时关机」，选项为 `15分钟 / 30分钟 / 45分钟 / 1小时`；到期经 `libsystime_api.so` 广播 `MSG_SHORTCUT_POWER(63,200)`，由原厂 launcher 弹 `msgbox(40,5,7)` 并播 `shut_down.swf` → manager 断电 |
+| **空闲关机 / 屏保时间** | `settings_scene_idle_shutdown.c`、`systime_set_auto_standby_idle_time` | 选项 `10秒 / 30秒 / 1分钟 / 5分钟`，属无操作息屏/待机，非整机断电 |
+| **闹钟（RTC 硬件唤醒）** | `/usr/lib/libsystime.so` `alarm.c`：`/dev/rtc0` + `RTC_ALM_SET`/`RTC_AIE_ON`、`/sys/power/wakeups/wken_alarm`、`/sys/class/rtc/rtc0/alrm_pending`；`/usr/bin/mqtt_custom_server` `AI_SetAlarm_json` | APP/语音设闹钟，由 ATC2603C RTC alarm 在关机态唤醒系统；`libsystime.so` 还提供了 `systime_forbid_timed_shutdown`、`/tmp/alarm` 持久化 |
+| **定时开机** | 全量字符串检索 `setting.so` / `libsystime_api.so` / `mqtt_custom_server` | **原厂无用户可见的定时开机 UI**，RTC alarm 仅服务于闹钟/定时关机链路 |
+
+### 9.2 竞品实现
+
+| 项目 | 定时关机 | 定时开机 | 备注 |
+|---|---|---|---|
+| **小花 OS 8.17.0**（同硬件） | 无整机定时关机；仅「睡眠定时」5s–12h 停止播放（重启清除）、「一分钟后自动息屏」；`xiaohua-ui` 有 `bat_auto_poweroff_min` 低电自动关机保护 | 无 | 闹钟响铃可提前结束开机动画；关机/重启须 20s 内二次确认，防语音误触 |
+| **zhiban-ui**（开源） | 无；`app_settings.c` 仅安全关机/睡眠按钮 | 无 | `app_sysmon.c` 仅展示电量条 |
+| **行业同类**（小爱/牛听听/火火兔） | 普遍提供睡前定时关机（15/30/60 分钟） | 少数支持，依赖 RTC alarm 唤醒 | 关灯/定时关机不影响语音唤醒是常见诉求 |
+
+### 9.3 本设备硬件与现有链路可行性（实测）
+
+- `/sys/class/rtc/rtc0/wakealarm` 可读写（当前 `2145916800`，2038 哨兵值），`/proc/driver/rtc` 报 `alarm_IRQ: yes`；
+- `/proc/interrupts` 有 `193: atc2603c RTC alarm`，`/sys/class/rtc/rtc0/device/power/wakeup = enabled`；
+- `/sys/power/wakeups/wken_alarm` 存在且当前为 `0`（原厂 `libsystime.so` 设闹钟时会置 1）；
+- 时间语义沿用已验收约定：内核 RTC 存北京时间语义 epoch、`TZ=UTC0`、`hwclock -w` 二次补写；
+- 关机链已闭环：stub `fx_shutdown_start()` 自绘关机横幅 + 3.8s 后 `/sbin/poweroff -f`，不经过已失效的原厂 `63,200` 广播。
+
+**结论**：定时关机属纯软件轮询，低风险；定时开机在硬件/内核层具备条件，但必须真机验证 `poweroff -f` 后 RTC alarm 是否保留并在到点时唤醒开机，才能开放 UI。
+
+### 9.4 推荐落地方案（分两步，待确认）
+
+1. **第一步：定时关机**
+   - 设备端设置中心新增「定时关机」卡，选项对齐原厂 `关闭 / 15 / 30 / 45 / 60 分钟`；面板侧可同步提供同一状态源。
+   - 状态持久化到 `/var/upgrade/.power_schedule.json`（或 xwebd 持久键），重启不丢；由 launcher `ui_thread` 低频检查到期，复用 `fx_shutdown_start()` 走已验收的关机流程。
+   - 到期前 30s 在 dashboard 显示倒计时提示；用户可随时选「关闭」取消；OTA/升级期间推迟执行。
+2. **第二步：定时开机（先做 RTC 实测）**
+   - 先做一次「2 分钟后自动开机」裸机实验：`echo 1 > /sys/power/wakeups/wken_alarm` + 写 `/sys/class/rtc/rtc0/wakealarm` + `hwclock -w` + `/sbin/poweroff -f`，观察是否自动上电、开机后 `alrm_pending` 与 `wakealarm` 状态。
+   - 通过后再在设置页提供「每日定时开机」时间设置；开机后清除一次性 alarm 防重复唤醒，并要求 RTC 已对时（`time(NULL) >= 2020`）才允许启用。
+   - **互斥约束**：原厂 `libsystime.so` 的语音闹钟也占用同一个 RTC alarm，定时开机与闹钟须统一由单一 owner 管理或显式互斥，避免互相覆盖。
+
+### 9.5 主要风险
+
+- 设备完全断电（拔市电且电池耗尽）时 RTC alarm 无法触发定时开机；
+- RTC 复位（2018-01-01）后定时开机时间不可信，须先完成网络对时；
+- `poweroff -f` 流程与 RTC alarm 唤醒的兼容性尚未实测，是定时开机的关键前置验证项；
+- 关机动作若与热更新/升级重叠会破坏产物，必须加升级期守卫。
+
+---
