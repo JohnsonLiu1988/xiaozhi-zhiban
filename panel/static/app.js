@@ -2049,34 +2049,76 @@ async function refreshXwebdServices() {
         if (item.hint) html += '<span class="svc-hint">' + item.hint + '</span>';
         html += '</div>';
     });
-    /* T5.61 定时关机：选项对齐原厂 0/15/30/45/60 分钟，与设备设置中心同源 */
+    /* T5.64 定时关机：关闭 / 相对时长 / 指定时间点（HH:MM + 一次性|每日重复），与设备设置中心同源 */
     var ts = d.power && d.power.timed_shutdown;
     if (ts) {
+        var mode = ts.mode || 0;
         html += '<div class="svc-item">';
         html += '<span class="svc-name">定时关机</span>';
-        html += tip('到期自动播放关机动画并断电；倒计时持久化，重启设备后仍有效。与设备「设置→电源」共享同一状态。');
-        html += '<select class="svc-select" onchange="setTimedShutdown(Number(this.value))">';
-        [0, 15, 30, 45, 60].forEach(function(m) {
-            html += '<option value="' + m + '"' + (ts.minutes === m ? ' selected' : '') + '>'
-                  + (m ? m + ' 分钟' : '关闭') + '</option>';
-        });
-        html += '</select></div>';
+        html += tip('支持相对时长（15/30/45/60 分钟）或指定时间点（如 22:15，一次性/每日重复）；到期前 30 秒提示并断电，倒计时持久化。与设备「设置→电源与定时」共享状态。');
+        html += '<select class="svc-select" onchange="setTimedShutdownMode(Number(this.value))">';
+        html += '<option value="0"' + (mode === 0 ? ' selected' : '') + '>关闭</option>';
+        html += '<option value="1"' + (mode === 1 ? ' selected' : '') + '>相对时长</option>';
+        html += '<option value="2"' + (mode === 2 ? ' selected' : '') + '>指定时间点</option>';
+        html += '</select>';
+        if (mode === 1) {
+            html += '<select class="svc-select" onchange="setTimedShutdown(Number(this.value))">';
+            [15, 30, 45, 60].forEach(function(m) {
+                html += '<option value="' + m + '"' + (ts.minutes === m ? ' selected' : '') + '>'
+                      + m + ' 分钟</option>';
+            });
+            html += '</select>';
+        } else if (mode === 2) {
+            var curAt = (ts.at && ts.at !== '--:--') ? ts.at : '22:15';
+            html += '<input type="time" class="svc-select" id="tsdAtInput" value="' + curAt + '">';
+            html += '<select class="svc-select" id="tsdRepeatSel">'
+                  + '<option value="0"' + (!ts.repeat ? ' selected' : '') + '>一次性</option>'
+                  + '<option value="1"' + (ts.repeat ? ' selected' : '') + '>每日重复</option></select>';
+            html += '<button class="btn btn-ghost btn-xs" onclick="setTimedShutdownAt()">保存</button>';
+        }
+        html += '</div>';
     }
     var container = $('xwebdSvcList');
     if (container) container.innerHTML = html;
 }
 
-async function setTimedShutdown(mins) {
+async function postTimedShutdown(body, okMsg) {
     if (!S.wl.connected) return;
     var r = await api('/api/services/toggle', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ service: 'timed_shutdown', action: mins ? 'enable' : 'disable', minutes: mins }),
+        body: JSON.stringify(Object.assign({ service: 'timed_shutdown', action: 'enable' }, body)),
     });
-    if (r.ok) toast('定时关机已' + (mins ? '设为 ' + mins + ' 分钟' : '关闭'), 'success');
+    if (r.ok) toast(okMsg, 'success');
     else toast('操作失败: ' + (r.error || ''), 'error');
     await new Promise(function(resolve) { setTimeout(resolve, 400); });
     await refreshXwebdServices();
+}
+
+async function setTimedShutdownMode(mode) {
+    if (mode === 0) return postTimedShutdown({ mode: 0, action: 'disable' }, '定时关机已关闭');
+    if (mode === 1) return postTimedShutdown({ mode: 1, minutes: 15 }, '定时关机已设为 15 分钟');
+    var atEl = $('tsdAtInput');
+    var repEl = $('tsdRepeatSel');
+    return postTimedShutdown({
+        mode: 2,
+        at: atEl && atEl.value ? atEl.value : '22:15',
+        repeat: repEl ? Number(repEl.value) : 0
+    }, '定时关机已设为指定时间点');
+}
+
+async function setTimedShutdown(mins) {
+    return postTimedShutdown({ mode: 1, minutes: mins }, '定时关机已设为 ' + mins + ' 分钟');
+}
+
+async function setTimedShutdownAt() {
+    var atEl = $('tsdAtInput');
+    var repEl = $('tsdRepeatSel');
+    var at = atEl && atEl.value ? atEl.value : '';
+    if (!/^\d{2}:\d{2}$/.test(at)) { toast('请选择有效时间（如 22:15）', 'error'); return; }
+    var repeat = repEl ? Number(repEl.value) : 0;
+    return postTimedShutdown({ mode: 2, at: at, repeat: repeat },
+        '定时关机已设为 ' + (repeat ? '每天 ' : '') + at);
 }
 
 async function toggleService(service, enable) {
