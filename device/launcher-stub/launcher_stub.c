@@ -5432,12 +5432,19 @@ static void screen_off_wake_check(void)
 
 /* 原厂 launcher_scene_poweroff 播完 shut_down.swf 后由 applib 退出、manager 断电；
  * 替换 launcher 后该链断掉，必须由 stub 自己完成最后的 /sbin/poweroff -f。
- * 直接走绝对路径绕过 /var/upgrade/poweroff 的伪低电拦截脚本。 */
+ * 直接走绝对路径绕过 /var/upgrade/poweroff 的伪低电拦截脚本。
+ * P1 加固：设备 /etc/inittab 的 shutdown hook 已注释（无 safe_shutdown.sh），
+ * -f 直接断电会跳过 VFAT 落盘，曾导致下次上电 /mnt/udisk 未挂载、launcher/sair
+ * 未自启。先关掉仍持有 /mnt/udisk 日志 fd 的后台进程，再 sync + umount 后断电。 */
 static void shutdown_execute_poweroff(void)
 {
     g_poweroff_at_ms = 0;
     g_shutdown_until_ms = mono_ms() + 60000; /* 断电失败也保持关机画面 */
-    LOG_I("shutdown exec /sbin/poweroff -f");
+    LOG_I("shutdown clean unmount + /sbin/poweroff -f");
+    system("killall xwebd sair_main xwplug-battery xwplug-files xwplug-procs xwplug-bat-c 2>/dev/null");
+    sync();
+    if (umount("/mnt/udisk") != 0)
+        umount2("/mnt/udisk", MNT_DETACH); /* launcher 常驻字库 mmap 时退化为 lazy detach */
     sync();
     system("/sbin/poweroff -f");
     sleep(2);
