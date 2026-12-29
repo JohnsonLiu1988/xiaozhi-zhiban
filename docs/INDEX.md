@@ -1,7 +1,7 @@
 # 文档索引
 
 > 建立日期：2026-12-22　｜　用途：一页看清所有文档的分类、状态与用途，避免遗漏或重复踩坑。
-> 设备当前版本：**launcher 2.3.54-dev.884+dc653b1 / sair 4.1.6-dev / xwebd 1.6.0-dev.886+efb0a3c**（详见 `PITFALLS.md` §4.45/§4.46/§4.49/§4.50）。
+> 设备当前版本：**launcher 2.3.54-dev.895+c41a80f / sair 4.1.6-dev / xwebd 1.6.0-dev.886+efb0a3c**（详见 `PITFALLS.md` §4.45/§4.46/§4.49/§4.50）。
 
 ---
 
@@ -40,7 +40,7 @@
 | [DESIGN-查单词与读音应用.md](DESIGN-查单词与读音应用.md) | 12-23 | ✅ **已完成（P1–P9）** | T5.12 dashboard 查词图标 + 语音查词（查完结束会话）+ 换词键盘 + 全屏热区扩大；24px IPA/字幕字库；回归 15/15（1.9.9） |
 | [DESIGN-识字应用.md](DESIGN-识字应用.md) | 12-23 | ✅ **已完成（P1–P4）** | T5.5 stub 自绘识字应用，复用 `glyphs.bin` 303 汉字 200×200 楷体 + 带声调拼音；CTIL 格式规范与验收（2.0.1） |
 | [DESIGN-设置中心层级重构.md](DESIGN-设置中心层级重构.md) | 12-29 | ✅ **已实施（2.3.54-dev.862+2cda916）** | T5.63 一级分类（2×3 网格，电源与网络/灯光平级）+ 二级模态弹窗 + 单一 `g_settings_cat` 状态机；方案 A 的前置重构 |
-| [DESIGN-定时开关机指定时间点评估.md](DESIGN-定时开关机指定时间点评估.md) | 12-29 | ✅ 方案 A + 方案 B 均已实施（2.3.54-dev.884+dc653b1 / xwebd 1.6.0-dev.886+efb0a3c） | 22:15 类绝对时间点关机与开机：xwebd 权威态 + RTC alarm 武装 + 第三层弹窗 + 面板同步，原厂 `poweron` 链路与 B0 兜底均已真机验收 |
+| [DESIGN-定时开关机指定时间点评估.md](DESIGN-定时开关机指定时间点评估.md) | 12-29 | ✅ 方案 A + 方案 B 均已实施（2.3.54-dev.895+c41a80f / xwebd 1.6.0-dev.886+efb0a3c） | 22:15 类绝对时间点关机与开机：xwebd 权威态 + RTC alarm 武装 + 第三层弹窗 + 面板同步，原厂 `poweron` 链路、B0 兜底与设备端 UI 逐层点击均已真机验收 |
 
 ## 四、调研资料
 
@@ -82,7 +82,7 @@
 | `T5.62-settings-power-hierarchy.png` / `T5.62-power-subpage-hierarchy.png` | T5.62 设置页「电源与定时」内容入口与次级「返回」层级区分及子页验收 |
 | `T5.63-settings-home.png` / `T5.63-{power,display,lightvoice,network,time,about}.png` / `T5.63-back-by-mask.png` / `T5.63-power-final.png` | T5.63 一级 6 分类目录、六类二级弹窗、遮罩返回与最终弹窗视觉验收 |
 | `T5.64-home.png` / `T5.64-power-daily.png` / `T5.64-tsd-at.png` / `T5.64-tsd-back-to-power.png` | T5.64 指定时间点定时关机：一级目录「定时ON」、电源弹窗每日 22:15 精确倒计时、第三层时间点设置与逐级返回 |
-| `T5.65-power-tpo.png` / `T5.65-tsp-at.png` / `T5.65-tpo-desktop.png` / `T5.65-b0-charger-desktop.png` | T5.65 指定时间点定时开机：电源弹窗「定时开机」卡、第三层 `SET_CAT_TSP` 时间点设置、18:03 到点自动开机桌面，以及真断电拔电后 B0 兜底进入 charger 模式拉起的桌面 |
+| `T5.65-power-tpo.png` / `T5.65-tsp-at.png` / `T5.65-tpo-desktop.png` / `T5.65-b0-charger-desktop.png` / `T5.65-tsp-fixed-at.png` / `T5.65-tsp-2215-daily.png` / `T5.65-power-tpo-on.png` | T5.65 指定时间点定时开机：电源弹窗「定时开机」卡、第三层时间点设置、18:03 到点自动开机桌面、真断电 B0 兜底桌面，以及热区修复后逐层点击保存 22:15 每日重复的验收截图 |
 | [`design-src/`](screenshots/design-src/) | 设计稿源文件 `.miora`（非截图，供对照） |
 
 ---

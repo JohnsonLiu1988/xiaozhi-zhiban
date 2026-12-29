@@ -1,7 +1,7 @@
 # 设计评估：定时关机 / 开机支持指定时间点（如 22:15）
 
 - **日期**：2026-12-29
-- **状态**：✅ 方案 A + 方案 B 均已实施并真机验收（2026-12-29，launcher `2.3.54-dev.884+dc653b1` / xwebd `1.6.0-dev.886+efb0a3c`）
+- **状态**：✅ 方案 A + 方案 B 均已实施并真机验收（2026-12-29，launcher `2.3.54-dev.895+c41a80f` / xwebd `1.6.0-dev.886+efb0a3c`）
 - **关联**：`PITFALLS.md` §4.45 / §4.46 / §4.49 / §4.50、`BUGFIX-charger模式启动阻塞定时开机-20261229.md`、`RESEARCH-开关机链与开源参考项目逆向.md` §9.5
 
 ---
@@ -154,5 +154,6 @@ timed_shutdown_deadline=<epoch>    # 已有，统一作为唯一执行依据
 - **呼吸灯**：重启后每 0.3s 采样 `/sys/class/leds/led-power/brightness` 共 67 次（uptime 0–31s），`max=0`、0 次非零闪亮。
 - CI：`52495911181`（failed，辅助函数前移导致隐式声明）→ `52496105401`（`dc653b1` 绿）→ `52497954411`（`efb0a3c` 绿，禁用态清理与呼吸灯忙写压制）。
 - **真断电 B0 兜底专项（2026-12-29 18:38–18:48）**：设 `18:43` 一次性定时开机（`deadline=1798569780`、`wakealarm` 同步、`wken_alarm=1`、`pending=PENDING=1798569780`）后执行 `poweroff -f`，物理拔除 USB 与电源适配器；`reboot_reason.log` 记 `power_cycle_or_shutdown gap=510s last_uptime=4s last_launcher_pid=0`，18:43:00 alarm 在完全断电期间到期清零。18:47 插回 USB 后 `/proc/cmdline` 含 `androidboot.mode=charger`，dmesg `[4.307784] [U] Alarm time: 2038-1-1 00:00:00.`、`[8.052653] [U] [manager]app <(null)> exit`，`/tmp/alarm_pending` 不存在（原厂 `poweron` 未触发）；`boot_watchdog.sh` 延迟 6s 调 `rtc_poweron_boot.sh`，launcher(274) / sair(278) 分别在开机 10.27s / 11.27s 拉起，`pending` 清除、呼吸灯 0、一次性配置全清零，抓帧 `T5.65-b0-charger-desktop.png` 桌面正常。**实测结论**：USB/AC 全拔时硬件 RTC 不会独立上电，但插回电后 B0 兜底可识别已到期 `pending` 并进入桌面，避免停在充电动画；兜底路径只拉 launcher/sair，base 服务与 loopback 未初始化，故验收后软重启恢复完整服务链（`manager + xwebd + launcher + audio_service + msg_server + wifiNetd + sair`，`/api/services` 全正常）。`rtc_poweron_boot.sh` 后续补充 `.rtc_poweron_boot.log` 落盘日志便于追溯（提交 `1fccba7`）。
-- UI 截图：`T5.65-power-tpo.png`、`T5.65-tsp-at.png`、`T5.65-tpo-desktop.png`、`T5.65-b0-charger-desktop.png`。
+- **设备端 UI 逐层点击复验（19:15–19:25）**：用户反馈「定时开机的设置根本无法使用」，定位为 `tsd_btn()` 把第三层按钮热区写死到 `g_tsd_rx`（定时关机数组），而 `settings_tsp_tap()` 读 `g_tsp_rx`，导致「关闭/指定时间点/一次性/每日重复/保存」全部不可点；修复为 `tsd_btn_rx(int *rx, ...)` 并分别传入两套数组（`b6352c8`，CI `52509062459` 绿，热更 `2.3.54-dev.895+c41a80f` PID 205 连续）。逐层真实触摸点击验收：设置中心 → 电源与定时 → 定时开机 → 指定时间点 → 步进 22:15 + 每日重复 → 保存定时开机，二级弹窗显示 `ON 每天 22:15 开机 · 点按修改`，`/api/services`、`wakealarm`、`wken_alarm`、`pending` 同步；再次进入点「关闭」后全部清零。此前仅用 API 武装后截图，未点击按钮，是验收疏漏。
+- UI 截图：`T5.65-power-tpo.png`、`T5.65-tsp-at.png`、`T5.65-tpo-desktop.png`、`T5.65-b0-charger-desktop.png`、`T5.65-tsp-fixed-at.png`、`T5.65-tsp-2215-daily.png`、`T5.65-power-tpo-on.png`。
 - 过程踩坑与设备疑似死机排查详见 `PITFALLS.md` §4.50。
