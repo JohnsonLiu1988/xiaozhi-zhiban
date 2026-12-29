@@ -74,7 +74,6 @@ static int g_stub_log_level = ZB_LL_DEFAULT;
 static char g_stub_log_level_raw[64] = "";
 
 static void stub_log_level_reload(void)
-{
     char buf[64] = {0};
     int fd = open(ZB_LAUNCHER_LOG_LEVEL_CONF, O_RDONLY);
     if (fd >= 0) {
@@ -2848,7 +2847,6 @@ static int g_overlay_back_x0=0, g_overlay_back_y0=0, g_overlay_back_x1=0, g_over
 /* 设置卡片点击热区（逻辑坐标，draw 时更新） */
 static int g_set_wifi_x0=0, g_set_wifi_y0=0, g_set_wifi_x1=0, g_set_wifi_y1=0;
 static int g_set_back_x0=0, g_set_back_y0=0, g_set_back_x1=0, g_set_back_y1=0;
-static int g_set_other_x0=0, g_set_other_y0=0, g_set_other_x1=0, g_set_other_y1=0;
 /* S5 主题卡热区（点击切换石墨/纸白） */
 static int g_set_theme_x0=0, g_set_theme_y0=0, g_set_theme_x1=0, g_set_theme_y1=0;
 /* T5.43 语音唤醒开关卡热区 */
@@ -2860,9 +2858,7 @@ static uint64_t g_led_last_poll_ms = 0;
 /* T5.48 夜间定时熄灯开关卡 + 关于本机卡热区 */
 static int g_set_led_night_x0=0, g_set_led_night_y0=0, g_set_led_night_x1=0, g_set_led_night_y1=0;
 static int g_set_led_night = -1; /* -1=未知(绘制按关)，0=关，1=开 */
-static int g_set_about_x0=0, g_set_about_y0=0, g_set_about_x1=0, g_set_about_y1=0;
 /* T5.60 电源与定时子页：顶栏入口 + 低电保护开关卡 */
-static int g_set_power_x0=0, g_set_power_y0=0, g_set_power_x1=0, g_set_power_y1=0;
 static int g_set_lowbat_x0=0, g_set_lowbat_y0=0, g_set_lowbat_x1=0, g_set_lowbat_y1=0;
 static int g_set_timed_x0=0, g_set_timed_y0=0, g_set_timed_x1=0, g_set_timed_y1=0;
 static int g_low_bat_guard = 1; /* xwebd 权威态，默认开；与 xwplug_battery 共用 */
@@ -3198,15 +3194,6 @@ static void settings_card(int x, int y, int w, int h, uint16_t fill, uint16_t ed
     uint16_t f = btn_pressed(x, y, w, h) ? (ov_dark() ? 0x1A2C : 0xCF5E) : fill;
     fb_round_rect(x, y, w, h, 16, edge);
     fb_round_rect(x + 1, y + 1, w - 2, h - 2, 15, f);
-}
-
-/* 分区小标签（圆角底 + 抗锯齿字，light 浅底深字 / dark 深底白字） */
-static void settings_section(int y, const char *label)
-{
-    int w = dash_text_width(label) + 20;
-    fb_round_rect(24, y - 2, w, 24, 10, g_pal.edge);
-    fb_round_rect(25, y - 1, w - 2, 22, 9, ov_dark() ? g_pal.topbar : 0xD6EE);
-    dash_text(34, y, label, ov_title(), 0);
 }
 
 /* 覆盖层背景类型：各页面独立专属背景，缺失时回退 dashboard 插画+暗化 */
@@ -3933,14 +3920,14 @@ static void settings_modal_draw(int cat)
         if (g_tsd_mode == 2 && g_timed_deadline > 0) {
             long left = g_timed_deadline - (long)time(NULL);
             if (left < 0) left = 0;
-            snprintf(line, sizeof(line), "ON %s %02d:%02d 关机 · 剩余 %02ld:%02ld 点按修改",
+            snprintf(line, sizeof(line), "ON %s %02d:%02d 关机 · 剩余 %02ld:%02ld:%02ld 点按",
                      g_tsd_repeat ? "每天" : "单次",
-                     g_tsd_at / 100, g_tsd_at % 100, left / 60, left % 60);
+                     g_tsd_at / 100, g_tsd_at % 100, left / 3600, (left % 3600) / 60, left % 60);
         } else if (g_timed_min > 0 && g_timed_deadline > 0) {
             long left = g_timed_deadline - (long)time(NULL);
             if (left < 0) left = 0;
-            snprintf(line, sizeof(line), "ON %d分钟档 · 剩余 %02ld:%02ld 点按修改",
-                     g_timed_min, left / 60, left % 60);
+            snprintf(line, sizeof(line), "ON %d分钟档 · 剩余 %02ld:%02ld:%02ld 点按",
+                     g_timed_min, left / 3600, (left % 3600) / 60, left % 60);
         } else {
             snprintf(line, sizeof(line), "OFF 点按设置相对时长或指定时间点");
         }
@@ -4029,9 +4016,10 @@ static void settings_tsd_draw(void)
         long left = (is_today ? 0 : 1440) + (tgt_min - cur_min) - tm.tm_sec;
         if (left < 0) left = 0;
         char preview[96];
+        /* left 单位为分钟，直接换算小时/分钟 */
         snprintf(preview, sizeof(preview), "%s %02d:%02d 关机 · 约 %ld 小时 %02ld 分后",
                  g_tsd_edit_repeat ? "每天" : (is_today ? "今天" : "明天"),
-                 g_tsd_edit_h, g_tsd_edit_m, left / 3600, (left % 3600) / 60);
+                 g_tsd_edit_h, g_tsd_edit_m, left / 60, left % 60);
         dash_tiny_center(400, 366, preview, g_pal.muted);
         tsd_btn(TSD_R_SAVE, 290, 398, 220, 44, "保存定时关机", 1);
     }
