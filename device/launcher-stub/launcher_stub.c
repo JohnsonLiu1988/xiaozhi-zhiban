@@ -3781,7 +3781,7 @@ static void settings_home_draw(int with_back)
     snprintf(line, sizeof(line), "%d%% · 低电%s · 定时%s",
              battery_pct() < 0 ? 0 : battery_pct(),
              g_low_bat_guard ? "ON" : "OFF",
-             g_timed_min > 0 ? "ON" : "OFF");
+             g_tsd_mode != 0 ? "ON" : "OFF");
     settings_home_card(3, 412, ys[1], 364, 96, 1, "电源与定时", line);
 
     /* 日期与时间 */
@@ -8022,6 +8022,7 @@ static void power_guard_tick(int ticks)
         LOG_I("timed shutdown due deadline=%ld min=%d", g_timed_deadline, g_timed_min);
         g_timed_deadline = 0;
         g_timed_min = 0;
+        g_tsd_mode = 0;
         g_low_bat_warn = 0;
         fx_shutdown_start();
         g_tap_dirty = 1;
