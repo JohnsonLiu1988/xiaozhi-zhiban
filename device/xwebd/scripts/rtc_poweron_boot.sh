@@ -12,10 +12,23 @@
 # 本脚本在该场景下检测到 now < target 会直接退出，不干预原厂链路。
 
 PENDING=/var/upgrade/.rtc_poweron_pending
+LOG=/var/upgrade/.rtc_poweron_boot.log
+log_msg() {
+    echo "$(date -u '+%Y-%m-%d %H:%M:%S') [RTC_BOOT] $1" >> "$LOG" 2>/dev/null
+}
+
 [ -f "$PENDING" ] || exit 0
 
-grep -q 'androidboot.mode=charger' /proc/cmdline 2>/dev/null || { rm -f "$PENDING"; exit 0; }
-pidof launcher >/dev/null 2>&1 && { rm -f "$PENDING"; exit 0; }
+if ! grep -q 'androidboot.mode=charger' /proc/cmdline 2>/dev/null; then
+    log_msg "not charger mode, drop pending"
+    rm -f "$PENDING"
+    exit 0
+fi
+if pidof launcher >/dev/null 2>&1; then
+    log_msg "desktop already running, drop pending"
+    rm -f "$PENDING"
+    exit 0
+fi
 
 target=$(sed -n 's/^PENDING=\([0-9][0-9]*\).*/\1/p' "$PENDING" 2>/dev/null)
 [ -n "$target" ] || exit 0
@@ -23,9 +36,11 @@ now=$(date -u +%s 2>/dev/null)
 [ -n "$now" ] || exit 0
 if [ "$now" -lt "$target" ]; then
     # alarm 仍在未来，交给原厂 poweron 应用按点拉起桌面
+    log_msg "alarm still in future (now=$now target=$target), leave to poweron"
     exit 0
 fi
 
+log_msg "charger + expired pending (now=$now target=$target), starting desktop fallback"
 mkdir -p /mnt/udisk 2>/dev/null
 if ! grep -q ' /mnt/udisk ' /proc/mounts 2>/dev/null; then
     mount -t vfat -o utf8,relatime /dev/nand0p6 /mnt/udisk 2>/dev/null
@@ -37,3 +52,4 @@ export PATH=/tmp:/mnt/udisk:/mnt/card:/var/upgrade:$PATH
 sleep 1
 /var/upgrade/sair >/dev/null 2>&1 &
 rm -f "$PENDING"
+log_msg "desktop fallback launched (launcher + sair), pending cleared"
