@@ -4014,13 +4014,13 @@ static void settings_tsd_draw(void)
         int cur_min = tm.tm_hour * 60 + tm.tm_min;
         int tgt_min = g_tsd_edit_h * 60 + g_tsd_edit_m;
         int is_today = (cur_min < tgt_min);
-        long left = (is_today ? 0 : 1440) + (tgt_min - cur_min) - tm.tm_sec;
+        /* 统一按秒计算，避免把 tm_sec(0..59) 当作分钟扣减造成预览跳变 */
+        long left = (long)((is_today ? 0 : 1440) + (tgt_min - cur_min)) * 60 - tm.tm_sec;
         if (left < 0) left = 0;
         char preview[96];
-        /* left 单位为分钟，直接换算小时/分钟 */
         snprintf(preview, sizeof(preview), "%s %02d:%02d 关机 · 约 %ld 小时 %02ld 分后",
                  g_tsd_edit_repeat ? "每天" : (is_today ? "今天" : "明天"),
-                 g_tsd_edit_h, g_tsd_edit_m, left / 60, left % 60);
+                 g_tsd_edit_h, g_tsd_edit_m, left / 3600, (left % 3600) / 60);
         dash_tiny_center(400, 366, preview, g_pal.muted);
         tsd_btn(TSD_R_SAVE, 290, 398, 220, 44, "保存定时关机", 1);
     }
