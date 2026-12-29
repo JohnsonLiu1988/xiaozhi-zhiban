@@ -363,6 +363,8 @@ stub sound_fx.c ── audio_track_* ──> audio_service (pid 176) ──> spe
 | 文件系统与服务 | ❌ `/mnt/udisk`（nand0p6）未挂载、`/tmp/launcher_status.json` 不存在，launcher/sair 未自启，仅 `manager` + `xwebd` 存活 |
 | 结论 | 硬件 RTC alarm 在断电后仍可唤醒上电，但 bootloader 以 **charger 模式**启动，原厂不会正常进入桌面；要交付定时开机必须额外做 charger 模式引导（挂载 udisk + 拉起 launcher/sair，且需区分「RTC 唤醒」与「插充电器开机」），风险与改动面超出当前验证范围，故按「验证驱动」原则暂不开放 UI |
 
+后续「指定时间点（如 22:15）」定时关机/开机的分阶段设计见 `docs/DESIGN-定时开关机指定时间点评估.md`。
+
 ### 9.6 主要风险
 
 - 设备完全断电（拔市电且电池耗尽）时 RTC alarm 无法触发定时开机；
