@@ -536,6 +536,22 @@ struct input_event { struct { long tv_sec; long tv_usec; } time;
 - **踩坑**：首版用局部 1/4 像素坐标 `X=(px*4+sx+2)-cx4` 却把圆心写成全局偏移 `(x+10)*4 / (y+16)*4`，距离场全部越界，真机抓帧发现 WiFi 图标整个消失。改为局部圆心 `cx4=40, cy4=64`、斜杠局部范围 `3*4..17*4` 后恢复。**教训**：SDF/子像素覆盖率绘制必须统一局部/全局坐标系，且必须真机抓帧验收，编译通过不代表画得出来。
 - **验收**：CI 52465869579 绿，静态验证 23 PASS / 0 FAIL；热更 `2.3.54-dev.836+a07ef2e`，PID 207 连续、`hot_update:true`；`docs/screenshots/T5.59-dash-wifi-aa.png` 对比 `T5.49-font-dashboard.png`：弧线平滑饱满、层次分明、与电池图标协调；三路日志仍 ERROR、0 行，`/tmp` 余 25.7MB，`/mnt/udisk` 23%。
 
+### 4.45 T5.60/T5.61 低电保护与定时关机：权威态统一 + 分级电源管理 ✅（2026-12-29，launcher 2.3.54-dev.845+b7b8ab0 / xwebd 1.6.0-dev.845）
+- **用户要求**：「再补充一个低电保护的功能，请细化一下方案，然后开始按照优先级，先做低电保护，定时关机，定时开机需要根据验证的情况来定」。
+- **统一架构**：xwebd `/var/upgrade/xwebd_persist.conf` 作为唯一权威态，新增 `low_bat_guard`、`timed_shutdown_min`、`timed_shutdown_deadline`；经 `/api/services`（`power` 对象）与 `/api/services/toggle` 暴露，launcher 设置中心、面板服务页、底层 `xwplug_battery` 插件三方共用，避免多处状态分裂。
+- **P0 低电保护**：
+  - 两级阈值（仅放电且未充电生效，开机/关机/充电动画期跳过，插线立即解除）：预警 `≤20% 或 ≤3.55V` → dashboard 应用卡片与字幕区之间显示橙红提示条「电量低，请及时充电」（滞回 >25% 且 >3.65V 解除）；危急 `≤5% 或 ≤3.35V` 连续 2s → 写 `/tmp/.low_bat_shutting_down` 与 `lowbattery.log`，调用 `fx_shutdown_start()` 自绘关机横幅 + `/sbin/poweroff -f`，不再依赖 `/tmp/sair_cmd.json` 与 applib 消息链。
+  - `xwplug_battery.c` 读同一 `low_bat_guard`（缺键默认 1）；关闭时完全停发关机命令，检测到 launcher 接管标记时跳过重复写 `sair_cmd`；`/var/upgrade/poweroff` 伪低电拦截脚本保留。
+  - 主设置页顶栏新增「电源」入口 → 「电源与定时」子页：电池实时状态（百分比/电压/充放电）+「低电保护」开关；面板「服务与功能」同步开关。
+- **P1 定时关机**：同一子页「定时关机」卡整卡循环 `关闭 → 15 → 30 → 45 → 60 → 关闭`（对齐原厂菜单），deadline（epoch 秒）持久化、重启未过期继续执行、过期自动复位；到期前 30s dashboard 显示「即将关机 MM:SS」；到期复用 `fx_shutdown_start()`；面板增加 0/15/30/45/60 下拉同步。
+- **踩坑**：
+  1. `g_settings_page=2` 切换成功且日志有 `settings -> power subpage`，但 `draw_ui()` 仍固定调 `settings_draw()`，画面不变且热区错乱。教训：新增设置子页必须同时改绘制分发（`settings_draw()` 开头按 `g_settings_page` 分发）与点击分发。
+  2. 顶栏 `dash_title_text()` 的 36px 大字集仅含「设置/查单词/识字」，写「电源与定时」会缺「源」「定」两字，显示为「电 与 时」。改用 18px 抗锯齿 `dash_text(80, 28, ...)` 自行绘制顶栏标题。
+  3. 定时关机到点触发 `/sbin/poweroff -f` 后，首次重启 `/mnt/udisk`（`/dev/nand0p6` VFAT）未挂载、launcher/sair 未自启，`reboot_reason` 记 `abnormal_reboot`、dmesg 有 `Volume was not properly unmounted`；软重启一次后恢复正常。`-f` 跳过正常 umount 是潜在诱因，后续可评估改为绝对路径 `/sbin/poweroff`（已绕过 `/var/upgrade/poweroff` 拦截脚本，无需 `-f`）。
+  4. 设备侧 busybox `wget` 不支持 POST 传 JSON，取消定时关机须用 `nc` 并精确计算 `Content-Length`。
+- **验收**：CI 52468426967 / 52469510092 / 52471261328 绿、静态 23 PASS / 0 FAIL；热更 `2.3.54-dev.845+b7b8ab0`，PID 207 连续（重启后 203）；真机 `T5.60-power-lowbat-guard.png`（低电保护 ON/OFF 切换与 `/api/services`、`xwebd_persist.conf` 一致）、`T5.61-power-timed-shutdown.png`（15 分钟档 14:48 倒计时）、`T5.61-dash-countdown.png`（到期前 30s「即将关机 00:18」提示条）；档位循环 15→30→45→60→0 全通过，到点确已断电并重新上电；三路日志仍 ERROR、0 行。
+- **P2 定时开机预检**：`/sys/class/rtc/rtc0/wakealarm` 设 `now+10s` + `wken_alarm=1`，10s 后 `/proc/interrupts` 的 `193: atc2603c RTC alarm` 由 0 增至 1、到期自动清零 → **开机态 RTC alarm 中断可用**；断电后能否保留并唤醒上电仍需裸机实测（有需现场按电源键的风险，待用户确认后执行）。
+
 ---
 
 ## 附：本次音量键修复的教训一句话版
