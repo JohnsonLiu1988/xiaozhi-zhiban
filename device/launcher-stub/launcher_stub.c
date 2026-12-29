@@ -4007,15 +4007,22 @@ static void settings_modal_draw(int cat)
     }
 }
 
-/* T5.64 第三层定时关机设置：选项按钮（sel=1 强调色淡底 + 强调描边） */
-static void tsd_btn(int idx, int x, int y, int w, int h, const char *label, int sel)
+/* T5.64 第三层定时关机设置：选项按钮（sel=1 强调色淡底 + 强调描边）
+ * T5.65 修复：热区写入 rx 指向的数组，定时关机用 g_tsd_rx、定时开机用 g_tsp_rx，
+ * 避免定时开机按钮热区误写入 g_tsd_rx 导致全部按钮不可点。 */
+static void tsd_btn_rx(int *rx, int x, int y, int w, int h, const char *label, int sel)
 {
     uint16_t fill = sel ? (ov_dark() ? 0x0A4A : 0xDCEF) : g_pal.topbar;
     settings_card(x, y, w, h, fill, sel ? g_pal.accent : g_pal.edge);
     dash_text_center(x + w / 2, y + (h - DASH_SMALL_H) / 2,
                      label, sel ? ov_title() : g_pal.ink, 0);
-    g_tsd_rx[idx][0] = x - 4; g_tsd_rx[idx][1] = y - 4;
-    g_tsd_rx[idx][2] = x + w + 4; g_tsd_rx[idx][3] = y + h + 4;
+    rx[0] = x - 4; rx[1] = y - 4;
+    rx[2] = x + w + 4; rx[3] = y + h + 4;
+}
+
+static void tsd_btn(int idx, int x, int y, int w, int h, const char *label, int sel)
+{
+    tsd_btn_rx(g_tsd_rx[idx], x, y, w, h, label, sel);
 }
 
 /* T5.64 第三层弹窗：定时关机（关闭 / 相对时长 / 指定时间点 HH:MM + 一次性|每日重复） */
@@ -4152,8 +4159,8 @@ static void settings_tsp_draw(void)
                      &g_overlay_back_x0, &g_overlay_back_y0,
                      &g_overlay_back_x1, &g_overlay_back_y1);
 
-    tsd_btn(TSP_R_OFF, 74, 128, 320, 52, "关闭", !g_tsp_edit_open);
-    tsd_btn(TSP_R_AT,  406, 128, 320, 52, "指定时间点", g_tsp_edit_open != 0);
+    tsd_btn_rx(g_tsp_rx[TSP_R_OFF], 74, 128, 320, 52, "关闭", !g_tsp_edit_open);
+    tsd_btn_rx(g_tsp_rx[TSP_R_AT],  406, 128, 320, 52, "指定时间点", g_tsp_edit_open != 0);
     if (!g_tsp_edit_open) {
         dash_tiny_center(400, 230, "定时开机已关闭 · 请选择指定时间点", g_pal.muted);
         dash_tiny_center(400, 268, "与原厂语音闹钟共用 RTC alarm，以本设置为准", g_pal.muted);
@@ -4177,8 +4184,8 @@ static void settings_tsp_draw(void)
                                  &g_tsp_rx[TSP_R_HP + i * 2][2],
                                  &g_tsp_rx[TSP_R_HP + i * 2][3]);
         }
-        tsd_btn(TSP_R_ONCE,  74, 304, 320, 46, "一次性", !g_tsp_edit_repeat);
-        tsd_btn(TSP_R_DAILY, 416, 304, 320, 46, "每日重复", g_tsp_edit_repeat != 0);
+        tsd_btn_rx(g_tsp_rx[TSP_R_ONCE],  74, 304, 320, 46, "一次性", !g_tsp_edit_repeat);
+        tsd_btn_rx(g_tsp_rx[TSP_R_DAILY], 416, 304, 320, 46, "每日重复", g_tsp_edit_repeat != 0);
 
         time_t now = time(NULL);
         struct tm tm;
@@ -4193,7 +4200,7 @@ static void settings_tsp_draw(void)
                  g_tsp_edit_repeat ? "每天" : (is_today ? "今天" : "明天"),
                  g_tsp_edit_h, g_tsp_edit_m, left / 3600, (left % 3600) / 60);
         dash_tiny_center(400, 366, preview, g_pal.muted);
-        tsd_btn(TSP_R_SAVE, 290, 398, 220, 44, "保存定时开机", 1);
+        tsd_btn_rx(g_tsp_rx[TSP_R_SAVE], 290, 398, 220, 44, "保存定时开机", 1);
     }
 }
 
