@@ -330,7 +330,34 @@ stub sound_fx.c ── audio_track_* ──> audio_service (pid 176) ──> spe
    - 通过后再在设置页提供「每日定时开机」时间设置；开机后清除一次性 alarm 防重复唤醒，并要求 RTC 已对时（`time(NULL) >= 2020`）才允许启用。
    - **互斥约束**：原厂 `libsystime.so` 的语音闹钟也占用同一个 RTC alarm，定时开机与闹钟须统一由单一 owner 管理或显式互斥，避免互相覆盖。
 
-### 9.5 主要风险
+### 9.5 优先级实施方案（2026-12-29 确定）
+
+按用户确认的优先级：**P0 低电保护 → P1 定时关机 → P2 定时开机（验证驱动）**。
+
+#### P0 低电保护（已落地）
+
+| 维度 | 设计 |
+|---|---|
+| 权威态 | xwebd `/var/upgrade/xwebd_persist.conf` 新增 `low_bat_guard`（默认 1），经 `/api/services`（`power.low_bat_guard.enabled`）与 `/api/services/toggle` 暴露；设备设置中心、面板服务页、底层 `xwplug_battery` 插件共用同一开关 |
+| 生效条件 | 仅放电且未充电（`status` 非 Charging/Full 且 USB/Wall online 均为 0）；开机动画、关机流程、充电动画期间跳过；插线立即解除预警与危急计数 |
+| 预警级 | `capacity ≤ 20%` 或 `voltage_now ≤ 3.55V` → dashboard 应用卡片与字幕区之间显示轻量橙红提示条「电量低，请及时充电」，滞回解除（>25% 且 >3.65V）避免边界抖动刷屏 |
+| 危急级 | `capacity ≤ 5%` 或 `voltage_now ≤ 3.35V` 连续 2 次（≈2s 防抖）→ 写 `/tmp/.low_bat_shutting_down` + `lowbattery.log`，调用 `fx_shutdown_start()` 自绘关机横幅 + `quit.wav` + `/sbin/poweroff -f`（绝对路径绕过 `/var/upgrade/poweroff` 伪低电拦截脚本） |
+| 底层兜底 | `xwplug_battery` 保留原 `≤3.35V` 连续 2×30s 写 `/tmp/sair_cmd.json`、150s 裸关机兜底；读同一 `low_bat_guard`，关闭时完全停发关机命令；检测到 `/tmp/.low_bat_shutting_down` 时跳过重复命令 |
+| 入口 | 主设置页顶栏「电源」按钮 → 「电源与定时」子页：电池实时状态（百分比/电压/充放电）+「低电保护」开关；面板「服务与功能」同步开关 |
+
+#### P1 定时关机（P0 验收后实施）
+
+- 与 P0 同一「电源与定时」子页，选项对齐原厂 `关闭 / 15 / 30 / 45 / 60 分钟`；
+- deadline（epoch 秒）持久化到 xwebd，重启仍在倒计时内则继续执行，过期自动复位；
+- 到期前 30s 在 dashboard 显示倒计时提示，到期复用 `fx_shutdown_start()`；升级/开机动画期间推迟；随时可选「关闭」取消；面板同步展示与取消。
+
+#### P2 定时开机（验证驱动，未通过不做 UI）
+
+- 裸机实验：`echo 1 > /sys/power/wakeups/wken_alarm` + 写 `/sys/class/rtc/rtc0/wakealarm = now+120` + `hwclock -w` + `/sbin/poweroff -f`，观察 2 分钟后是否自动上电，以及开机后 `alrm_pending` / `wakealarm` 状态；
+- 通过后才提供「每日定时开机」时间设置，并要求 RTC 已对时（`time(NULL) >= TIME_UNSET_EPOCH`）；开机后清除一次性 alarm；与原厂语音闹钟共用 RTC alarm 的互斥须一并解决；
+- 不通过则记录硬件/内核限制并终止该项，不开放不可靠的 UI。
+
+### 9.6 主要风险
 
 - 设备完全断电（拔市电且电池耗尽）时 RTC alarm 无法触发定时开机；
 - RTC 复位（2018-01-01）后定时开机时间不可信，须先完成网络对时；
