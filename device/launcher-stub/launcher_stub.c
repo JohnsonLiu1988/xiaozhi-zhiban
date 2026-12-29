@@ -74,6 +74,7 @@ static int g_stub_log_level = ZB_LL_DEFAULT;
 static char g_stub_log_level_raw[64] = "";
 
 static void stub_log_level_reload(void)
+{
     char buf[64] = {0};
     int fd = open(ZB_LAUNCHER_LOG_LEVEL_CONF, O_RDONLY);
     if (fd >= 0) {
