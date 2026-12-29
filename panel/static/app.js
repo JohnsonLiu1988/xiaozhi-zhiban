@@ -2033,6 +2033,9 @@ async function refreshXwebdServices() {
           tip: '设备顶部精灵触角的呼吸灯。关闭仅熄灯，不影响语音唤醒与播放；开关状态写入持久配置，重启保留。' },
         { name: '夜间定时熄灯（22:00–07:00）', service: 'led_night', on: d.led && d.led.night_mode,
           tip: '开启后每天 22:00–07:00 自动熄灭顶部呼吸灯，白天恢复为手动设置的开关状态；夜间手动开灯仍有效。' },
+        { name: '低电保护（预警 + 自动关机）', service: 'low_bat_guard',
+          on: d.power && d.power.low_bat_guard && d.power.low_bat_guard.enabled,
+          tip: '放电且未充电时：≤20%或3.55V显示低电预警；≤5%或3.35V连续2秒自动关机，避免锂电深度放电。与设备设置中心共享同一开关。' },
         { name: 'Telnet 终端', service: 'telnet', on: d.telnet && d.telnet.running, hint: '调试用' }
     ];
     togglable.forEach(function(item) {
@@ -2059,8 +2062,8 @@ async function toggleService(service, enable) {
         body: JSON.stringify({ service: service, action: action }),
     });
     if (r.ok) {
-        var label = ({ led: '顶部呼吸灯', led_night: '夜间定时熄灯', telnet: 'Telnet 终端',
-                       usb_lun: 'USB 存储', key_backlight: '按键背光' })[service] || service;
+        var label = ({ led: '顶部呼吸灯', led_night: '夜间定时熄灯', low_bat_guard: '低电保护',
+                       telnet: 'Telnet 终端', usb_lun: 'USB 存储', key_backlight: '按键背光' })[service] || service;
         toast(label + ' 已' + (enable ? '开启' : '关闭'), 'success');
     } else {
         toast('操作失败: ' + (r.error || ''), 'error');
