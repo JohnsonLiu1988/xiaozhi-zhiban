@@ -593,7 +593,7 @@ struct input_event { struct { long tv_sec; long tv_usec; } time;
 - **验收**：xwebd API 边界（`mode=2,at="22:15"` → `deadline=1798582500`；`25:00` → `400 Invalid at`；相对时长互斥；旧 `minutes=15` → `mode=1`）全通过；CI `52481907656` / `52482379920` / `52483164066` / `52483933546` / `52484393337` 全绿；热更 PID 207 连续，`/api/launcher/status` 与源码 SHA 一致；真机抓帧 `T5.64-home.png`（一级目录「定时ON」）、`T5.64-power-daily.png`（`ON 每天 22:15 关机 · 剩余 05:31:26 点按`）、`T5.64-tsd-at.png`（第三层每日 22:15 + 预览与权威 deadline 一致）。
 - **教训**：① 权威态 JSON 新增字段时，字符串偏移阈值要按「键名实际长度」留余量，不能沿用旧长度；② 分钟/秒/小时混算必须统一到同一量纲再格式化，且真机连续抓帧比单次截图更能发现时间跳变；③ 批量按行删除代码后用 `git diff` 校验函数头完整性，避免误删签名。
 
-### 4.50 T5.65 方案 B：指定时间点定时开机、原厂 `poweron` 认知修正与呼吸灯开机瞬闪 ✅（2026-12-29，launcher 2.3.54-dev.884+dc653b1 / xwebd 1.6.0-dev.887+efb0a3c）
+### 4.50 T5.65 方案 B：指定时间点定时开机、原厂 `poweron` 认知修正与呼吸灯开机瞬闪 ✅（2026-12-29，launcher 2.3.54-dev.884+dc653b1 / xwebd 1.6.0-dev.886+efb0a3c）
 
 - **需求与反馈**：用户确认「可以，按方案 B 开始做」；设备离线物理恢复后反馈「已恢复，似乎是死机状态，请一并检查一下。同时还发现，虽然呼吸灯是关闭，但是开机会亮一段时间，请一起修复」。
 - **charger 模式认知修正（关键）**：此前 §4.45/§4.46 认为 RTC 断电唤醒进 `androidboot.mode=charger` 后必须自行改写 charger 引导。深挖原厂 `/usr/bin/manager` 发现其在 charger 模式会拉起 `/usr/bin/poweron`，后者通过 `/dev/rtc0` 的 `RTC_ALM_READ` 读取**未来** alarm 并等待到点，随后 `touch /tmp/alarm_pending` 退出，manager 随即挂载 `/mnt/udisk` 并拉起完整服务链与桌面。P2 裸机失败的根因是 alarm 在**真正断电期间**已到期清零，boot 后 `poweron` 读不到未来闹钟才停在充电动画；**常规 USB/AC 常连路径完全可复用原厂链路**。故 B0 收敛为 `device/xwebd/scripts/rtc_poweron_boot.sh`（`boot_watchdog.sh` 延迟 6s 调用），仅在「charger 模式 + pending 标记已到期 + launcher 未运行」时补挂 `/dev/nand0p6` 到 `/mnt/udisk` 并拉起 launcher/sair；alarm 仍在未来或桌面已启动时直接退出，不干预原厂 `poweron` 与正常插充。
