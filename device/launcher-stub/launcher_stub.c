@@ -2836,7 +2836,10 @@ static int g_set_about_x0=0, g_set_about_y0=0, g_set_about_x1=0, g_set_about_y1=
 /* T5.60 电源与定时子页：顶栏入口 + 低电保护开关卡 */
 static int g_set_power_x0=0, g_set_power_y0=0, g_set_power_x1=0, g_set_power_y1=0;
 static int g_set_lowbat_x0=0, g_set_lowbat_y0=0, g_set_lowbat_x1=0, g_set_lowbat_y1=0;
+static int g_set_timed_x0=0, g_set_timed_y0=0, g_set_timed_x1=0, g_set_timed_y1=0;
 static int g_low_bat_guard = 1; /* xwebd 权威态，默认开；与 xwplug_battery 共用 */
+static int g_timed_min = 0;     /* T5.61 定时关机：0/15/30/45/60 */
+static long g_timed_deadline = 0; /* epoch 秒，0=未排定 */
 static volatile int g_about_active = 0; /* 关于本机版本弹窗 */
 static int g_about_btn_x0=0, g_about_btn_y0=0, g_about_btn_x1=0, g_about_btn_y1=0;
 /* S3 音量/亮度 +- 热区 */
@@ -3565,6 +3568,22 @@ static void settings_led_poll(void)
                 }
             }
         }
+        /* T5.61: 同步定时关机分钟数与 deadline（重启不丢） */
+        const char *ts = strstr(pw, "\"timed_shutdown\":");
+        if (ts && ts - pw <= 96) {
+            const char *mn = strstr(ts, "\"minutes\":");
+            const char *dl = strstr(ts, "\"deadline\":");
+            int mins = -1;
+            long deadline = 0;
+            if (mn && mn - ts <= 64) mins = atoi(mn + 10);
+            if (dl && dl - ts <= 96) deadline = atol(dl + 11);
+            if (mins >= 0 && (mins != g_timed_min || deadline != g_timed_deadline)) {
+                g_timed_min = mins;
+                g_timed_deadline = deadline;
+                if (g_settings_active && g_settings_page == 2) g_tap_dirty = 1;
+                LOG_I("timed shutdown authority -> %d min deadline=%ld", mins, deadline);
+            }
+        }
     }
     if (changed && g_settings_active) g_tap_dirty = 1;
 }
@@ -3584,6 +3603,23 @@ static void settings_toggle_low_bat(void)
     g_low_bat_guard = on;
     g_tap_dirty = 1;
     LOG_I("settings low bat guard -> %s", on ? "on" : "off");
+}
+
+/* T5.61 定时关机：写 xwebd 权威态（minutes 0/15/30/45/60），deadline 由 xwebd 统一算并持久化 */
+static void settings_set_timed_shutdown(int mins)
+{
+    char body[128];
+    snprintf(body, sizeof(body),
+             "{\"service\":\"timed_shutdown\",\"action\":\"%s\",\"minutes\":%d}",
+             mins ? "enable" : "disable", mins);
+    char resp[512];
+    if (settings_xwebd_http("POST", "/api/services/toggle", body, resp, sizeof(resp)) != 0) {
+        LOG_E("settings timed_shutdown set failed min=%d", mins);
+        return;
+    }
+    settings_led_poll(); /* 回读权威 deadline */
+    g_tap_dirty = 1;
+    LOG_I("settings timed shutdown -> %d min (deadline=%ld)", g_timed_min, g_timed_deadline);
 }
 
 static void settings_toggle_led(void)
@@ -3781,7 +3817,11 @@ static void power_page_draw(void)
     const uint16_t CARD = g_pal.card, EDGE = g_pal.edge;
     const uint16_t INK = g_pal.ink, MUTED = g_pal.muted;
     overlay_bg_init(OVERLAY_BG_SETTINGS);
-    overlay_topbar("电源与定时", 8);
+    /* 顶栏标题用 18px 抗锯齿中文（36px 大字集仅含「设置/查单词/识字」） */
+    settings_dim_region(0, 76, ov_dark() ? 205 : 24);
+    fb_rect(0, 75, UI_W, 1, g_pal.edge);
+    dash_blit_rgba(g_dash_set_icon_gear, DASH_SET_ICON_SZ, DASH_SET_ICON_SZ, 20, 14);
+    dash_text(80, 28, "电源与定时", ov_title(), 0);
     g_overlay_back_x0 = g_overlay_back_x1 = 0;
     overlay_back_btn(660, 12, 116, 48, "返回",
                      &g_overlay_back_x0, &g_overlay_back_y0,
@@ -3789,7 +3829,7 @@ static void power_page_draw(void)
 
     char line[128];
     int gx = 24, cw = 752, ch = 54;
-    int y1 = 98, y2 = 178;
+    int y1 = 98, y2 = 178, y3 = 258, y4 = 338;
 
     settings_section(76, "电池与保护");
     settings_card(gx, y1, cw, ch, CARD, EDGE);
@@ -3816,6 +3856,28 @@ static void power_page_draw(void)
                    g_low_bat_guard ? "ON 20%或3.55V预警 · 5%或3.35V自动关机"
                                    : "OFF 已关闭 点按开启（不再自动关机）", MUTED);
     settings_toggle_pill(gx + cw - 104, y2 + 12, g_low_bat_guard != 0);
+
+    settings_section(236, "定时开关机");
+    g_set_timed_x0 = gx - 8;      g_set_timed_y0 = y3 - 8;
+    g_set_timed_x1 = gx + cw + 8; g_set_timed_y1 = y3 + ch;
+    settings_card(gx, y3, cw, ch, CARD, EDGE);
+    dash_blit_rgba(g_dash_set_icons[6], DASH_SET_ICON_SZ, DASH_SET_ICON_SZ, gx + 12, y3 + 3);
+    dash_text(gx + 70, y3 + 4, "定时关机", INK, 0);
+    if (g_timed_min > 0 && g_timed_deadline > 0) {
+        long left = g_timed_deadline - (long)time(NULL);
+        if (left < 0) left = 0;
+        snprintf(line, sizeof(line), "ON %d分钟档 · 剩余 %02ld:%02ld 点按切换",
+                 g_timed_min, left / 60, left % 60);
+    } else {
+        snprintf(line, sizeof(line), "OFF 点按设置 15/30/45/60 分钟");
+    }
+    dash_tiny_text(gx + 70, y3 + 30, line, MUTED);
+    settings_toggle_pill(gx + cw - 104, y3 + 12, g_timed_min > 0);
+
+    settings_card(gx, y4, cw, ch, CARD, EDGE);
+    dash_blit_rgba(g_dash_set_icons[4], DASH_SET_ICON_SZ, DASH_SET_ICON_SZ, gx + 12, y4 + 3);
+    dash_text(gx + 70, y4 + 4, "定时开机", INK, 0);
+    dash_tiny_text(gx + 70, y4 + 30, "未开放 待 RTC 断电唤醒实测通过后启用", MUTED);
 }
 
 static void power_page_tap(int x, int y)
@@ -3832,6 +3894,15 @@ static void power_page_tap(int x, int y)
     if (x >= g_set_lowbat_x0 && x <= g_set_lowbat_x1 &&
         y >= g_set_lowbat_y0 && y <= g_set_lowbat_y1) {
         settings_toggle_low_bat();
+        return;
+    }
+    /* T5.61: 定时关机整卡循环 关闭 → 15 → 30 → 45 → 60 → 关闭 */
+    if (x >= g_set_timed_x0 && x <= g_set_timed_x1 &&
+        y >= g_set_timed_y0 && y <= g_set_timed_y1) {
+        static const int mins[6] = {0, 15, 30, 45, 60};
+        int idx = 0;
+        for (int i = 0; i < 5; i++) if (g_timed_min == mins[i]) { idx = i; break; }
+        settings_set_timed_shutdown(mins[(idx + 1) % 5]);
         return;
     }
 }
@@ -7721,7 +7792,17 @@ static void power_guard_tick(int ticks)
     uint64_t now = mono_ms();
     if (!g_settings_active && now - g_low_bat_poll_ms >= 5000) {
         g_low_bat_poll_ms = now;
-        settings_led_poll(); /* 同步面板/底层插件改过的 low_bat_guard */
+        settings_led_poll(); /* 同步面板/底层插件改过的 low_bat_guard 与定时关机 */
+    }
+    /* T5.61 定时关机到期：复用已验收的自绘关机横幅 + /sbin/poweroff -f */
+    if (g_timed_deadline > 0 && (long)time(NULL) >= g_timed_deadline) {
+        LOG_I("timed shutdown due deadline=%ld min=%d", g_timed_deadline, g_timed_min);
+        g_timed_deadline = 0;
+        g_timed_min = 0;
+        g_low_bat_warn = 0;
+        fx_shutdown_start();
+        g_tap_dirty = 1;
+        return;
     }
     if (!g_low_bat_guard) {
         if (g_low_bat_warn) { g_low_bat_warn = 0; g_tap_dirty = 1; }
@@ -8035,8 +8116,16 @@ static void draw_ui(void)
     }
 #endif /* DASH_SHOW_SUBTITLE */
 
-    /* T5.60 低电预警条：应用卡片与字幕区之间，不遮挡字幕与卡片 */
-    if (g_low_bat_warn) {
+    /* T5.60/T5.61 电源提示条：应用卡片与字幕区之间，不遮挡字幕与卡片 */
+    if (g_timed_deadline > 0) {
+        long left = g_timed_deadline - (long)time(NULL);
+        if (left > 0 && left <= 30) {
+            char tip[48];
+            snprintf(tip, sizeof(tip), "即将关机 %02ld:%02ld", left / 60, left % 60);
+            fb_round_rect(104, 392, 290, 26, 12, 0xE2C7);
+            dash_tiny_center(104 + 145, 397, tip, 0xFFFF);
+        }
+    } else if (g_low_bat_warn) {
         fb_round_rect(104, 392, 290, 26, 12, 0xE2C7);
         dash_tiny_center(104 + 145, 397, "电量低，请及时充电", 0xFFFF);
     }

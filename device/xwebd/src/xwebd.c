@@ -86,6 +86,8 @@ static int g_persist_led_night = 0;   /* T5.45 夜间定时熄灯(22:00-07:00)�
 static int g_led_night_enforced = 0;  /* 当前是否处于夜间熄灯态 */
 static time_t g_led_night_last_check = 0;
 static int g_persist_low_bat_guard = 1; /* T5.60 低电保护，默认开（launcher 与 battery 插件共用） */
+static int g_persist_timed_shutdown_min = 0;   /* T5.61 定时关机：0/15/30/45/60 分钟 */
+static long g_timed_shutdown_deadline = 0;     /* epoch 秒；0=未排定，重启不丢 */
 static int g_persist_precache = 0;
 static char g_persist_custom_ws_url[512] = "";
 
@@ -1183,7 +1185,8 @@ static int handle_get_services(int fd, const char *body, const char *query) {
         "\"usb_lun\":{\"enabled\":%s},"
         "\"led\":{\"enabled\":%s,\"night_mode\":%s},"
         "\"audio_precache\":{\"enabled\":%s},"
-        "\"power\":{\"low_bat_guard\":{\"enabled\":%s}},"
+        "\"power\":{\"low_bat_guard\":{\"enabled\":%s},"
+        "\"timed_shutdown\":{\"minutes\":%d,\"deadline\":%ld}},"
         "\"custom_ws_url\":\"%s\","
         "\"key_backlight\":{\"enabled\":%s}}",
         telnet_running ? "true" : "false",
@@ -1195,6 +1198,7 @@ static int handle_get_services(int fd, const char *body, const char *query) {
         g_persist_led_night ? "true" : "false",
         precache_enabled ? "true" : "false",
         g_persist_low_bat_guard ? "true" : "false",
+        g_persist_timed_shutdown_min, g_timed_shutdown_deadline,
         esc_ws_url,
         key_backlight_enabled == -1 ? "null" : (key_backlight_enabled ? "true" : "false"));
     return send_response(fd, 200, "application/json", buf, len);
@@ -1218,13 +1222,15 @@ static int is_usb_data_mode(void) {
 static void save_persist_conf(void) {
     char buf[1024];
     int len = snprintf(buf, sizeof(buf),
-                       "usb_lun=%d\ntelnet=%d\nled=%d\nled_night=%d\nprecache=%d\nlow_bat_guard=%d\nlog_level=%s\ncustom_ws_url=%s\n",
+                       "usb_lun=%d\ntelnet=%d\nled=%d\nled_night=%d\nprecache=%d\nlow_bat_guard=%d\n"
+                       "timed_shutdown_min=%d\ntimed_shutdown_deadline=%ld\nlog_level=%s\ncustom_ws_url=%s\n",
                        g_persist_usb_lun >= 0 ? g_persist_usb_lun : 0,
                        g_persist_telnet >= 0 ? g_persist_telnet : 1,
                        g_persist_led >= 0 ? g_persist_led : 1,
                        g_persist_led_night,
                        g_persist_precache,
                        g_persist_low_bat_guard,
+                       g_persist_timed_shutdown_min, g_timed_shutdown_deadline,
                        zb_log_level_name(g_plog_level),
                        g_persist_custom_ws_url);
     char tmp_path[256];
@@ -1265,6 +1271,16 @@ static void load_persist_conf(void) {
     /* T5.60: 旧配置无该键时保持默认开 */
     p = strstr(buf, "low_bat_guard=");
     if (p) g_persist_low_bat_guard = atoi(p + 14) ? 1 : 0;
+    p = strstr(buf, "timed_shutdown_min=");
+    if (p) g_persist_timed_shutdown_min = atoi(p + 19);
+    p = strstr(buf, "timed_shutdown_deadline=");
+    if (p) g_timed_shutdown_deadline = atol(p + 24);
+    /* 关机完成后再次开机，过期 deadline 自动复位，避免立刻二次关机 */
+    if (g_timed_shutdown_deadline > 0 && g_timed_shutdown_deadline <= time(NULL)) {
+        g_timed_shutdown_deadline = 0;
+        g_persist_timed_shutdown_min = 0;
+        save_persist_conf();
+    }
     /* T5.37: 恢复持久化的日志级别；旧配置无该键时保持默认 WARN */
     p = strstr(buf, "log_level=");
     if (p) {
@@ -1462,6 +1478,19 @@ static int handle_post_service_toggle(int fd, const char *body, const char *quer
         g_persist_low_bat_guard = enable;
         save_persist_conf();
         XLOG_I(TAG, "低电保护: %s", enable ? "enabled" : "disabled");
+    } else if (strcmp(service, "timed_shutdown") == 0) {
+        int mins = -1;
+        if (parse_json_int(body, "minutes", &mins) == 0) {
+            /* 仅允许 0/15/30/45/60，与原厂设置菜单一致 */
+        } else {
+            mins = enable ? 15 : 0;
+        }
+        if (mins != 0 && mins != 15 && mins != 30 && mins != 45 && mins != 60)
+            return send_error(fd, 400, "Invalid minutes (expected 0/15/30/45/60)");
+        g_persist_timed_shutdown_min = mins;
+        g_timed_shutdown_deadline = mins ? (long)time(NULL) + (long)mins * 60 : 0;
+        save_persist_conf();
+        XLOG_I(TAG, "定时关机: %d 分钟 (deadline=%ld)", mins, g_timed_shutdown_deadline);
     } else if (strcmp(service, "custom_ws_url") == 0) {
         char url[512] = {0};
         const char *url_key = strstr(body, "\"value\"");

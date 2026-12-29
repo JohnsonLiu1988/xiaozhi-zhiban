@@ -2049,8 +2049,34 @@ async function refreshXwebdServices() {
         if (item.hint) html += '<span class="svc-hint">' + item.hint + '</span>';
         html += '</div>';
     });
+    /* T5.61 定时关机：选项对齐原厂 0/15/30/45/60 分钟，与设备设置中心同源 */
+    var ts = d.power && d.power.timed_shutdown;
+    if (ts) {
+        html += '<div class="svc-item">';
+        html += '<span class="svc-name">定时关机</span>';
+        html += tip('到期自动播放关机动画并断电；倒计时持久化，重启设备后仍有效。与设备「设置→电源」共享同一状态。');
+        html += '<select class="svc-select" onchange="setTimedShutdown(Number(this.value))">';
+        [0, 15, 30, 45, 60].forEach(function(m) {
+            html += '<option value="' + m + '"' + (ts.minutes === m ? ' selected' : '') + '>'
+                  + (m ? m + ' 分钟' : '关闭') + '</option>';
+        });
+        html += '</select></div>';
+    }
     var container = $('xwebdSvcList');
     if (container) container.innerHTML = html;
+}
+
+async function setTimedShutdown(mins) {
+    if (!S.wl.connected) return;
+    var r = await api('/api/services/toggle', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ service: 'timed_shutdown', action: mins ? 'enable' : 'disable', minutes: mins }),
+    });
+    if (r.ok) toast('定时关机已' + (mins ? '设为 ' + mins + ' 分钟' : '关闭'), 'success');
+    else toast('操作失败: ' + (r.error || ''), 'error');
+    await new Promise(function(resolve) { setTimeout(resolve, 400); });
+    await refreshXwebdServices();
 }
 
 async function toggleService(service, enable) {
