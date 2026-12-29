@@ -87,7 +87,40 @@ static int g_led_night_enforced = 0;  /* 当前是否处于夜间熄灯态 */
 static time_t g_led_night_last_check = 0;
 static int g_persist_low_bat_guard = 1; /* T5.60 低电保护，默认开（launcher 与 battery 插件共用） */
 static int g_persist_timed_shutdown_min = 0;   /* T5.61 定时关机：0/15/30/45/60 分钟 */
+static int g_persist_tsd_mode = 0;             /* T5.64: 0=关闭 1=相对时长 2=指定时间点 */
+static int g_persist_tsd_at = 0;               /* HHMM，如 2215 */
+static int g_persist_tsd_repeat = 0;           /* 0=一次性 1=每日重复 */
 static long g_timed_shutdown_deadline = 0;     /* epoch 秒；0=未排定，重启不丢 */
+
+#define TSD_TIME_TRUST_EPOCH 1577836800L       /* 2020-01-01，低于此视为 RTC 未对时 */
+
+/* 计算指定时间点 HHMM 的下一次触发 epoch（今天或明天，绝不立刻关机） */
+static long timed_shutdown_compute_at(int hhmm)
+{
+    int hh = hhmm / 100, mm = hhmm % 100;
+    if (hh < 0 || hh > 23 || mm < 0 || mm > 59) return 0;
+    time_t now = time(NULL);
+    if (now < (time_t)TSD_TIME_TRUST_EPOCH) return 0;
+    struct tm tm;
+    localtime_r(&now, &tm);
+    tm.tm_hour = hh; tm.tm_min = mm; tm.tm_sec = 0; tm.tm_isdst = -1;
+    time_t target = mktime(&tm);
+    if (target <= now) {
+        tm.tm_mday += 1;
+        tm.tm_isdst = -1;
+        target = mktime(&tm);
+    }
+    return (long)target;
+}
+
+static void timed_shutdown_clear_all(void)
+{
+    g_persist_tsd_mode = 0;
+    g_persist_timed_shutdown_min = 0;
+    g_persist_tsd_at = 0;
+    g_persist_tsd_repeat = 0;
+    g_timed_shutdown_deadline = 0;
+}
 static int g_persist_precache = 0;
 static char g_persist_custom_ws_url[512] = "";
 
@@ -1175,6 +1208,12 @@ static int handle_get_services(int fd, const char *body, const char *query) {
 
     char esc_ws_url[512] = "";
     json_escape(g_persist_custom_ws_url, esc_ws_url, sizeof(esc_ws_url));
+    char tsd_at_str[8];
+    if (g_persist_tsd_mode == 2 && g_persist_tsd_at > 0)
+        snprintf(tsd_at_str, sizeof(tsd_at_str), "%02d:%02d",
+                 g_persist_tsd_at / 100, g_persist_tsd_at % 100);
+    else
+        snprintf(tsd_at_str, sizeof(tsd_at_str), "--:--");
 
     char buf[1024];
     int len = snprintf(buf, sizeof(buf),
@@ -1186,7 +1225,7 @@ static int handle_get_services(int fd, const char *body, const char *query) {
         "\"led\":{\"enabled\":%s,\"night_mode\":%s},"
         "\"audio_precache\":{\"enabled\":%s},"
         "\"power\":{\"low_bat_guard\":{\"enabled\":%s},"
-        "\"timed_shutdown\":{\"minutes\":%d,\"deadline\":%ld}},"
+        "\"timed_shutdown\":{\"mode\":%d,\"minutes\":%d,\"at\":\"%s\",\"repeat\":%d,\"deadline\":%ld}},"
         "\"custom_ws_url\":\"%s\","
         "\"key_backlight\":{\"enabled\":%s}}",
         telnet_running ? "true" : "false",
@@ -1198,7 +1237,8 @@ static int handle_get_services(int fd, const char *body, const char *query) {
         g_persist_led_night ? "true" : "false",
         precache_enabled ? "true" : "false",
         g_persist_low_bat_guard ? "true" : "false",
-        g_persist_timed_shutdown_min, g_timed_shutdown_deadline,
+        g_persist_tsd_mode, g_persist_timed_shutdown_min, tsd_at_str,
+        g_persist_tsd_repeat, g_timed_shutdown_deadline,
         esc_ws_url,
         key_backlight_enabled == -1 ? "null" : (key_backlight_enabled ? "true" : "false"));
     return send_response(fd, 200, "application/json", buf, len);
@@ -1223,6 +1263,7 @@ static void save_persist_conf(void) {
     char buf[1024];
     int len = snprintf(buf, sizeof(buf),
                        "usb_lun=%d\ntelnet=%d\nled=%d\nled_night=%d\nprecache=%d\nlow_bat_guard=%d\n"
+                       "timed_shutdown_mode=%d\ntimed_shutdown_at=%04d\ntimed_shutdown_repeat=%d\n"
                        "timed_shutdown_min=%d\ntimed_shutdown_deadline=%ld\nlog_level=%s\ncustom_ws_url=%s\n",
                        g_persist_usb_lun >= 0 ? g_persist_usb_lun : 0,
                        g_persist_telnet >= 0 ? g_persist_telnet : 1,
@@ -1230,6 +1271,7 @@ static void save_persist_conf(void) {
                        g_persist_led_night,
                        g_persist_precache,
                        g_persist_low_bat_guard,
+                       g_persist_tsd_mode, g_persist_tsd_at, g_persist_tsd_repeat,
                        g_persist_timed_shutdown_min, g_timed_shutdown_deadline,
                        zb_log_level_name(g_plog_level),
                        g_persist_custom_ws_url);
@@ -1271,16 +1313,19 @@ static void load_persist_conf(void) {
     /* T5.60: 旧配置无该键时保持默认开 */
     p = strstr(buf, "low_bat_guard=");
     if (p) g_persist_low_bat_guard = atoi(p + 14) ? 1 : 0;
+    p = strstr(buf, "timed_shutdown_mode=");
+    if (p) g_persist_tsd_mode = atoi(p + 20);
+    p = strstr(buf, "timed_shutdown_at=");
+    if (p) g_persist_tsd_at = atoi(p + 18);
+    p = strstr(buf, "timed_shutdown_repeat=");
+    if (p) g_persist_tsd_repeat = atoi(p + 22) ? 1 : 0;
     p = strstr(buf, "timed_shutdown_min=");
     if (p) g_persist_timed_shutdown_min = atoi(p + 19);
     p = strstr(buf, "timed_shutdown_deadline=");
     if (p) g_timed_shutdown_deadline = atol(p + 24);
-    /* 关机完成后再次开机，过期 deadline 自动复位，避免立刻二次关机 */
-    if (g_timed_shutdown_deadline > 0 && g_timed_shutdown_deadline <= time(NULL)) {
-        g_timed_shutdown_deadline = 0;
-        g_persist_timed_shutdown_min = 0;
-        save_persist_conf();
-    }
+    /* 旧配置兼容：无 mode 键但有分钟数 → 相对时长模式 */
+    if (!strstr(buf, "timed_shutdown_mode=") && g_persist_timed_shutdown_min > 0)
+        g_persist_tsd_mode = 1;
     /* T5.37: 恢复持久化的日志级别；旧配置无该键时保持默认 WARN */
     p = strstr(buf, "log_level=");
     if (p) {
@@ -1297,6 +1342,18 @@ static void load_persist_conf(void) {
         while (*p && *p != '\n' && *p != '\r' && i < (int)sizeof(g_persist_custom_ws_url) - 1)
             g_persist_custom_ws_url[i++] = *p++;
         g_persist_custom_ws_url[i] = '\0';
+    }
+    /* 关机完成后再次开机，过期 deadline 自动复位/重算，避免立刻二次关机。
+     * 放在 log_level 加载之后 save，避免把持久化日志级别重置为默认值。 */
+    if (g_timed_shutdown_deadline > 0 && g_timed_shutdown_deadline <= time(NULL)) {
+        if (g_persist_tsd_mode == 2 && g_persist_tsd_repeat) {
+            long nd = timed_shutdown_compute_at(g_persist_tsd_at);
+            if (nd > 0) g_timed_shutdown_deadline = nd;
+            else timed_shutdown_clear_all();
+        } else {
+            timed_shutdown_clear_all();
+        }
+        save_persist_conf();
     }
 }
 
@@ -1479,18 +1536,67 @@ static int handle_post_service_toggle(int fd, const char *body, const char *quer
         save_persist_conf();
         XLOG_I(TAG, "低电保护: %s", enable ? "enabled" : "disabled");
     } else if (strcmp(service, "timed_shutdown") == 0) {
-        int mins = -1;
-        if (parse_json_int(body, "minutes", &mins) == 0) {
-            /* 仅允许 0/15/30/45/60，与原厂设置菜单一致 */
-        } else {
-            mins = enable ? 15 : 0;
+        /* T5.64: mode=0 关闭 / 1 相对时长 / 2 指定时间点；兼容 P1 仅传 minutes 的请求 */
+        char mode_str[24] = "", at_str[24] = "";
+        int mode = -1, mins = -1, at = 0, repeat = 0;
+        if (parse_json_str(body, "mode", mode_str, sizeof(mode_str)) == 0) {
+            if (strcmp(mode_str, "off") == 0) mode = 0;
+            else if (strcmp(mode_str, "duration") == 0) mode = 1;
+            else if (strcmp(mode_str, "at") == 0) mode = 2;
+        } else if (parse_json_int(body, "mode", &mode) != 0) {
+            mode = -1;
         }
-        if (mins != 0 && mins != 15 && mins != 30 && mins != 45 && mins != 60)
-            return send_error(fd, 400, "Invalid minutes (expected 0/15/30/45/60)");
-        g_persist_timed_shutdown_min = mins;
-        g_timed_shutdown_deadline = mins ? (long)time(NULL) + (long)mins * 60 : 0;
-        save_persist_conf();
-        XLOG_I(TAG, "定时关机: %d 分钟 (deadline=%ld)", mins, g_timed_shutdown_deadline);
+        if (parse_json_str(body, "at", at_str, sizeof(at_str)) == 0) {
+            int hh = 0, mm = 0;
+            if (sscanf(at_str, "%2d:%2d", &hh, &mm) == 2) at = hh * 100 + mm;
+        } else if (parse_json_int(body, "at", &at) != 0) {
+            at = 0;
+        }
+        if (parse_json_int(body, "repeat", &repeat) != 0) repeat = 0;
+        if (parse_json_int(body, "minutes", &mins) != 0) mins = -1;
+        if (mode < 0) { /* 旧请求：按相对时长处理 */
+            mode = enable ? 1 : 0;
+            if (!enable) mins = 0;
+            else if (mins < 0) mins = 15;
+        }
+        if (mode == 0 || !enable) {
+            timed_shutdown_clear_all();
+            save_persist_conf();
+            XLOG_I(TAG, "定时关机: 关闭");
+        } else if (mode == 1) {
+            if (mins != 0 && mins != 15 && mins != 30 && mins != 45 && mins != 60)
+                return send_error(fd, 400, "Invalid minutes (expected 0/15/30/45/60)");
+            if (mins == 0) {
+                timed_shutdown_clear_all();
+                save_persist_conf();
+                XLOG_I(TAG, "定时关机: 关闭");
+            } else {
+                g_persist_tsd_mode = 1;
+                g_persist_timed_shutdown_min = mins;
+                g_persist_tsd_at = 0;
+                g_persist_tsd_repeat = 0;
+                g_timed_shutdown_deadline = (long)time(NULL) + (long)mins * 60;
+                save_persist_conf();
+                XLOG_I(TAG, "定时关机: %d 分钟 (deadline=%ld)", mins, g_timed_shutdown_deadline);
+            }
+        } else if (mode == 2) {
+            int hh = at / 100, mm = at % 100;
+            if (hh < 0 || hh > 23 || mm < 0 || mm > 59)
+                return send_error(fd, 400, "Invalid at (expected HHMM or HH:MM)");
+            long dl = timed_shutdown_compute_at(at);
+            if (dl <= 0)
+                return send_error(fd, 400, "RTC time unset, cannot schedule absolute shutdown");
+            g_persist_tsd_mode = 2;
+            g_persist_timed_shutdown_min = 0;
+            g_persist_tsd_at = at;
+            g_persist_tsd_repeat = repeat ? 1 : 0;
+            g_timed_shutdown_deadline = dl;
+            save_persist_conf();
+            XLOG_I(TAG, "定时关机: 指定时间 %02d:%02d repeat=%d (deadline=%ld)",
+                   hh, mm, g_persist_tsd_repeat, dl);
+        } else {
+            return send_error(fd, 400, "Invalid mode (expected 0/1/2 or off/duration/at)");
+        }
     } else if (strcmp(service, "custom_ws_url") == 0) {
         char url[512] = {0};
         const char *url_key = strstr(body, "\"value\"");

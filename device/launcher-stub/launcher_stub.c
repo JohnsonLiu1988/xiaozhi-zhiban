@@ -2818,10 +2818,24 @@ enum {
     SET_CAT_POWER,
     SET_CAT_TIME,
     SET_CAT_ABOUT,
+    SET_CAT_TSD,            /* T5.64 第三层：定时关机设置（相对时长 / 指定时间点） */
 };
 static int g_settings_cat = SET_CAT_NONE;
 static int g_shome_x0[6], g_shome_y0[6], g_shome_x1[6], g_shome_y1[6]; /* 一级 6 分类热区 */
 static int g_modal_x0 = 0, g_modal_y0 = 0, g_modal_x1 = 0, g_modal_y1 = 0; /* 二级浮层范围 */
+/* T5.64 指定时间点定时关机：权威态 + 第三层编辑态 + 热区 */
+static int g_tsd_mode = 0;      /* 0=关闭 1=相对时长 2=指定时间点 */
+static int g_tsd_at = 0;        /* HHMM，如 2215 */
+static int g_tsd_repeat = 0;    /* 0=一次性 1=每日重复 */
+static int g_tsd_edit_h = 22, g_tsd_edit_m = 15, g_tsd_edit_repeat = 0;
+static time_t g_tsd_last_seen_time = 0;
+enum {
+    TSD_R_OFF = 0, TSD_R_DUR, TSD_R_AT,
+    TSD_R_M15, TSD_R_M30, TSD_R_M45, TSD_R_M60,
+    TSD_R_HM, TSD_R_HP, TSD_R_MM, TSD_R_MP,
+    TSD_R_ONCE, TSD_R_DAILY, TSD_R_SAVE, TSD_R_COUNT
+};
+static int g_tsd_rx[TSD_R_COUNT][4];
 /* 子页返回防抖：从 WiFi/时间/关于页返回设置中心后, 同轮 key_evt 不得再关掉设置中心 */
 static uint64_t g_settings_back_ms = 0;
 /* WiFi 覆盖层来源：1=由设置中心进入(返回回设置页), 0=面板独立弹窗(关闭回主屏) */
@@ -3418,9 +3432,9 @@ static void settings_tick(int key_activity)
     /* 短按 HOME 等按键活动视为返回；音量键不关（由调用方只传 key_evt）。
      * 刚从子页返回设置中心的同轮 key_evt 不立刻关闭，避免一键跳过设置页。 */
     if (key_activity && !(g_settings_back_ms && mono_ms() - g_settings_back_ms < 300)) {
-        /* T5.63: 二级弹窗先返回一级目录，再按一次才回主屏 */
+        /* T5.63/64: 逐层返回（第三层→电源弹窗→一级目录→主屏） */
         if (g_settings_cat != SET_CAT_HOME) {
-            settings_back_to_home("key");
+            settings_back_one_level("key");
         } else {
             settings_close("key");
         }
@@ -3581,23 +3595,49 @@ static void settings_led_poll(void)
                 }
             }
         }
-        /* T5.61: 同步定时关机分钟数与 deadline（重启不丢） */
+        /* T5.64: 同步定时关机 mode/minutes/at/repeat/deadline（重启不丢） */
         const char *ts = strstr(pw, "\"timed_shutdown\":");
-        if (ts && ts - pw <= 96) {
+        if (ts && ts - pw <= 128) {
+            const char *md = strstr(ts, "\"mode\":");
+            const char *at = strstr(ts, "\"at\":");
+            const char *rp = strstr(ts, "\"repeat\":");
             const char *mn = strstr(ts, "\"minutes\":");
             const char *dl = strstr(ts, "\"deadline\":");
-            int mins = -1;
+            int mode = -1, atv = 0, rep = 0, mins = -1;
             long deadline = 0;
-            if (mn && mn - ts <= 64) mins = atoi(mn + 10);
-            if (dl && dl - ts <= 96) deadline = atol(dl + 11);
-            if (mins >= 0 && (mins != g_timed_min || deadline != g_timed_deadline)) {
-                g_timed_min = mins;
-                g_timed_deadline = deadline;
-                if (g_settings_cat == SET_CAT_POWER) g_tap_dirty = 1;
-                LOG_I("timed shutdown authority -> %d min deadline=%ld", mins, deadline);
+            if (md && md - ts <= 16) mode = atoi(md + 7);
+            if (at && at - ts <= 48) {
+                int hh = 0, mm = 0;
+                if (sscanf(at + 6, "%2d:%2d", &hh, &mm) == 2) atv = hh * 100 + mm;
+            }
+            if (rp && rp - ts <= 64) rep = atoi(rp + 9) ? 1 : 0;
+            if (mn && mn - ts <= 80) mins = atoi(mn + 10);
+            if (dl && dl - ts <= 112) deadline = atol(dl + 11);
+            if (mode >= 0 && (mode != g_tsd_mode || atv != g_tsd_at ||
+                              rep != g_tsd_repeat || mins != g_timed_min ||
+                              deadline != g_timed_deadline)) {
+                g_tsd_mode = mode; g_tsd_at = atv; g_tsd_repeat = rep;
+                g_timed_min = mins; g_timed_deadline = deadline;
+                if (g_settings_cat == SET_CAT_POWER || g_settings_cat == SET_CAT_TSD ||
+                    g_settings_cat == SET_CAT_HOME) g_tap_dirty = 1;
+                LOG_I("timed shutdown authority -> mode=%d min=%d at=%04d rep=%d deadline=%ld",
+                      mode, mins, atv, rep, deadline);
             }
         }
     }
+    /* 系统时间手动修改或网络对时后，重算指定时间点 deadline */
+    time_t now_t = time(NULL);
+    if (g_tsd_mode == 2 && g_tsd_last_seen_time > 0 &&
+        llabs((long long)(now_t - g_tsd_last_seen_time)) > 120) {
+        char rb[160];
+        snprintf(rb, sizeof(rb),
+                 "{\"service\":\"timed_shutdown\",\"action\":\"enable\",\"mode\":2,"
+                 "\"at\":%04d,\"repeat\":%d}", g_tsd_at, g_tsd_repeat);
+        char rresp[256];
+        if (settings_xwebd_http("POST", "/api/services/toggle", rb, rresp, sizeof(rresp)) == 0)
+            LOG_I("timed shutdown at deadline resynced after time change");
+    }
+    g_tsd_last_seen_time = now_t;
     if (changed && g_settings_active) g_tap_dirty = 1;
 }
 
@@ -3618,13 +3658,13 @@ static void settings_toggle_low_bat(void)
     LOG_I("settings low bat guard -> %s", on ? "on" : "off");
 }
 
-/* T5.61 定时关机：写 xwebd 权威态（minutes 0/15/30/45/60），deadline 由 xwebd 统一算并持久化 */
+/* T5.64 定时关机关闭：写 xwebd 权威态 mode=0 */
 static void settings_set_timed_shutdown(int mins)
 {
     char body[128];
     snprintf(body, sizeof(body),
-             "{\"service\":\"timed_shutdown\",\"action\":\"%s\",\"minutes\":%d}",
-             mins ? "enable" : "disable", mins);
+             "{\"service\":\"timed_shutdown\",\"action\":\"%s\",\"mode\":%d,\"minutes\":%d}",
+             mins ? "enable" : "disable", mins ? 1 : 0, mins);
     char resp[512];
     if (settings_xwebd_http("POST", "/api/services/toggle", body, resp, sizeof(resp)) != 0) {
         LOG_E("settings timed_shutdown set failed min=%d", mins);
@@ -3633,6 +3673,24 @@ static void settings_set_timed_shutdown(int mins)
     settings_led_poll(); /* 回读权威 deadline */
     g_tap_dirty = 1;
     LOG_I("settings timed shutdown -> %d min (deadline=%ld)", g_timed_min, g_timed_deadline);
+}
+
+/* T5.64 指定时间点定时关机：mode=2 + at=HHMM + repeat=0/1，deadline 由 xwebd 统一算 */
+static void settings_set_timed_at(int hhmm, int repeat)
+{
+    char body[160];
+    snprintf(body, sizeof(body),
+             "{\"service\":\"timed_shutdown\",\"action\":\"enable\",\"mode\":2,"
+             "\"at\":%04d,\"repeat\":%d}", hhmm, repeat ? 1 : 0);
+    char resp[512];
+    if (settings_xwebd_http("POST", "/api/services/toggle", body, resp, sizeof(resp)) != 0) {
+        LOG_E("settings timed shutdown at failed at=%04d repeat=%d", hhmm, repeat);
+        return;
+    }
+    settings_led_poll();
+    g_tap_dirty = 1;
+    LOG_I("settings timed shutdown at=%04d repeat=%d (deadline=%ld)",
+          hhmm, repeat, g_timed_deadline);
 }
 
 static void settings_toggle_led(void)
@@ -3870,18 +3928,154 @@ static void settings_modal_draw(int cat)
 
         g_set_timed_x0 = mx - 6; g_set_timed_y0 = 280 - 6;
         g_set_timed_x1 = mx + mw + 6; g_set_timed_y1 = 280 + 68 + 6;
-        if (g_timed_min > 0 && g_timed_deadline > 0) {
+        if (g_tsd_mode == 2 && g_timed_deadline > 0) {
             long left = g_timed_deadline - (long)time(NULL);
             if (left < 0) left = 0;
-            snprintf(line, sizeof(line), "ON %d分钟档 · 剩余 %02ld:%02ld 点按切换",
+            snprintf(line, sizeof(line), "ON %s %02d:%02d 关机 · 剩余 %02ld:%02ld 点按修改",
+                     g_tsd_repeat ? "每天" : "单次",
+                     g_tsd_at / 100, g_tsd_at % 100, left / 60, left % 60);
+        } else if (g_timed_min > 0 && g_timed_deadline > 0) {
+            long left = g_timed_deadline - (long)time(NULL);
+            if (left < 0) left = 0;
+            snprintf(line, sizeof(line), "ON %d分钟档 · 剩余 %02ld:%02ld 点按修改",
                      g_timed_min, left / 60, left % 60);
         } else {
-            snprintf(line, sizeof(line), "OFF 点按设置 15/30/45/60 分钟");
+            snprintf(line, sizeof(line), "OFF 点按设置相对时长或指定时间点");
         }
-        settings_modal_row(mx, 280, mw, 68, 6, "定时关机", line, g_timed_min > 0);
+        settings_modal_row(mx, 280, mw, 68, 6, "定时关机", line, g_tsd_mode != 0);
 
         settings_modal_row(mx, 360, mw, 68, 4, "定时开机",
                            "未开放 待 charger 模式引导完成后启用", -1);
+    }
+}
+
+/* T5.64 第三层定时关机设置：选项按钮（sel=1 强调色淡底 + 强调描边） */
+static void tsd_btn(int idx, int x, int y, int w, int h, const char *label, int sel)
+{
+    uint16_t fill = sel ? (ov_dark() ? 0x0A4A : 0xDCEF) : g_pal.topbar;
+    settings_card(x, y, w, h, fill, sel ? g_pal.accent : g_pal.edge);
+    dash_text_center(x + w / 2, y + (h - DASH_SMALL_H) / 2,
+                     label, sel ? ov_title() : g_pal.ink, 0);
+    g_tsd_rx[idx][0] = x - 4; g_tsd_rx[idx][1] = y - 4;
+    g_tsd_rx[idx][2] = x + w + 4; g_tsd_rx[idx][3] = y + h + 4;
+}
+
+static void settings_back_one_level(const char *why);
+
+/* T5.64 第三层弹窗：定时关机（关闭 / 相对时长 / 指定时间点 HH:MM + 一次性|每日重复） */
+static void settings_tsd_draw(void)
+{
+    for (int i = 0; i < TSD_R_COUNT; i++) g_tsd_rx[i][2] = 0; /* 清除上一模式残留热区 */
+    settings_modal_draw(SET_CAT_POWER); /* 电源弹窗作暗化底图 */
+    settings_dim_region(0, UI_H, ov_dark() ? 150 : 90);
+    fb_round_rect(50, 56, 700, 396, 20, g_pal.edge);
+    fb_round_rect(51, 57, 698, 394, 19, g_pal.card);
+    fb_rect(66, 112, 668, 1, g_pal.edge);
+    dash_blit_rgba(g_dash_set_icons[6], DASH_SET_ICON_SZ, DASH_SET_ICON_SZ, 70, 62);
+    dash_text(132, 74, "定时关机", ov_title(), 0);
+    g_overlay_back_x0 = g_overlay_back_x1 = 0;
+    overlay_back_btn(596, 62, 116, 44, "返回",
+                     &g_overlay_back_x0, &g_overlay_back_y0,
+                     &g_overlay_back_x1, &g_overlay_back_y1);
+
+    /* 模式三选一 */
+    tsd_btn(TSD_R_OFF, 74, 128, 208, 52, "关闭", g_tsd_mode == 0);
+    tsd_btn(TSD_R_DUR, 298, 128, 208, 52, "相对时长", g_tsd_mode == 1);
+    tsd_btn(TSD_R_AT,  522, 128, 208, 52, "指定时间点", g_tsd_mode == 2);
+
+    if (g_tsd_mode == 0) {
+        dash_tiny_center(400, 230, "定时关机已关闭 · 请选择上方模式", g_pal.muted);
+    } else if (g_tsd_mode == 1) {
+        dash_tiny_center(400, 198, "相对时长（当前档位高亮，点按立即生效）", g_pal.muted);
+        static const int mins[4] = {15, 30, 45, 60};
+        for (int i = 0; i < 4; i++) {
+            char lab[24];
+            snprintf(lab, sizeof(lab), "%d 分钟", mins[i]);
+            tsd_btn(TSD_R_M15 + i, 74 + i * 172, 232, 156, 60, lab,
+                    g_timed_min == mins[i]);
+        }
+        dash_tiny_center(400, 330, "到期前 30 秒提示 · 倒计时持久化，重启仍有效", g_pal.muted);
+    } else {
+        /* 时 / 分 步进器 */
+        static const int hx[2] = {74, 426};
+        static const char *hl[2] = {"时", "分"};
+        for (int i = 0; i < 2; i++) {
+            settings_card(hx[i], 196, 300, 92, g_pal.card, g_pal.edge);
+            dash_tiny_center(hx[i] + 150, 202, hl[i], g_pal.muted);
+            settings_step_button(hx[i] + 20, 232, 64, 44, "-",
+                                 &g_tsd_rx[TSD_R_HM + i * 2][0],
+                                 &g_tsd_rx[TSD_R_HM + i * 2][1],
+                                 &g_tsd_rx[TSD_R_HM + i * 2][2],
+                                 &g_tsd_rx[TSD_R_HM + i * 2][3]);
+            char num[8];
+            snprintf(num, sizeof(num), "%02d", i == 0 ? g_tsd_edit_h : g_tsd_edit_m);
+            dash_big_center(hx[i] + 150, 238, num, g_pal.ink, 0);
+            settings_step_button(hx[i] + 216, 232, 64, 44, "+",
+                                 &g_tsd_rx[TSD_R_HP + i * 2][0],
+                                 &g_tsd_rx[TSD_R_HP + i * 2][1],
+                                 &g_tsd_rx[TSD_R_HP + i * 2][2],
+                                 &g_tsd_rx[TSD_R_HP + i * 2][3]);
+        }
+        tsd_btn(TSD_R_ONCE,  74, 304, 320, 46, "一次性", !g_tsd_edit_repeat);
+        tsd_btn(TSD_R_DAILY, 416, 304, 320, 46, "每日重复", g_tsd_edit_repeat != 0);
+
+        /* 预览：今天或明天、距关机时长 */
+        time_t now = time(NULL);
+        struct tm tm;
+        localtime_r(&now, &tm);
+        int cur_min = tm.tm_hour * 60 + tm.tm_min;
+        int tgt_min = g_tsd_edit_h * 60 + g_tsd_edit_m;
+        int is_today = (cur_min < tgt_min);
+        long left = (is_today ? 0 : 1440) + (tgt_min - cur_min) - tm.tm_sec;
+        if (left < 0) left = 0;
+        char preview[96];
+        snprintf(preview, sizeof(preview), "%s %02d:%02d 关机 · 约 %ld 小时 %02ld 分后",
+                 g_tsd_edit_repeat ? "每天" : (is_today ? "今天" : "明天"),
+                 g_tsd_edit_h, g_tsd_edit_m, left / 3600, (left % 3600) / 60);
+        dash_tiny_center(400, 366, preview, g_pal.muted);
+        tsd_btn(TSD_R_SAVE, 290, 398, 220, 44, "保存定时关机", 1);
+    }
+}
+
+static void settings_tsd_tap(int x, int y)
+{
+    if (x < 50 || x > 750 || y < 56 || y > 452 ||
+        (g_overlay_back_x0 && x >= g_overlay_back_x0 && x <= g_overlay_back_x1 &&
+         y >= g_overlay_back_y0 && y <= g_overlay_back_y1)) {
+        settings_back_one_level("tsd back");
+        return;
+    }
+    for (int i = 0; i < TSD_R_COUNT; i++) {
+        if (!(g_tsd_rx[i][2] > 0)) continue;
+        if (x < g_tsd_rx[i][0] || x > g_tsd_rx[i][2] ||
+            y < g_tsd_rx[i][1] || y > g_tsd_rx[i][3]) continue;
+        if (i == TSD_R_OFF) {
+            settings_set_timed_shutdown(0);
+        } else if (i == TSD_R_DUR) {
+            if (g_tsd_mode != 1) settings_set_timed_shutdown(15);
+        } else if (i == TSD_R_AT) {
+            if (g_tsd_mode != 2) {
+                settings_set_timed_at(g_tsd_edit_h * 100 + g_tsd_edit_m, g_tsd_edit_repeat);
+            }
+        } else if (i >= TSD_R_M15 && i <= TSD_R_M60) {
+            settings_set_timed_shutdown((i - TSD_R_M15 + 1) * 15);
+        } else if (i == TSD_R_HM) {
+            g_tsd_edit_h = (g_tsd_edit_h + 23) % 24; g_tap_dirty = 1;
+        } else if (i == TSD_R_HP) {
+            g_tsd_edit_h = (g_tsd_edit_h + 1) % 24; g_tap_dirty = 1;
+        } else if (i == TSD_R_MM) {
+            g_tsd_edit_m = (g_tsd_edit_m + 59) % 60; g_tap_dirty = 1;
+        } else if (i == TSD_R_MP) {
+            g_tsd_edit_m = (g_tsd_edit_m + 1) % 60; g_tap_dirty = 1;
+        } else if (i == TSD_R_ONCE) {
+            g_tsd_edit_repeat = 0; g_tap_dirty = 1;
+        } else if (i == TSD_R_DAILY) {
+            g_tsd_edit_repeat = 1; g_tap_dirty = 1;
+        } else if (i == TSD_R_SAVE) {
+            settings_set_timed_at(g_tsd_edit_h * 100 + g_tsd_edit_m, g_tsd_edit_repeat);
+            settings_back_one_level("tsd saved");
+        }
+        return;
     }
 }
 
@@ -3889,6 +4083,7 @@ static void settings_modal_draw(int cat)
 static void settings_draw(void)
 {
     if (g_settings_cat == SET_CAT_HOME) { settings_home_draw(1); return; }
+    if (g_settings_cat == SET_CAT_TSD) { settings_tsd_draw(); return; }
     if (g_settings_cat == SET_CAT_DISPLAY || g_settings_cat == SET_CAT_LIGHT_VOICE ||
         g_settings_cat == SET_CAT_POWER) { settings_modal_draw(g_settings_cat); return; }
 }
@@ -3907,6 +4102,23 @@ static void settings_back_to_home(const char *why)
     g_tap_dirty = 1;
     wifi_dlg_collect(); /* 刷新一级目录网络卡摘要 */
     LOG_I("settings -> home (%s)", why);
+}
+
+/* T5.64 逐级返回：第三层定时关机 → 电源弹窗；其余 → 一级目录 */
+static void settings_back_one_level(const char *why)
+{
+    if (g_settings_cat == SET_CAT_TSD) {
+        g_settings_cat = SET_CAT_POWER;
+        g_settings_active = 1;
+        g_native_dialog_active = 1;
+        g_settings_until_ms = mono_ms() + SETTINGS_MS;
+        g_settings_back_ms = mono_ms();
+        g_overlay_back_x0 = g_overlay_back_x1 = 0;
+        g_tap_dirty = 1;
+        LOG_I("settings tsd -> power (%s)", why);
+        return;
+    }
+    settings_back_to_home(why);
 }
 
 /* T5.63 统一分类入口：由一级目录进入任意二级 */
@@ -3934,6 +4146,11 @@ static void settings_cat_open(int cat)
         g_settings_active = 1;
         g_native_dialog_active = 1;
         settings_led_poll(); /* 进入弹窗前同步权威态 */
+        if (cat == SET_CAT_TSD) {
+            g_tsd_edit_h = g_tsd_at ? g_tsd_at / 100 : 22;
+            g_tsd_edit_m = g_tsd_at ? g_tsd_at % 100 : 15;
+            g_tsd_edit_repeat = g_tsd_repeat;
+        }
         LOG_I("settings -> modal cat=%d", cat);
     }
 }
@@ -3944,7 +4161,7 @@ static void settings_modal_tap(int x, int y)
     if (x < g_modal_x0 || x > g_modal_x1 || y < g_modal_y0 || y > g_modal_y1 ||
         (g_overlay_back_x0 && x >= g_overlay_back_x0 && x <= g_overlay_back_x1 &&
          y >= g_overlay_back_y0 && y <= g_overlay_back_y1)) {
-        settings_back_to_home("modal back");
+        settings_back_one_level("modal back");
         return;
     }
     if (g_settings_cat == SET_CAT_POWER) {
@@ -3953,13 +4170,10 @@ static void settings_modal_tap(int x, int y)
             settings_toggle_low_bat();
             return;
         }
-        /* T5.61: 定时关机整卡循环 关闭 → 15 → 30 → 45 → 60 → 关闭 */
+        /* T5.64: 定时关机整卡进入第三层（相对时长 / 指定时间点） */
         if (x >= g_set_timed_x0 && x <= g_set_timed_x1 &&
             y >= g_set_timed_y0 && y <= g_set_timed_y1) {
-            static const int mins[6] = {0, 15, 30, 45, 60};
-            int idx = 0;
-            for (int i = 0; i < 5; i++) if (g_timed_min == mins[i]) { idx = i; break; }
-            settings_set_timed_shutdown(mins[(idx + 1) % 5]);
+            settings_cat_open(SET_CAT_TSD);
             return;
         }
         return;
@@ -4028,6 +4242,7 @@ static void settings_tap(int x, int y)
     if (!g_settings_active) return;
     g_settings_until_ms = mono_ms() + SETTINGS_MS; /* 有操作就续期 */
     if (g_settings_cat == SET_CAT_HOME) { settings_home_tap(x, y); return; }
+    if (g_settings_cat == SET_CAT_TSD) { settings_tsd_tap(x, y); return; }
     settings_modal_tap(x, y);
 }
 
