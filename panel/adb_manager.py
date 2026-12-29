@@ -361,6 +361,13 @@ def _find_watchdog_guard_script():
     ])
 
 
+def _find_rtc_poweron_script():
+    base_dir = os.path.dirname(os.path.abspath(__file__))
+    return _find_file([
+        os.path.join(base_dir, "..", "device", "xwebd", "scripts", "rtc_poweron_boot.sh"),
+    ])
+
+
 def is_device_initialized(serial=None):
     # 2026-10-18: 合并为单条shell命令——原3次_shell_test在设备半连接时
     # 各吃满10s超时共30s, 是"点击部署一直检测中"的成因之一
@@ -425,14 +432,23 @@ def init_device(serial=None):
         result["created_test_sh"] = True
         logger.info("test.sh已创建/修复: serial=%s", serial)
 
-    if not _shell_test(BOOT_WATCHDOG_PATH, serial):
-        watchdog_script = _find_watchdog_script()
-        if watchdog_script:
-            r = _adb(["push", watchdog_script, BOOT_WATCHDOG_PATH], serial=serial, timeout=10)
-            if r["ok"]:
-                _adb(["shell", f"chmod 755 {BOOT_WATCHDOG_PATH}"], serial=serial)
-                result["pushed_watchdog"] = True
-                logger.info("boot_watchdog.sh已推送: serial=%s", serial)
+    # T5.65: boot_watchdog.sh 与 rtc_poweron_boot.sh 每次初始化都同步最新版本，
+    # 避免旧设备保留过期脚本（呼吸灯开机抑制 / RTC 唤醒兜底需要同步生效）
+    watchdog_script = _find_watchdog_script()
+    if watchdog_script:
+        r = _adb(["push", watchdog_script, BOOT_WATCHDOG_PATH], serial=serial, timeout=10)
+        if r["ok"]:
+            _adb(["shell", f"chmod 755 {BOOT_WATCHDOG_PATH}"], serial=serial)
+            result["pushed_watchdog"] = True
+            logger.info("boot_watchdog.sh已同步: serial=%s", serial)
+
+    rtc_script = _find_rtc_poweron_script()
+    if rtc_script:
+        r = _adb(["push", rtc_script, "/var/upgrade/rtc_poweron_boot.sh"], serial=serial, timeout=10)
+        if r["ok"]:
+            _adb(["shell", "chmod 755 /var/upgrade/rtc_poweron_boot.sh"], serial=serial)
+            result["pushed_rtc_poweron"] = True
+            logger.info("rtc_poweron_boot.sh已同步: serial=%s", serial)
 
     if not _shell_test(WATCHDOG_GUARD_PATH, serial):
         guard_script = _find_watchdog_guard_script()

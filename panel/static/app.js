@@ -2078,6 +2078,24 @@ async function refreshXwebdServices() {
         }
         html += '</div>';
     }
+    /* T5.65 定时开机：指定时间点（HH:MM + 一次性|每日重复），与设备设置中心同源 */
+    var tpo = d.power && d.power.timed_poweron;
+    if (tpo) {
+        var tpoAt = (tpo.at && tpo.at !== '--:--') ? tpo.at : '07:00';
+        html += '<div class="svc-item">';
+        html += '<span class="svc-name">定时开机</span>';
+        html += tip('按设备本地时间在指定时刻自动开机进桌面（如 22:15，一次性/每日重复）。与设备「设置→电源与定时」共享状态；与原厂语音闹钟共用 RTC alarm，以本设置为准。需 RTC 已对时且电池有电/已接电源。');
+        html += '<label class="svc-toggle">';
+        html += '<input type="checkbox"' + (tpo.enabled ? ' checked' : '') + ' onchange="setTimedPoweronToggle(this.checked)">';
+        html += '<span class="svc-toggle-track"><span class="svc-toggle-thumb"></span></span>';
+        html += '</label>';
+        html += '<input type="time" class="svc-select" id="tpoAtInput" value="' + tpoAt + '">';
+        html += '<select class="svc-select" id="tpoRepeatSel">'
+              + '<option value="0"' + (!tpo.repeat ? ' selected' : '') + '>一次性</option>'
+              + '<option value="1"' + (tpo.repeat ? ' selected' : '') + '>每日重复</option></select>';
+        html += '<button class="btn btn-ghost btn-xs" onclick="setTimedPoweronSave()">保存</button>';
+        html += '</div>';
+    }
     var container = $('xwebdSvcList');
     if (container) container.innerHTML = html;
 }
@@ -2119,6 +2137,34 @@ async function setTimedShutdownAt() {
     var repeat = repEl ? Number(repEl.value) : 0;
     return postTimedShutdown({ mode: 2, at: at, repeat: repeat },
         '定时关机已设为 ' + (repeat ? '每天 ' : '') + at);
+}
+
+async function postTimedPoweron(body, okMsg) {
+    if (!S.wl.connected) return;
+    var r = await api('/api/services/toggle', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(Object.assign({ service: 'timed_poweron', action: 'enable' }, body)),
+    });
+    if (r.ok) toast(okMsg, 'success');
+    else toast('操作失败: ' + (r.error || ''), 'error');
+    await new Promise(function(resolve) { setTimeout(resolve, 400); });
+    await refreshXwebdServices();
+}
+
+async function setTimedPoweronToggle(enable) {
+    if (!enable) return postTimedPoweron({ action: 'disable' }, '定时开机已关闭');
+    return setTimedPoweronSave();
+}
+
+async function setTimedPoweronSave() {
+    var atEl = $('tpoAtInput');
+    var repEl = $('tpoRepeatSel');
+    var at = atEl && atEl.value ? atEl.value : '';
+    if (!/^\d{2}:\d{2}$/.test(at)) { toast('请选择有效开机时间（如 22:15）', 'error'); return; }
+    var repeat = repEl ? Number(repEl.value) : 0;
+    return postTimedPoweron({ action: 'enable', at: at, repeat: repeat },
+        '定时开机已设为 ' + (repeat ? '每天 ' : '') + at);
 }
 
 async function toggleService(service, enable) {
