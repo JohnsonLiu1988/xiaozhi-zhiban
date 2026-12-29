@@ -85,6 +85,7 @@ static int g_persist_led = -1;
 static int g_persist_led_night = 0;   /* T5.45 夜间定时熄灯(22:00-07:00)，默认关 */
 static int g_led_night_enforced = 0;  /* 当前是否处于夜间熄灯态 */
 static time_t g_led_night_last_check = 0;
+static int g_persist_low_bat_guard = 1; /* T5.60 低电保护，默认开（launcher 与 battery 插件共用） */
 static int g_persist_precache = 0;
 static char g_persist_custom_ws_url[512] = "";
 
@@ -1182,6 +1183,7 @@ static int handle_get_services(int fd, const char *body, const char *query) {
         "\"usb_lun\":{\"enabled\":%s},"
         "\"led\":{\"enabled\":%s,\"night_mode\":%s},"
         "\"audio_precache\":{\"enabled\":%s},"
+        "\"power\":{\"low_bat_guard\":{\"enabled\":%s}},"
         "\"custom_ws_url\":\"%s\","
         "\"key_backlight\":{\"enabled\":%s}}",
         telnet_running ? "true" : "false",
@@ -1192,6 +1194,7 @@ static int handle_get_services(int fd, const char *body, const char *query) {
         (!g_led_night_enforced && led_enabled) ? "true" : "false",
         g_persist_led_night ? "true" : "false",
         precache_enabled ? "true" : "false",
+        g_persist_low_bat_guard ? "true" : "false",
         esc_ws_url,
         key_backlight_enabled == -1 ? "null" : (key_backlight_enabled ? "true" : "false"));
     return send_response(fd, 200, "application/json", buf, len);
@@ -1215,12 +1218,13 @@ static int is_usb_data_mode(void) {
 static void save_persist_conf(void) {
     char buf[1024];
     int len = snprintf(buf, sizeof(buf),
-                       "usb_lun=%d\ntelnet=%d\nled=%d\nled_night=%d\nprecache=%d\nlog_level=%s\ncustom_ws_url=%s\n",
+                       "usb_lun=%d\ntelnet=%d\nled=%d\nled_night=%d\nprecache=%d\nlow_bat_guard=%d\nlog_level=%s\ncustom_ws_url=%s\n",
                        g_persist_usb_lun >= 0 ? g_persist_usb_lun : 0,
                        g_persist_telnet >= 0 ? g_persist_telnet : 1,
                        g_persist_led >= 0 ? g_persist_led : 1,
                        g_persist_led_night,
                        g_persist_precache,
+                       g_persist_low_bat_guard,
                        zb_log_level_name(g_plog_level),
                        g_persist_custom_ws_url);
     char tmp_path[256];
@@ -1258,6 +1262,9 @@ static void load_persist_conf(void) {
     if (p) g_persist_led_night = atoi(p + 10) ? 1 : 0;
     p = strstr(buf, "precache=");
     if (p) g_persist_precache = atoi(p + 9);
+    /* T5.60: 旧配置无该键时保持默认开 */
+    p = strstr(buf, "low_bat_guard=");
+    if (p) g_persist_low_bat_guard = atoi(p + 14) ? 1 : 0;
     /* T5.37: 恢复持久化的日志级别；旧配置无该键时保持默认 WARN */
     p = strstr(buf, "log_level=");
     if (p) {
@@ -1451,6 +1458,10 @@ static int handle_post_service_toggle(int fd, const char *body, const char *quer
         g_persist_precache = enable;
         save_persist_conf();
         XLOG_I(TAG, "音频预缓存: %s", enable ? "enabled" : "disabled");
+    } else if (strcmp(service, "low_bat_guard") == 0) {
+        g_persist_low_bat_guard = enable;
+        save_persist_conf();
+        XLOG_I(TAG, "低电保护: %s", enable ? "enabled" : "disabled");
     } else if (strcmp(service, "custom_ws_url") == 0) {
         char url[512] = {0};
         const char *url_key = strstr(body, "\"value\"");

@@ -25,9 +25,34 @@
 #define BATT_SYS "/sys/class/power_supply/battery"
 #define CHARGE_LOG_MAX  (2 * 1024 * 1024)
 #define FAKE_LOW_FLAG   "/tmp/.fake_low_power"
+#define LAUNCHER_LOWBAT "/tmp/.low_bat_shutting_down" /* launcher 已接管低电关机 */
+#define PERSIST_CONF    "/var/upgrade/xwebd_persist.conf"
 #define GUARD_VOLT_UV   3400000
 #define GUARD_LOW_CAP   15
 #define LOWBAT_VOLT_UV  3350000
+
+/* T5.60: 与 xwebd /api/services 共用 low_bat_guard 权威态（旧配置缺键默认开） */
+static int low_bat_guard_enabled(void)
+{
+    int fd = open(PERSIST_CONF, O_RDONLY);
+    if (fd < 0) return 1;
+    char buf[2048] = {0};
+    int n = read(fd, buf, sizeof(buf) - 1);
+    close(fd);
+    if (n <= 0) return 1;
+    buf[n] = '\0';
+    char *line = buf;
+    while (line && *line) {
+        char *end = strchr(line, '\n');
+        if (end) *end = '\0';
+        if (strncmp(line, "low_bat_guard=", 14) == 0) {
+            int on = atoi(line + 14) ? 1 : 0;
+            return on;
+        }
+        line = end ? end + 1 : NULL;
+    }
+    return 1;
+}
 
 /* T5.36: 统一日志目录（udisk 优先，未挂载回退 /var/upgrade） */
 static char g_charge_log_path[256] = "";
@@ -121,6 +146,10 @@ static void battery_guard_once(int *last_flagged)
 
 static void lowbattery_guard_once(int *low_streak, int *fired, int *fired_rounds)
 {
+    if (!low_bat_guard_enabled()) {
+        *low_streak = 0; *fired = 0; *fired_rounds = 0;
+        return;
+    }
     int volt = node_int(BATT_SYS "/voltage_now");
     if (volt < 0) return;
 
@@ -130,6 +159,8 @@ static void lowbattery_guard_once(int *low_streak, int *fired, int *fired_rounds
         *low_streak = 0; /* 充电即解除, 插线瞬间不关机 */
         return;
     }
+    /* launcher 已走自绘关机横幅 + /sbin/poweroff -f，跳过重复写 sair_cmd/兜底关机 */
+    if (access(LAUNCHER_LOWBAT, F_OK) == 0) return;
 
     if (volt <= LOWBAT_VOLT_UV) (*low_streak)++; else *low_streak = 0;
     if (*low_streak < 2) return;

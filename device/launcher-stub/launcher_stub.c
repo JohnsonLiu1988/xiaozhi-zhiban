@@ -2807,7 +2807,7 @@ static uint64_t g_poweroff_at_ms = 0; /* 非0=已排定断电，期间常驻关�
 #define SETTINGS_MS 30000
 static volatile int g_settings_active = 0;
 static uint64_t g_settings_until_ms = 0;
-static int g_settings_page = 0;  /* 0=主设置页；1=WiFi 子页（复用 wifi_dlg_draw） */
+static int g_settings_page = 0;  /* 0=主设置页；1=WiFi 子页（复用 wifi_dlg_draw）；2=电源与定时子页 */
 /* 子页返回防抖：从 WiFi/时间/关于页返回设置中心后, 同轮 key_evt 不得再关掉设置中心 */
 static uint64_t g_settings_back_ms = 0;
 /* WiFi 覆盖层来源：1=由设置中心进入(返回回设置页), 0=面板独立弹窗(关闭回主屏) */
@@ -2833,6 +2833,10 @@ static uint64_t g_led_last_poll_ms = 0;
 static int g_set_led_night_x0=0, g_set_led_night_y0=0, g_set_led_night_x1=0, g_set_led_night_y1=0;
 static int g_set_led_night = -1; /* -1=未知(绘制按关)，0=关，1=开 */
 static int g_set_about_x0=0, g_set_about_y0=0, g_set_about_x1=0, g_set_about_y1=0;
+/* T5.60 电源与定时子页：顶栏入口 + 低电保护开关卡 */
+static int g_set_power_x0=0, g_set_power_y0=0, g_set_power_x1=0, g_set_power_y1=0;
+static int g_set_lowbat_x0=0, g_set_lowbat_y0=0, g_set_lowbat_x1=0, g_set_lowbat_y1=0;
+static int g_low_bat_guard = 1; /* xwebd 权威态，默认开；与 xwplug_battery 共用 */
 static volatile int g_about_active = 0; /* 关于本机版本弹窗 */
 static int g_about_btn_x0=0, g_about_btn_y0=0, g_about_btn_x1=0, g_about_btn_y1=0;
 /* S3 音量/亮度 +- 热区 */
@@ -3394,8 +3398,17 @@ static void settings_tick(int key_activity)
     }
     /* 短按 HOME 等按键活动视为返回；音量键不关（由调用方只传 key_evt）。
      * 刚从子页返回设置中心的同轮 key_evt 不立刻关闭，避免一键跳过设置页。 */
-    if (key_activity && !(g_settings_back_ms && mono_ms() - g_settings_back_ms < 300))
-        settings_close("key");
+    if (key_activity && !(g_settings_back_ms && mono_ms() - g_settings_back_ms < 300)) {
+        /* T5.60: 电源与定时子页先返回主设置页，再按一次才回主屏 */
+        if (g_settings_page == 2) {
+            g_settings_page = 0;
+            g_settings_back_ms = mono_ms();
+            g_tap_dirty = 1;
+            LOG_I("power page -> settings (key)");
+        } else {
+            settings_close("key");
+        }
+    }
 }
 
 /* S5 主题切换：改写 theme.txt 的 theme 行（保留 clock_scale 等其它键），强制重载生效 */
@@ -3536,7 +3549,41 @@ static void settings_led_poll(void)
         int on = (strncmp(nm, "true", 4) == 0) ? 1 : 0;
         if (on != g_set_led_night) { g_set_led_night = on; changed = 1; }
     }
+    /* T5.60: 同步低电保护权威态（面板/底层插件共用 xwebd persist.conf） */
+    const char *pw = strstr(resp, "\"power\":");
+    if (pw) {
+        const char *lg = strstr(pw, "\"low_bat_guard\":");
+        if (lg && lg - pw <= 48) {
+            const char *en = strstr(lg, "\"enabled\":");
+            if (en && en - lg <= 32) {
+                en += 10;
+                int on = (strncmp(en, "true", 4) == 0) ? 1 : 0;
+                if (on != g_low_bat_guard) {
+                    g_low_bat_guard = on;
+                    if (g_settings_active && g_settings_page == 2) g_tap_dirty = 1;
+                    LOG_I("low bat guard authority -> %s", on ? "on" : "off");
+                }
+            }
+        }
+    }
     if (changed && g_settings_active) g_tap_dirty = 1;
+}
+
+static void settings_toggle_low_bat(void)
+{
+    settings_led_poll();
+    int on = !g_low_bat_guard;
+    char body[96];
+    snprintf(body, sizeof(body), "{\"service\":\"low_bat_guard\",\"action\":\"%s\"}",
+             on ? "enable" : "disable");
+    char resp[512];
+    if (settings_xwebd_http("POST", "/api/services/toggle", body, resp, sizeof(resp)) != 0) {
+        LOG_E("settings low_bat_guard toggle failed on=%d", on);
+        return;
+    }
+    g_low_bat_guard = on;
+    g_tap_dirty = 1;
+    LOG_I("settings low bat guard -> %s", on ? "on" : "off");
 }
 
 static void settings_toggle_led(void)
@@ -3597,6 +3644,10 @@ static void settings_draw(void)
     overlay_back_btn(660, 12, 116, 48, "返回",
                      &g_overlay_back_x0, &g_overlay_back_y0,
                      &g_overlay_back_x1, &g_overlay_back_y1);
+    /* T5.60: 电源与定时子页入口（低电保护 / 定时关机 / 定时开机） */
+    settings_step_button(536, 12, 112, 48, "电源",
+                         &g_set_power_x0, &g_set_power_y0,
+                         &g_set_power_x1, &g_set_power_y1);
 
     char line[96];
     int cw = 360, ch = 54, gx = 24, ox = gx + cw + 24;
@@ -3721,15 +3772,87 @@ static void settings_draw(void)
     dash_tiny_text(ox + 70, y5 + 30, "点按查看详情版本信息", MUTED);
 }
 
+/* T5.60 电源与定时子页：电池实时状态 + 低电保护开关（后续定时关机/开机同页扩展） */
+static void power_page_draw(void)
+{
+    const uint16_t CARD = g_pal.card, EDGE = g_pal.edge;
+    const uint16_t INK = g_pal.ink, MUTED = g_pal.muted;
+    overlay_bg_init(OVERLAY_BG_SETTINGS);
+    overlay_topbar("电源与定时", 8);
+    g_overlay_back_x0 = g_overlay_back_x1 = 0;
+    overlay_back_btn(660, 12, 116, 48, "返回",
+                     &g_overlay_back_x0, &g_overlay_back_y0,
+                     &g_overlay_back_x1, &g_overlay_back_y1);
+
+    char line[128];
+    int gx = 24, cw = 752, ch = 54;
+    int y1 = 98, y2 = 178;
+
+    settings_section(76, "电池与保护");
+    settings_card(gx, y1, cw, ch, CARD, EDGE);
+    dash_blit_rgba(g_dash_set_icons[1], DASH_SET_ICON_SZ, DASH_SET_ICON_SZ, gx + 12, y1 + 3);
+    dash_text(gx + 70, y1 + 4, "电池状态", INK, 0);
+    char vbuf[16] = "--";
+    if (read_trim("/sys/class/power_supply/battery/voltage_now", vbuf, sizeof(vbuf)) > 0) {
+        int uv = atoi(vbuf);
+        if (uv > 0) snprintf(vbuf, sizeof(vbuf), "%d.%02dV", uv / 1000000, (uv / 10000) % 100);
+    }
+    int pct = battery_pct();
+    int st = battery_charge_state();
+    snprintf(line, sizeof(line), "%d%%  %s  %s",
+             pct < 0 ? 0 : pct, vbuf,
+             st == 1 ? "充电中" : (st == 2 ? "已充满" : "放电中"));
+    dash_tiny_text(gx + 70, y1 + 30, line, MUTED);
+
+    g_set_lowbat_x0 = gx - 8;      g_set_lowbat_y0 = y2 - 8;
+    g_set_lowbat_x1 = gx + cw + 8; g_set_lowbat_y1 = y2 + ch;
+    settings_card(gx, y2, cw, ch, CARD, EDGE);
+    dash_blit_rgba(g_dash_set_icons[3], DASH_SET_ICON_SZ, DASH_SET_ICON_SZ, gx + 12, y2 + 3);
+    dash_text(gx + 70, y2 + 4, "低电保护", INK, 0);
+    dash_tiny_text(gx + 70, y2 + 30,
+                   g_low_bat_guard ? "ON 20%或3.55V预警 · 5%或3.35V自动关机"
+                                   : "OFF 已关闭 点按开启（不再自动关机）", MUTED);
+    settings_toggle_pill(gx + cw - 104, y2 + 12, g_low_bat_guard != 0);
+}
+
+static void power_page_tap(int x, int y)
+{
+    if ((x >= g_set_back_x0 && x <= g_set_back_x1 && y >= g_set_back_y0 && y <= g_set_back_y1) ||
+        (g_overlay_back_x0 && x >= g_overlay_back_x0 && x <= g_overlay_back_x1 &&
+         y >= g_overlay_back_y0 && y <= g_overlay_back_y1)) {
+        g_settings_page = 0;
+        g_settings_back_ms = mono_ms();
+        g_tap_dirty = 1;
+        LOG_I("power page -> settings (back)");
+        return;
+    }
+    if (x >= g_set_lowbat_x0 && x <= g_set_lowbat_x1 &&
+        y >= g_set_lowbat_y0 && y <= g_set_lowbat_y1) {
+        settings_toggle_low_bat();
+        return;
+    }
+}
+
 /* 设置中心点击分发（返回 / WiFi 卡） */
 static void settings_tap(int x, int y)
 {
     if (!g_settings_active) return;
     g_settings_until_ms = mono_ms() + SETTINGS_MS; /* 有操作就续期 */
+    if (g_settings_page == 2) { power_page_tap(x, y); return; }
     if ((x >= g_set_back_x0 && x <= g_set_back_x1 && y >= g_set_back_y0 && y <= g_set_back_y1) ||
         (g_overlay_back_x0 && x >= g_overlay_back_x0 && x <= g_overlay_back_x1 &&
          y >= g_overlay_back_y0 && y <= g_overlay_back_y1)) {
         settings_close("back"); return;
+    }
+    /* T5.60 电源与定时子页入口（顶栏「电源」按钮） */
+    if (x >= g_set_power_x0 && x <= g_set_power_x1 &&
+        y >= g_set_power_y0 && y <= g_set_power_y1) {
+        g_settings_page = 2;
+        g_settings_back_ms = mono_ms();
+        g_tap_dirty = 1;
+        settings_led_poll(); /* 进入子页前同步低电保护权威态 */
+        LOG_I("settings -> power subpage");
+        return;
     }
     if (x >= g_set_wifi_x0 && x <= g_set_wifi_x1 && y >= g_set_wifi_y0 && y <= g_set_wifi_y1) {
         /* T5.57: 保留设置中心为父级, WiFi 子页返回时回到设置页而非主屏 */
@@ -7580,6 +7703,74 @@ static int charge_state_poll(int key_evt, int ticks, int *active_out)
     return need;
 }
 
+/* T5.60 低电保护：两级阈值（电压为主、容量为辅），仅放电且未充电时生效。
+ * 预警：<=20% 或 <=3.55V -> dashboard 轻量提示条（滞回解除，避免边界抖动刷屏）；
+ * 危急：<=5% 或 <=3.35V 连续 2s -> 写标记并复用 fx_shutdown_start() 自绘关机
+ *       横幅 + /sbin/poweroff -f，不再依赖 /tmp/sair_cmd.json 与 applib 消息链。
+ * 权威态 g_low_bat_guard 由 xwebd 持久化，与 xwplug_battery 底层兜底共用。 */
+static int g_low_bat_warn = 0;
+static int g_low_bat_crit_streak = 0;
+static uint64_t g_low_bat_poll_ms = 0;
+
+static void power_guard_tick(int ticks)
+{
+    if (g_boot_until_ms || g_poweroff_at_ms || g_shutdown_until_ms || g_charge_until_ms) return;
+    uint64_t now = mono_ms();
+    if (!g_settings_active && now - g_low_bat_poll_ms >= 5000) {
+        g_low_bat_poll_ms = now;
+        settings_led_poll(); /* 同步面板/底层插件改过的 low_bat_guard */
+    }
+    if (!g_low_bat_guard) {
+        if (g_low_bat_warn) { g_low_bat_warn = 0; g_tap_dirty = 1; }
+        g_low_bat_crit_streak = 0;
+        return;
+    }
+    if ((ticks % 30) != 0) return; /* ~1s 采样 */
+
+    char vb[16] = {0}, cb[16] = {0}, s[8] = {0};
+    int volt = (read_trim("/sys/class/power_supply/battery/voltage_now", vb, sizeof(vb)) > 0) ? atoi(vb) : -1;
+    int cap  = (read_trim("/sys/class/power_supply/battery/capacity", cb, sizeof(cb)) > 0) ? atoi(cb) : -1;
+    int chg = battery_charge_state();
+    int usb = (read_trim("/sys/class/power_supply/atc260x-usb/online", s, sizeof(s)) > 0) ? atoi(s) : 0;
+    int wall = (read_trim("/sys/class/power_supply/atc260x-wall/online", s, sizeof(s)) > 0) ? atoi(s) : 0;
+    if (chg > 0 || usb > 0 || wall > 0) {
+        if (g_low_bat_warn) { g_low_bat_warn = 0; g_tap_dirty = 1; LOG_I("low bat warn cleared by charge"); }
+        g_low_bat_crit_streak = 0;
+        unlink("/tmp/.low_bat_shutting_down");
+        return;
+    }
+
+    int warn = (cap >= 0 && cap <= 20) || (volt > 0 && volt <= 3550000);
+    int crit = (cap >= 0 && cap <= 5)  || (volt > 0 && volt <= 3350000);
+    if (warn && !g_low_bat_warn) {
+        g_low_bat_warn = 1;
+        g_tap_dirty = 1;
+        LOG_I("low battery warn cap=%d volt=%d", cap, volt);
+    } else if (g_low_bat_warn && cap > 25 && volt > 3650000) {
+        g_low_bat_warn = 0; /* 滞回解除 */
+        g_tap_dirty = 1;
+    }
+    if (crit) {
+        if (++g_low_bat_crit_streak >= 2) {
+            int fd = open("/tmp/.low_bat_shutting_down", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+            if (fd >= 0) close(fd);
+            fd = open(RES_ROOT "/logs/lowbattery.log", O_WRONLY | O_CREAT | O_APPEND, 0644);
+            if (fd >= 0) {
+                char lbuf[128];
+                int n = snprintf(lbuf, sizeof(lbuf), "LOWBAT launcher cap=%d v=%d -> self poweroff\n", cap, volt);
+                if (n > 0) write(fd, lbuf, (size_t)n);
+                close(fd);
+            }
+            LOG_E("low battery critical cap=%d volt=%d -> shutdown", cap, volt);
+            g_low_bat_warn = 0;
+            fx_shutdown_start();
+            g_tap_dirty = 1;
+        }
+    } else {
+        g_low_bat_crit_streak = 0;
+    }
+}
+
 /* T5.31: 与状态胶囊同材质的圆角卡片（半透明底 + 1px 描边，透出插画） */
 static void dash_card_panel(int x, int y, int w, int h, int r,
                             uint16_t tint, int a, uint16_t edge)
@@ -7841,6 +8032,12 @@ static void draw_ui(void)
     }
 #endif /* DASH_SHOW_SUBTITLE */
 
+    /* T5.60 低电预警条：应用卡片与字幕区之间，不遮挡字幕与卡片 */
+    if (g_low_bat_warn) {
+        fb_round_rect(104, 392, 290, 26, 12, 0xE2C7);
+        dash_tiny_center(104 + 145, 397, "电量低，请及时充电", 0xFFFF);
+    }
+
 present_osd:
     /* T5.32: 语音唤醒动画（全页叠加，零新增资源，状态结束 2s 渐隐） */
     wake_hud_draw();
@@ -7912,6 +8109,7 @@ static void *ui_thread(void *arg)
             time_sync_start_ex(0);
         }
         power_key_poll();                 /* T5.8: 物理电源键长按触发关机音效/动画 */
+        power_guard_tick(ticks);          /* T5.60: 低电两级保护（预警 + 危急关机） */
         int vol_evt = g_vol_evt; /* 仅新音量事件算操作，OSD 到期不算 */
         g_vol_evt = 0;
         int key_evt = g_key_evt; /* T5.6: 仅新按键活动算操作 */
