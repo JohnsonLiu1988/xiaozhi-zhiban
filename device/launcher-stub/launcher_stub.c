@@ -3306,14 +3306,15 @@ static void overlay_btn(int x, int y, int w, int h, const char *label,
     dash_text_center(x + w / 2, y + (h - DASH_SMALL_H) / 2, label, tc, 0);
 }
 
-/* T5.57 可见返回按钮：‹ + 文字，统一放在顶栏右上角，热区外扩 6px */
+/* T5.57 可见返回按钮：‹ + 文字，统一放在顶栏右上角，热区外扩 6px。
+ * T5.62 降为次级导航层级：弱化描边与文字色（muted），与内容入口按钮区分。 */
 static void overlay_back_btn(int x, int y, int w, int h, const char *label,
                              int *hx0, int *hy0, int *hx1, int *hy1)
 {
     uint16_t fill = btn_pressed(x, y, w, h) ? (ov_dark() ? 0x1A2C : 0xCF5E) : g_pal.topbar;
     settings_card(x, y, w, h, fill, g_pal.edge);
-    fb_icon_v(x + 12, y + (h - 28) / 2, 28, g_pal.accent, IC_BACK);
-    dash_text(x + 44, y + (h - DASH_SMALL_H) / 2, label, g_pal.accent, 0);
+    fb_icon_v(x + 12, y + (h - 28) / 2, 28, g_pal.muted, IC_BACK);
+    dash_text(x + 44, y + (h - DASH_SMALL_H) / 2, label, g_pal.muted, 0);
     *hx0 = x - 6; *hy0 = y - 6;
     *hx1 = x + w + 6; *hy1 = y + h + 6;
 }
@@ -3326,6 +3327,22 @@ static void settings_step_button(int x, int y, int w, int h, const char *label,
     settings_card(x, y, w, h, fill, g_pal.edge);
     *hx0 = x - 4; *hy0 = y - 6; *hx1 = x + w + 4; *hy1 = y + h + 6;
     dash_text_center(x + w / 2, y + (h - DASH_SMALL_H) / 2, label, ov_title(), 0);
+}
+
+/* T5.62 主设置页「电源与定时」内容入口：强调色淡底 + 电池图标 + 进入箭头，
+ * 与次级导航「返回」形成明确层级，避免两者并排同级造成误读。 */
+static void settings_power_entry_btn(int x, int y, int w, int h,
+                                     int *hx0, int *hy0, int *hx1, int *hy1)
+{
+    uint16_t fill = btn_pressed(x, y, w, h)
+        ? (ov_dark() ? 0x1250 : 0xB8D8)
+        : (ov_dark() ? 0x0A4A : 0xDCEF);
+    settings_card(x, y, w, h, fill, g_pal.accent);
+    dash_blit_rgba(g_dash_set_icons[1], DASH_SET_ICON_SZ, DASH_SET_ICON_SZ,
+                   x + 4, y + (h - DASH_SET_ICON_SZ) / 2);
+    dash_text(x + 54, y + (h - DASH_SMALL_H) / 2, "电源与定时", ov_title(), 0);
+    dash_text(x + w - 22, y + (h - DASH_SMALL_H) / 2, ">", g_pal.accent, 0);
+    *hx0 = x - 4; *hy0 = y - 6; *hx1 = x + w + 4; *hy1 = y + h + 6;
 }
 
 static void time_page_open(void);
@@ -3683,10 +3700,10 @@ static void settings_draw(void)
     overlay_back_btn(660, 12, 116, 48, "返回",
                      &g_overlay_back_x0, &g_overlay_back_y0,
                      &g_overlay_back_x1, &g_overlay_back_y1);
-    /* T5.60: 电源与定时子页入口（低电保护 / 定时关机 / 定时开机） */
-    settings_step_button(536, 12, 112, 48, "电源",
-                         &g_set_power_x0, &g_set_power_y0,
-                         &g_set_power_x1, &g_set_power_y1);
+    /* T5.62: 电源与定时内容入口（强调色淡底 + 箭头），与次级「返回」区分层级 */
+    settings_power_entry_btn(452, 12, 196, 48,
+                             &g_set_power_x0, &g_set_power_y0,
+                             &g_set_power_x1, &g_set_power_y1);
 
     char line[96];
     int cw = 360, ch = 54, gx = 24, ox = gx + cw + 24;
