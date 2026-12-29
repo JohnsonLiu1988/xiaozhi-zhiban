@@ -2819,6 +2819,7 @@ enum {
     SET_CAT_TIME,
     SET_CAT_ABOUT,
     SET_CAT_TSD,            /* T5.64 第三层：定时关机设置（相对时长 / 指定时间点） */
+    SET_CAT_TSP,            /* T5.65 第三层：定时开机设置（指定时间点） */
 };
 static int g_settings_cat = SET_CAT_NONE;
 static int g_shome_x0[6], g_shome_y0[6], g_shome_x1[6], g_shome_y1[6]; /* 一级 6 分类热区 */
@@ -2836,6 +2837,21 @@ enum {
     TSD_R_ONCE, TSD_R_DAILY, TSD_R_SAVE, TSD_R_COUNT
 };
 static int g_tsd_rx[TSD_R_COUNT][4];
+/* T5.65 方案 B：定时开机权威态 + 第三层编辑态 + 热区 */
+static int g_tpo_enabled = 0;
+static int g_tpo_at = 0;        /* HHMM，如 2215 */
+static int g_tpo_repeat = 0;
+static long g_tpo_deadline = 0;
+static int g_tsp_edit_open = 0;
+static int g_tsp_edit_h = 7, g_tsp_edit_m = 0, g_tsp_edit_repeat = 0;
+static time_t g_tpo_last_seen_time = 0;
+enum {
+    TSP_R_OFF = 0, TSP_R_AT,
+    TSP_R_HM, TSP_R_HP, TSP_R_MM, TSP_R_MP,
+    TSP_R_ONCE, TSP_R_DAILY, TSP_R_SAVE, TSP_R_COUNT
+};
+static int g_tsp_rx[TSP_R_COUNT][4];
+static int g_set_tpo_x0 = 0, g_set_tpo_y0 = 0, g_set_tpo_x1 = 0, g_set_tpo_y1 = 0;
 /* 子页返回防抖：从 WiFi/时间/关于页返回设置中心后, 同轮 key_evt 不得再关掉设置中心 */
 static uint64_t g_settings_back_ms = 0;
 /* WiFi 覆盖层来源：1=由设置中心进入(返回回设置页), 0=面板独立弹窗(关闭回主屏) */
@@ -3550,7 +3566,7 @@ static int settings_xwebd_http(const char *method, const char *path,
 /* 回读 xwebd 权威呼吸灯状态（含夜间定时开关 night_mode） */
 static void settings_led_poll(void)
 {
-    char resp[1024];
+    char resp[1400];
     if (settings_xwebd_http("GET", "/api/services", NULL, resp, sizeof(resp)) != 0)
         return;
     const char *p = strstr(resp, "\"led\":");
@@ -3612,6 +3628,32 @@ static void settings_led_poll(void)
                     g_settings_cat == SET_CAT_HOME) g_tap_dirty = 1;
                 LOG_I("timed shutdown authority -> mode=%d min=%d at=%04d rep=%d deadline=%ld",
                       mode, mins, atv, rep, deadline);
+            }
+        }
+        /* T5.65: 同步定时开机权威态（enabled/at/repeat/deadline） */
+        const char *tp = strstr(pw, "\"timed_poweron\":");
+        if (tp && tp - pw <= 256) {
+            const char *en = strstr(tp, "\"enabled\":");
+            const char *at = strstr(tp, "\"at\":");
+            const char *rp = strstr(tp, "\"repeat\":");
+            const char *dl = strstr(tp, "\"deadline\":");
+            int enabled = -1, atv = 0, rep = 0;
+            long deadline = 0;
+            if (en && en - tp <= 32) enabled = (strncmp(en + 10, "true", 4) == 0) ? 1 : 0;
+            if (at && at - tp <= 64) {
+                int hh = 0, mm = 0;
+                if (sscanf(at + 6, "%2d:%2d", &hh, &mm) == 2) atv = hh * 100 + mm;
+            }
+            if (rp && rp - tp <= 96) rep = atoi(rp + 9) ? 1 : 0;
+            if (dl && dl - tp <= 140) deadline = atol(dl + 11);
+            if (enabled >= 0 && (enabled != g_tpo_enabled || atv != g_tpo_at ||
+                                 rep != g_tpo_repeat || deadline != g_tpo_deadline)) {
+                g_tpo_enabled = enabled; g_tpo_at = atv; g_tpo_repeat = rep;
+                g_tpo_deadline = deadline;
+                if (g_settings_cat == SET_CAT_POWER || g_settings_cat == SET_CAT_TSP ||
+                    g_settings_cat == SET_CAT_HOME) g_tap_dirty = 1;
+                LOG_I("timed poweron authority -> enabled=%d at=%04d rep=%d deadline=%ld",
+                      enabled, atv, rep, deadline);
             }
         }
     }
@@ -3681,6 +3723,24 @@ static void settings_set_timed_at(int hhmm, int repeat)
     g_tap_dirty = 1;
     LOG_I("settings timed shutdown at=%04d repeat=%d (deadline=%ld)",
           hhmm, repeat, g_timed_deadline);
+}
+
+/* T5.65 定时开机：写 xwebd 权威态并武装 RTC alarm */
+static void settings_set_timed_poweron(int hhmm, int repeat)
+{
+    char body[160];
+    snprintf(body, sizeof(body),
+             "{\"service\":\"timed_poweron\",\"action\":\"%s\",\"at\":%04d,\"repeat\":%d}",
+             hhmm > 0 ? "enable" : "disable", hhmm > 0 ? hhmm : 0, repeat ? 1 : 0);
+    char resp[512];
+    if (settings_xwebd_http("POST", "/api/services/toggle", body, resp, sizeof(resp)) != 0) {
+        LOG_E("settings timed poweron failed at=%04d repeat=%d", hhmm, repeat);
+        return;
+    }
+    settings_led_poll();
+    g_tap_dirty = 1;
+    LOG_I("settings timed poweron at=%04d repeat=%d (deadline=%ld)",
+          hhmm, repeat, g_tpo_deadline);
 }
 
 static void settings_toggle_led(void)
@@ -3934,8 +3994,16 @@ static void settings_modal_draw(int cat)
         }
         settings_modal_row(mx, 280, mw, 68, 6, "定时关机", line, g_tsd_mode != 0);
 
-        settings_modal_row(mx, 360, mw, 68, 4, "定时开机",
-                           "未开放 待 charger 模式引导完成后启用", -1);
+        g_set_tpo_x0 = mx - 6; g_set_tpo_y0 = 360 - 6;
+        g_set_tpo_x1 = mx + mw + 6; g_set_tpo_y1 = 360 + 68 + 6;
+        if (g_tpo_enabled && g_tpo_at > 0) {
+            snprintf(line, sizeof(line), "ON %s %02d:%02d 开机 · 点按修改",
+                     g_tpo_repeat ? "每天" : "单次",
+                     g_tpo_at / 100, g_tpo_at % 100);
+        } else {
+            snprintf(line, sizeof(line), "OFF 点按设置开机时间");
+        }
+        settings_modal_row(mx, 360, mw, 68, 4, "定时开机", line, g_tpo_enabled != 0);
     }
 }
 
@@ -4068,11 +4136,111 @@ static void settings_tsd_tap(int x, int y)
     }
 }
 
+/* T5.65 第三层定时开机设置弹窗 */
+static void settings_tsp_draw(void)
+{
+    for (int i = 0; i < TSP_R_COUNT; i++) g_tsp_rx[i][2] = 0;
+    settings_modal_draw(SET_CAT_POWER);
+    settings_dim_region(0, UI_H, ov_dark() ? 150 : 90);
+    fb_round_rect(50, 56, 700, 396, 20, g_pal.edge);
+    fb_round_rect(51, 57, 698, 394, 19, g_pal.card);
+    fb_rect(66, 112, 668, 1, g_pal.edge);
+    dash_blit_rgba(g_dash_set_icons[6], DASH_SET_ICON_SZ, DASH_SET_ICON_SZ, 70, 62);
+    dash_text(132, 74, "定时开机", ov_title(), 0);
+    g_overlay_back_x0 = g_overlay_back_x1 = 0;
+    overlay_back_btn(596, 62, 116, 44, "返回",
+                     &g_overlay_back_x0, &g_overlay_back_y0,
+                     &g_overlay_back_x1, &g_overlay_back_y1);
+
+    tsd_btn(TSP_R_OFF, 74, 128, 320, 52, "关闭", !g_tsp_edit_open);
+    tsd_btn(TSP_R_AT,  406, 128, 320, 52, "指定时间点", g_tsp_edit_open != 0);
+    if (!g_tsp_edit_open) {
+        dash_tiny_center(400, 230, "定时开机已关闭 · 请选择指定时间点", g_pal.muted);
+        dash_tiny_center(400, 268, "与原厂语音闹钟共用 RTC alarm，以本设置为准", g_pal.muted);
+    } else {
+        static const int hx[2] = {74, 426};
+        static const char *hl[2] = {"时", "分"};
+        for (int i = 0; i < 2; i++) {
+            settings_card(hx[i], 196, 300, 92, g_pal.card, g_pal.edge);
+            dash_tiny_center(hx[i] + 150, 202, hl[i], g_pal.muted);
+            settings_step_button(hx[i] + 20, 232, 64, 44, "-",
+                                 &g_tsp_rx[TSP_R_HM + i * 2][0],
+                                 &g_tsp_rx[TSP_R_HM + i * 2][1],
+                                 &g_tsp_rx[TSP_R_HM + i * 2][2],
+                                 &g_tsp_rx[TSP_R_HM + i * 2][3]);
+            char num[8];
+            snprintf(num, sizeof(num), "%02d", i == 0 ? g_tsp_edit_h : g_tsp_edit_m);
+            dash_big_center(hx[i] + 150, 238, num, g_pal.ink, 0);
+            settings_step_button(hx[i] + 216, 232, 64, 44, "+",
+                                 &g_tsp_rx[TSP_R_HP + i * 2][0],
+                                 &g_tsp_rx[TSP_R_HP + i * 2][1],
+                                 &g_tsp_rx[TSP_R_HP + i * 2][2],
+                                 &g_tsp_rx[TSP_R_HP + i * 2][3]);
+        }
+        tsd_btn(TSP_R_ONCE,  74, 304, 320, 46, "一次性", !g_tsp_edit_repeat);
+        tsd_btn(TSP_R_DAILY, 416, 304, 320, 46, "每日重复", g_tsp_edit_repeat != 0);
+
+        time_t now = time(NULL);
+        struct tm tm;
+        localtime_r(&now, &tm);
+        int cur_min = tm.tm_hour * 60 + tm.tm_min;
+        int tgt_min = g_tsp_edit_h * 60 + g_tsp_edit_m;
+        int is_today = (cur_min < tgt_min);
+        long left = (long)((is_today ? 0 : 1440) + (tgt_min - cur_min)) * 60 - tm.tm_sec;
+        if (left < 0) left = 0;
+        char preview[96];
+        snprintf(preview, sizeof(preview), "%s %02d:%02d 开机 · 约 %ld 小时 %02ld 分后",
+                 g_tsp_edit_repeat ? "每天" : (is_today ? "今天" : "明天"),
+                 g_tsp_edit_h, g_tsp_edit_m, left / 3600, (left % 3600) / 60);
+        dash_tiny_center(400, 366, preview, g_pal.muted);
+        tsd_btn(TSP_R_SAVE, 290, 398, 220, 44, "保存定时开机", 1);
+    }
+}
+
+static void settings_tsp_tap(int x, int y)
+{
+    if (x < 50 || x > 750 || y < 56 || y > 452 ||
+        (g_overlay_back_x0 && x >= g_overlay_back_x0 && x <= g_overlay_back_x1 &&
+         y >= g_overlay_back_y0 && y <= g_overlay_back_y1)) {
+        settings_back_one_level("tsp back");
+        return;
+    }
+    for (int i = 0; i < TSP_R_COUNT; i++) {
+        if (!(g_tsp_rx[i][2] > 0)) continue;
+        if (x < g_tsp_rx[i][0] || x > g_tsp_rx[i][2] ||
+            y < g_tsp_rx[i][1] || y > g_tsp_rx[i][3]) continue;
+        if (i == TSP_R_OFF) {
+            g_tsp_edit_open = 0;
+            settings_set_timed_poweron(0, 0);
+        } else if (i == TSP_R_AT) {
+            g_tsp_edit_open = 1;
+            g_tap_dirty = 1;
+        } else if (i == TSP_R_HM) {
+            g_tsp_edit_h = (g_tsp_edit_h + 23) % 24; g_tap_dirty = 1;
+        } else if (i == TSP_R_HP) {
+            g_tsp_edit_h = (g_tsp_edit_h + 1) % 24; g_tap_dirty = 1;
+        } else if (i == TSP_R_MM) {
+            g_tsp_edit_m = (g_tsp_edit_m + 59) % 60; g_tap_dirty = 1;
+        } else if (i == TSP_R_MP) {
+            g_tsp_edit_m = (g_tsp_edit_m + 1) % 60; g_tap_dirty = 1;
+        } else if (i == TSP_R_ONCE) {
+            g_tsp_edit_repeat = 0; g_tap_dirty = 1;
+        } else if (i == TSP_R_DAILY) {
+            g_tsp_edit_repeat = 1; g_tap_dirty = 1;
+        } else if (i == TSP_R_SAVE) {
+            settings_set_timed_poweron(g_tsp_edit_h * 100 + g_tsp_edit_m, g_tsp_edit_repeat);
+            settings_back_one_level("tsp saved");
+        }
+        return;
+    }
+}
+
 /* 设置中心统一绘制分发 */
 static void settings_draw(void)
 {
     if (g_settings_cat == SET_CAT_HOME) { settings_home_draw(1); return; }
     if (g_settings_cat == SET_CAT_TSD) { settings_tsd_draw(); return; }
+    if (g_settings_cat == SET_CAT_TSP) { settings_tsp_draw(); return; }
     if (g_settings_cat == SET_CAT_DISPLAY || g_settings_cat == SET_CAT_LIGHT_VOICE ||
         g_settings_cat == SET_CAT_POWER) { settings_modal_draw(g_settings_cat); return; }
 }
@@ -4093,10 +4261,10 @@ static void settings_back_to_home(const char *why)
     LOG_I("settings -> home (%s)", why);
 }
 
-/* T5.64 逐级返回：第三层定时关机 → 电源弹窗；其余 → 一级目录 */
+/* T5.64/65 逐级返回：第三层定时关机/定时开机 → 电源弹窗；其余 → 一级目录 */
 static void settings_back_one_level(const char *why)
 {
-    if (g_settings_cat == SET_CAT_TSD) {
+    if (g_settings_cat == SET_CAT_TSD || g_settings_cat == SET_CAT_TSP) {
         g_settings_cat = SET_CAT_POWER;
         g_settings_active = 1;
         g_native_dialog_active = 1;
@@ -4139,6 +4307,11 @@ static void settings_cat_open(int cat)
             g_tsd_edit_h = g_tsd_at ? g_tsd_at / 100 : 22;
             g_tsd_edit_m = g_tsd_at ? g_tsd_at % 100 : 15;
             g_tsd_edit_repeat = g_tsd_repeat;
+        } else if (cat == SET_CAT_TSP) {
+            g_tsp_edit_open = g_tpo_enabled;
+            g_tsp_edit_h = g_tpo_at ? g_tpo_at / 100 : 7;
+            g_tsp_edit_m = g_tpo_at ? g_tpo_at % 100 : 0;
+            g_tsp_edit_repeat = g_tpo_repeat;
         }
         LOG_I("settings -> modal cat=%d", cat);
     }
@@ -4163,6 +4336,12 @@ static void settings_modal_tap(int x, int y)
         if (x >= g_set_timed_x0 && x <= g_set_timed_x1 &&
             y >= g_set_timed_y0 && y <= g_set_timed_y1) {
             settings_cat_open(SET_CAT_TSD);
+            return;
+        }
+        /* T5.65: 定时开机整卡进入第三层（指定时间点） */
+        if (x >= g_set_tpo_x0 && x <= g_set_tpo_x1 &&
+            y >= g_set_tpo_y0 && y <= g_set_tpo_y1) {
+            settings_cat_open(SET_CAT_TSP);
             return;
         }
         return;
@@ -4232,6 +4411,7 @@ static void settings_tap(int x, int y)
     g_settings_until_ms = mono_ms() + SETTINGS_MS; /* 有操作就续期 */
     if (g_settings_cat == SET_CAT_HOME) { settings_home_tap(x, y); return; }
     if (g_settings_cat == SET_CAT_TSD) { settings_tsd_tap(x, y); return; }
+    if (g_settings_cat == SET_CAT_TSP) { settings_tsp_tap(x, y); return; }
     settings_modal_tap(x, y);
 }
 

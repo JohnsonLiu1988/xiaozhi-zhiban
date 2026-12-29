@@ -92,6 +92,17 @@ static int g_persist_tsd_at = 0;               /* HHMM，如 2215 */
 static int g_persist_tsd_repeat = 0;           /* 0=一次性 1=每日重复 */
 static long g_timed_shutdown_deadline = 0;     /* epoch 秒；0=未排定，重启不丢 */
 
+/* T5.65 方案 B：定时开机指定时间点（xwebd 统一拥有 RTC alarm，原厂 poweron 应用执行） */
+static int g_persist_tpo_enabled = 0;
+static int g_persist_tpo_at = 0;               /* HHMM，如 2215 */
+static int g_persist_tpo_repeat = 0;           /* 0=一次性 1=每日重复 */
+static long g_persist_tpo_deadline = 0;        /* 下一次开机 epoch；由 xwebd 武装到 RTC alarm */
+static time_t g_tpo_last_check = 0;
+
+#define TPO_RTC_ALARM   "/sys/class/rtc/rtc0/wakealarm"
+#define TPO_WKEN_ALARM  "/sys/power/wakeups/wken_alarm"
+#define TPO_PENDING     "/var/upgrade/.rtc_poweron_pending"
+
 #define TSD_TIME_TRUST_EPOCH 1577836800L       /* 2020-01-01，低于此视为 RTC 未对时 */
 
 /* 计算指定时间点 HHMM 的下一次触发 epoch（今天或明天，绝不立刻关机） */
@@ -121,6 +132,102 @@ static void timed_shutdown_clear_all(void)
     g_persist_tsd_repeat = 0;
     g_timed_shutdown_deadline = 0;
 }
+
+/* 定时开机：写 sysfs 节点（失败仅记日志，不致命） */
+static int tpo_write_sysfs(const char *path, const char *val)
+{
+    int fd = open(path, O_WRONLY);
+    if (fd < 0) {
+        XLOG_W(TAG, "定时开机: 无法写入 %s (%s)", path, strerror(errno));
+        return -1;
+    }
+    ssize_t n = write(fd, val, strlen(val));
+    close(fd);
+    return n > 0 ? 0 : -1;
+}
+
+/* 定时开机：武装 RTC alarm + 一次性待唤醒标记。
+ * 采用原厂 poweron 应用同一路 /dev/rtc0 alarm：关机后若 USB/AC 仍在，
+ * poweroff 会立刻进 charger 模式，poweron 读取到未来 alarm 后等待到点并
+ * 通知 manager 正常挂载 udisk、拉起 launcher/sair；若真断电则 RTC 硬件在
+ * 到期时唤醒上电，boot_watchdog 的 B0 兜底依据 pending 标记补拉桌面。 */
+static void timed_poweron_arm(long deadline)
+{
+    char val[32], mark[64];
+    tpo_write_sysfs(TPO_RTC_ALARM, "0"); /* 先清后设，RTC 驱动要求 */
+    snprintf(val, sizeof(val), "%ld", deadline);
+    tpo_write_sysfs(TPO_RTC_ALARM, val);
+    tpo_write_sysfs(TPO_WKEN_ALARM, "1");
+    snprintf(mark, sizeof(mark), "PENDING=%ld\n", deadline);
+    char tmp[128];
+    snprintf(tmp, sizeof(tmp), "%s.tmp", TPO_PENDING);
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd >= 0) {
+        if (write(fd, mark, strlen(mark)) == (ssize_t)strlen(mark)) {
+            close(fd);
+            if (rename(tmp, TPO_PENDING) != 0) unlink(tmp);
+        } else {
+            close(fd);
+            unlink(tmp);
+        }
+    }
+    XLOG_I(TAG, "定时开机: 已武装 RTC alarm deadline=%ld", deadline);
+}
+
+static void timed_poweron_disarm(void)
+{
+    tpo_write_sysfs(TPO_RTC_ALARM, "0");
+    tpo_write_sysfs(TPO_WKEN_ALARM, "0");
+    unlink(TPO_PENDING);
+    XLOG_I(TAG, "定时开机: 已清除 RTC alarm 与 pending 标记");
+}
+
+/* charger 模式且桌面尚未拉起时，xwebd 不得重算/覆盖已到期的 alarm：
+ * 原厂 poweron 应用正在等待该 alarm 触发，或 B0 兜底需要它判定唤醒来源。 */
+static int charger_mode_without_desktop(void)
+{
+    char cmd[1024] = "";
+    read_file_string("/proc/cmdline", cmd, sizeof(cmd));
+    if (strstr(cmd, "androidboot.mode=charger") == NULL) return 0;
+    return find_pid_by_name("launcher") <= 0;
+}
+
+/* 周期性重算与自愈：过期每日重复重算次日；一次性触发后清零；
+ * alarm 被外部覆盖时重新武装。 */
+static void timed_poweron_resync(void)
+{
+    if (charger_mode_without_desktop()) return;
+    if (!g_persist_tpo_enabled) {
+        if (access(TPO_PENDING, F_OK) == 0) timed_poweron_disarm();
+        return;
+    }
+    time_t now = time(NULL);
+    if (now < (time_t)TSD_TIME_TRUST_EPOCH) return;
+    if (g_persist_tpo_deadline <= now) {
+        if (g_persist_tpo_repeat) {
+            long nd = timed_shutdown_compute_at(g_persist_tpo_at);
+            if (nd > 0) {
+                g_persist_tpo_deadline = nd;
+                timed_poweron_arm(nd);
+                save_persist_conf();
+            }
+        } else {
+            g_persist_tpo_enabled = 0;
+            g_persist_tpo_deadline = 0;
+            timed_poweron_disarm();
+            save_persist_conf();
+        }
+        return;
+    }
+    char cur[32] = "";
+    read_file_string(TPO_RTC_ALARM, cur, sizeof(cur));
+    if (atol(cur) != g_persist_tpo_deadline) {
+        timed_poweron_arm(g_persist_tpo_deadline);
+        XLOG_I(TAG, "定时开机: RTC alarm 被覆盖，已重武装 deadline=%ld",
+               g_persist_tpo_deadline);
+    }
+}
+
 static int g_persist_precache = 0;
 static char g_persist_custom_ws_url[512] = "";
 
@@ -130,6 +237,7 @@ static pthread_mutex_t g_plog_mutex = PTHREAD_MUTEX_INITIALIZER;
 static off_t g_plog_size = 0;
 static char g_plog_path[256] = XWEBD_LOG_PATH;
 static void save_persist_conf(void);
+static int read_file_string(const char *path, char *buf, int buf_size);
 static struct timespec g_plog_last_sync = {0, 0};
 
 static int g_watchdog_crash_count = 0;
@@ -1215,7 +1323,14 @@ static int handle_get_services(int fd, const char *body, const char *query) {
     else
         snprintf(tsd_at_str, sizeof(tsd_at_str), "--:--");
 
-    char buf[1024];
+    char tpo_at_str[8];
+    if (g_persist_tpo_enabled && g_persist_tpo_at > 0)
+        snprintf(tpo_at_str, sizeof(tpo_at_str), "%02d:%02d",
+                 g_persist_tpo_at / 100, g_persist_tpo_at % 100);
+    else
+        snprintf(tpo_at_str, sizeof(tpo_at_str), "--:--");
+
+    char buf[1280];
     int len = snprintf(buf, sizeof(buf),
         "{\"telnet\":{\"running\":%s},"
         "\"boot_watchdog\":{\"deployed\":%s,\"running\":%s},"
@@ -1225,7 +1340,8 @@ static int handle_get_services(int fd, const char *body, const char *query) {
         "\"led\":{\"enabled\":%s,\"night_mode\":%s},"
         "\"audio_precache\":{\"enabled\":%s},"
         "\"power\":{\"low_bat_guard\":{\"enabled\":%s},"
-        "\"timed_shutdown\":{\"mode\":%d,\"minutes\":%d,\"at\":\"%s\",\"repeat\":%d,\"deadline\":%ld}},"
+        "\"timed_shutdown\":{\"mode\":%d,\"minutes\":%d,\"at\":\"%s\",\"repeat\":%d,\"deadline\":%ld},"
+        "\"timed_poweron\":{\"enabled\":%s,\"at\":\"%s\",\"repeat\":%d,\"deadline\":%ld}},"
         "\"custom_ws_url\":\"%s\","
         "\"key_backlight\":{\"enabled\":%s}}",
         telnet_running ? "true" : "false",
@@ -1239,6 +1355,8 @@ static int handle_get_services(int fd, const char *body, const char *query) {
         g_persist_low_bat_guard ? "true" : "false",
         g_persist_tsd_mode, g_persist_timed_shutdown_min, tsd_at_str,
         g_persist_tsd_repeat, g_timed_shutdown_deadline,
+        g_persist_tpo_enabled ? "true" : "false", tpo_at_str,
+        g_persist_tpo_repeat, g_persist_tpo_deadline,
         esc_ws_url,
         key_backlight_enabled == -1 ? "null" : (key_backlight_enabled ? "true" : "false"));
     return send_response(fd, 200, "application/json", buf, len);
@@ -1260,11 +1378,13 @@ static int is_usb_data_mode(void) {
 
 
 static void save_persist_conf(void) {
-    char buf[1024];
+    char buf[1280];
     int len = snprintf(buf, sizeof(buf),
                        "usb_lun=%d\ntelnet=%d\nled=%d\nled_night=%d\nprecache=%d\nlow_bat_guard=%d\n"
                        "timed_shutdown_mode=%d\ntimed_shutdown_at=%04d\ntimed_shutdown_repeat=%d\n"
-                       "timed_shutdown_min=%d\ntimed_shutdown_deadline=%ld\nlog_level=%s\ncustom_ws_url=%s\n",
+                       "timed_shutdown_min=%d\ntimed_shutdown_deadline=%ld\n"
+                       "timed_poweron_enabled=%d\ntimed_poweron_at=%04d\ntimed_poweron_repeat=%d\n"
+                       "timed_poweron_deadline=%ld\nlog_level=%s\ncustom_ws_url=%s\n",
                        g_persist_usb_lun >= 0 ? g_persist_usb_lun : 0,
                        g_persist_telnet >= 0 ? g_persist_telnet : 1,
                        g_persist_led >= 0 ? g_persist_led : 1,
@@ -1273,6 +1393,8 @@ static void save_persist_conf(void) {
                        g_persist_low_bat_guard,
                        g_persist_tsd_mode, g_persist_tsd_at, g_persist_tsd_repeat,
                        g_persist_timed_shutdown_min, g_timed_shutdown_deadline,
+                       g_persist_tpo_enabled, g_persist_tpo_at, g_persist_tpo_repeat,
+                       g_persist_tpo_deadline,
                        zb_log_level_name(g_plog_level),
                        g_persist_custom_ws_url);
     char tmp_path[256];
@@ -1296,7 +1418,7 @@ static void save_persist_conf(void) {
 }
 
 static void load_persist_conf(void) {
-    char buf[1024];
+    char buf[1280];
     int n = read_file_string(XWEBD_PERSIST_CONF, buf, sizeof(buf));
     if (n <= 0) return;
     char *p;
@@ -1323,6 +1445,14 @@ static void load_persist_conf(void) {
     if (p) g_persist_timed_shutdown_min = atoi(p + 19);
     p = strstr(buf, "timed_shutdown_deadline=");
     if (p) g_timed_shutdown_deadline = atol(p + 24);
+    p = strstr(buf, "timed_poweron_enabled=");
+    if (p) g_persist_tpo_enabled = atoi(p + 22) ? 1 : 0;
+    p = strstr(buf, "timed_poweron_at=");
+    if (p) g_persist_tpo_at = atoi(p + 17);
+    p = strstr(buf, "timed_poweron_repeat=");
+    if (p) g_persist_tpo_repeat = atoi(p + 21) ? 1 : 0;
+    p = strstr(buf, "timed_poweron_deadline=");
+    if (p) g_persist_tpo_deadline = atol(p + 23);
     /* 旧配置兼容：无 mode 键但有分钟数 → 相对时长模式 */
     if (!strstr(buf, "timed_shutdown_mode=") && g_persist_timed_shutdown_min > 0)
         g_persist_tsd_mode = 1;
@@ -1355,6 +1485,8 @@ static void load_persist_conf(void) {
         }
         save_persist_conf();
     }
+    /* T5.65: 开机后按权威态重算/重武装定时开机 RTC alarm（charger 未进桌面时跳过） */
+    timed_poweron_resync();
 }
 
 /* T5.45 夜间定时熄灯：每天 22:00-07:00（系统本地时区，设备已为北京时间）
@@ -1389,13 +1521,13 @@ static void apply_persist_conf(void) {
             retries--;
             if (retries > 0) {
                 XLOG_I(TAG, "呼吸灯恢复: 等待mqtt_custom_server启动, 剩余重试%d次", retries);
-                sleep(3);
+                sleep(1);
             }
         }
         if (retries <= 0) {
             XLOG_W(TAG, "呼吸灯恢复: mqtt_custom_server未就绪, 将在主循环中延迟重试");
             g_led_pending_value = want_led;
-            g_led_retry_time = time(NULL) + 5;
+            g_led_retry_time = time(NULL) + 2;
         }
     }
 }
@@ -1413,7 +1545,7 @@ static void led_night_apply(int force) {
         XLOG_I(TAG, "夜间定时呼吸灯: %s enable=%d", in ? "进入熄灯" : "退出恢复", want);
     } else {
         g_led_pending_value = want;
-        g_led_retry_time = time(NULL) + 5;
+        g_led_retry_time = time(NULL) + 2;
     }
 }
 
@@ -1596,6 +1728,39 @@ static int handle_post_service_toggle(int fd, const char *body, const char *quer
                    hh, mm, g_persist_tsd_repeat, dl);
         } else {
             return send_error(fd, 400, "Invalid mode (expected 0/1/2 or off/duration/at)");
+        }
+    } else if (strcmp(service, "timed_poweron") == 0) {
+        /* T5.65 方案 B：指定时间点定时开机，xwebd 统一拥有 RTC alarm */
+        char at_str[24] = "";
+        int at = 0, repeat = 0;
+        if (parse_json_str(body, "at", at_str, sizeof(at_str)) == 0) {
+            int hh = 0, mm = 0;
+            if (sscanf(at_str, "%2d:%2d", &hh, &mm) == 2) at = hh * 100 + mm;
+        } else if (parse_json_int(body, "at", &at) != 0) {
+            at = 0;
+        }
+        if (parse_json_int(body, "repeat", &repeat) != 0) repeat = 0;
+        if (!enable) {
+            g_persist_tpo_enabled = 0;
+            g_persist_tpo_deadline = 0;
+            timed_poweron_disarm();
+            save_persist_conf();
+            XLOG_I(TAG, "定时开机: 关闭");
+        } else {
+            int hh = at / 100, mm = at % 100;
+            if (hh < 0 || hh > 23 || mm < 0 || mm > 59)
+                return send_error(fd, 400, "Invalid at (expected HHMM or HH:MM)");
+            long dl = timed_shutdown_compute_at(at);
+            if (dl <= 0)
+                return send_error(fd, 400, "RTC time unset, cannot schedule absolute poweron");
+            g_persist_tpo_enabled = 1;
+            g_persist_tpo_at = at;
+            g_persist_tpo_repeat = repeat ? 1 : 0;
+            g_persist_tpo_deadline = dl;
+            timed_poweron_arm(dl);
+            save_persist_conf();
+            XLOG_I(TAG, "定时开机: 指定时间 %02d:%02d repeat=%d (deadline=%ld)",
+                   hh, mm, g_persist_tpo_repeat, dl);
         }
     } else if (strcmp(service, "custom_ws_url") == 0) {
         char url[512] = {0};
@@ -3119,12 +3284,18 @@ static void worker_loop(void) {
             led_night_apply(0);
         }
 
+        /* T5.65: 定时开机权威态自检（过期重算次日 / alarm 被覆盖时重武装） */
+        if (g_persist_tpo_enabled && time(NULL) - g_tpo_last_check >= 30) {
+            g_tpo_last_check = time(NULL);
+            timed_poweron_resync();
+        }
+
         if (g_led_pending_value >= 0 && time(NULL) >= g_led_retry_time) {
             if (send_led_cmd(g_led_pending_value) == 0) {
                 XLOG_I(TAG, "呼吸灯延迟恢复: 成功 enable=%d", g_led_pending_value);
                 g_led_pending_value = -1;
             } else {
-                g_led_retry_time = time(NULL) + 10;
+                g_led_retry_time = time(NULL) + 3;
             }
         }
 

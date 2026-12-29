@@ -66,6 +66,25 @@ fi
 # 标记本次启动已发生（供下次启动判断）
 touch "$BOOT_HAPPENED"
 
+# --- 第1.5步：呼吸灯开机抑制（T5.65）---
+# xwebd 的 /api/services 权威态 led=0 在持久配置里，但原厂 mqtt_custom_server
+# 约开机 10s 才建好 /tmp/service/mqtt_custom_server 并默认点亮 /sys/class/leds/led-power；
+# xwebd 只能等 socket 就绪后发 0x2cec enable=0，导致「已关灯却开机亮一段时间」。
+# 这里在 test.sh 早期（约 4s）先把亮度压到 0，持续 30s 覆盖到 xwebd 接管，
+# 不依赖 socket、不改写原厂配置，用户若开启呼吸灯则完全不介入。
+LED_PERSIST="/var/upgrade/xwebd_persist.conf"
+LED_BRIGHT="/sys/class/leds/led-power/brightness"
+if [ -f "$LED_PERSIST" ] && [ -w "$LED_BRIGHT" ] && grep -q '^led=0$' "$LED_PERSIST"; then
+    (
+        i=0
+        while [ "$i" -lt 30 ]; do
+            echo 0 > "$LED_BRIGHT" 2>/dev/null
+            sleep 1
+            i=$((i + 1))
+        done
+    ) &
+fi
+
 # --- 第2步：判断是否触发紧急回退 ---
 if [ "$count" -ge "$MAX_CRASHES" ]; then
     log_msg "EMERGENCY: $count consecutive short-lived boots (threshold: $MAX_CRASHES)"
@@ -138,4 +157,10 @@ if [ -f /var/upgrade/reboot_reason.sh ]; then
 fi
 if [ -f /var/upgrade/slab_watch.sh ] && ! pgrep -f 'slab_watch.sh daemon' >/dev/null 2>&1; then
     /var/upgrade/slab_watch.sh daemon >/dev/null 2>&1 &
+fi
+
+# --- 第6步：定时开机 B0 兜底（真断电 RTC 唤醒进 charger 且 alarm 已到期）---
+# 延迟 6s 等 manager/poweron 启动；若 alarm 仍在未来则原厂链路接管，本脚本直接退出。
+if [ -f /var/upgrade/rtc_poweron_boot.sh ]; then
+    ( sleep 6; /var/upgrade/rtc_poweron_boot.sh ) >/dev/null 2>&1 &
 fi
