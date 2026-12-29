@@ -7353,25 +7353,49 @@ static void wake_hud_draw(void)
     }
 }
 
-/* T5.30: 状态胶囊内 20x20 动态 WiFi 图标（bars=0..3 按实际 RSSI 点亮弧数，断连画斜杠） */
+/* T5.30/T5.59: 状态胶囊内 20x20 动态 WiFi 图标。
+ * 旧版 1px 硬边同心弧在 20px 胶囊里过细、断续，与相邻电池图标视觉重量不匹配；
+ * 改为 2px 弧线 + 4x4 子像素覆盖率抗锯齿（dash_blend_px 混合到胶囊背景），
+ * 未激活弧用淡蓝 dim 保持层次，断连时叠橙红斜杠；占位不变，文字起点仍 x+34。 */
 static void dash_wifi_icon(int x, int y, int bars, uint16_t col, uint16_t dim)
 {
-    int cx = x + 10, cy = y + 16;
-    static const int rad[3] = { 4, 8, 12 };
-    for (int k = 0; k < 3; k++) {
-        uint16_t c = (k < bars) ? col : dim;
-        int r = rad[k], r2 = r * r, inner = (r - 1) * (r - 1);
-        for (int dy = -r; dy <= 0; dy++) {
-            for (int dx = -r; dx <= r; dx++) {
-                int d2 = dx * dx + dy * dy;
-                if (dy < 0 && d2 >= inner && d2 <= r2 && abs(dx) <= -dy * 5 / 4)
-                    fb_px(cx + dx, cy + dy, c);
+    static const int rad[3] = { 4, 8, 12 };  /* 1/4 像素单位见下方 R = rad[k]*4 */
+    int cx4 = (x + 10) * 4, cy4 = (y + 16) * 4;
+    const uint16_t off_color = 0xE2C7;       /* 断连斜杠/圆点：橙红 */
+    for (int py = 0; py < 20; py++) {
+        for (int px = 0; px < 20; px++) {
+            int cov[3] = { 0, 0, 0 }, dot = 0, slash = 0;
+            for (int sy = 0; sy < 4; sy++) {
+                for (int sx = 0; sx < 4; sx++) {
+                    int X = (px * 4 + sx + 2) - cx4;
+                    int Y = (py * 4 + sy + 2) - cy4;
+                    int d2 = X * X + Y * Y;
+                    /* 上半扇形 ±55°：与竖直向上夹角内才计弧 */
+                    if (Y < 0 && abs(X) * 7 <= -Y * 10) {
+                        for (int k = 0; k < 3; k++) {
+                            int R = rad[k] * 4;
+                            if (d2 >= (R - 4) * (R - 4) && d2 <= (R + 4) * (R + 4))
+                                cov[k]++;
+                        }
+                    }
+                    if (d2 <= 6 * 6) dot++;
+                    if (bars == 0 && (px * 4 + sx + 2) >= (x + 3) * 4 &&
+                        (px * 4 + sx + 2) <= (x + 17) * 4 && abs(X + Y) <= 4)
+                        slash++;
+                }
             }
+            for (int k = 2; k >= 0; k--) {
+                if (cov[k]) {
+                    uint16_t layer = (k < bars) ? col : dim;
+                    dash_blend_px(x + px, y + py, layer, cov[k] * 255 / 16);
+                }
+            }
+            if (dot)
+                dash_blend_px(x + px, y + py, bars ? col : off_color, dot * 255 / 16);
+            if (slash)
+                dash_blend_px(x + px, y + py, off_color, slash * 255 / 16);
         }
     }
-    fb_rect(cx - 1, cy - 1, 3, 3, bars ? col : dim);
-    if (bars == 0)
-        for (int i = 0; i < 14; i++) fb_px(x + 3 + i, y + 16 - i, col);
 }
 
 /* T5.30/T5.44: 状态胶囊内 20x20 动态电池图标（按实际电量填充 0..4 格，低电量变橙/红；
@@ -7409,7 +7433,7 @@ static int dash_status_pill(int x, int y, int icon_kind, const char *text,
     int w = (icon_kind ? 34 : 11) + tw + 10;
     fb_round_rect(x, y, w, 28, 14, 0xFFFF);
     fb_round_rect(x + 1, y + 1, w - 2, 26, 13, bg);
-    if (icon_kind == 1) dash_wifi_icon(x + 8, y + 4, wifi_bars(), 0x1A5F, 0xBDF7);
+    if (icon_kind == 1) dash_wifi_icon(x + 8, y + 4, wifi_bars(), 0x1A5F, 0x859F);
     else if (icon_kind == 2) dash_battery_icon(x + 8, y + 4, battery_pct(), ink, battery_charge_state());
     dash_text(x + (icon_kind ? 34 : 11), y + 4, text, ink, 0);
     return w;
