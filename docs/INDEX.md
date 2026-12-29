@@ -39,7 +39,7 @@
 | [DESIGN-设置中心与Dashboard改版.md](DESIGN-设置中心与Dashboard改版.md) | 12-24 | ✅ **已实施（2.3.49）** | 长按 HOME 设置中心 + Dashboard 四卡/日期放大/春节与寒暑假倒计时 + 主题切换 + 实时图标 + 入口收敛 + 热区外扩 + 日期时间设置/网络对时 |
 | [DESIGN-查单词与读音应用.md](DESIGN-查单词与读音应用.md) | 12-23 | ✅ **已完成（P1–P9）** | T5.12 dashboard 查词图标 + 语音查词（查完结束会话）+ 换词键盘 + 全屏热区扩大；24px IPA/字幕字库；回归 15/15（1.9.9） |
 | [DESIGN-识字应用.md](DESIGN-识字应用.md) | 12-23 | ✅ **已完成（P1–P4）** | T5.5 stub 自绘识字应用，复用 `glyphs.bin` 303 汉字 200×200 楷体 + 带声调拼音；CTIL 格式规范与验收（2.0.1） |
-| [DESIGN-设置中心层级重构.md](DESIGN-设置中心层级重构.md) | 12-29 | 📐 设计完成待确认 | 一级分类（2×3 网格，电源与网络/灯光平级）+ 二级模态弹窗 + 单一状态机收敛；方案 A 的前置重构 |
+| [DESIGN-设置中心层级重构.md](DESIGN-设置中心层级重构.md) | 12-29 | ✅ **已实施（2.3.54-dev.862+2cda916）** | T5.63 一级分类（2×3 网格，电源与网络/灯光平级）+ 二级模态弹窗 + 单一 `g_settings_cat` 状态机；方案 A 的前置重构 |
 | [DESIGN-定时开关机指定时间点评估.md](DESIGN-定时开关机指定时间点评估.md) | 12-29 | 📐 评估完成待确认 | 22:15 类绝对时间点关机（低风险，推荐先做）与开机（需先解 charger 模式引导）分阶段方案与验收清单 |
 
 ## 四、调研资料
@@ -80,6 +80,7 @@
 | `T5.59-dash-wifi-aa.png` | T5.59 dashboard WiFi 图标 4×4 子像素抗锯齿 |
 | `T5.60-power-lowbat-guard.png` / `T5.61-power-timed-shutdown.png` / `T5.61-dash-countdown.png` | T5.60/T5.61 电源与定时子页低电保护、定时关机档位与 dashboard 到期前提示条 |
 | `T5.62-settings-power-hierarchy.png` / `T5.62-power-subpage-hierarchy.png` | T5.62 设置页「电源与定时」内容入口与次级「返回」层级区分及子页验收 |
+| `T5.63-settings-home.png` / `T5.63-{power,display,lightvoice,network,time,about}.png` / `T5.63-back-by-mask.png` | T5.63 一级 6 分类目录、六类二级弹窗与遮罩返回验收 |
 | [`design-src/`](screenshots/design-src/) | 设计稿源文件 `.miora`（非截图，供对照） |
 
 ---

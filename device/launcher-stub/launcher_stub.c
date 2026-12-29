@@ -3692,15 +3692,20 @@ static void settings_home_card(int idx, int x, int y, int w, int h,
     g_shome_x1[idx] = x + w + 6; g_shome_y1[idx] = y + h + 6;
 }
 
-/* 一级目录：只列 6 个分类，顶栏仅保留标题与次级「返回」，电源与网络/灯光完全平级 */
-static void settings_home_draw(void)
+/* 一级目录：只列 6 个分类，顶栏仅保留标题与次级「返回」，电源与网络/灯光完全平级
+ * with_back=0 时仅作二级弹窗暗化底图，不画背景「返回」避免与弹窗返回按钮重叠 */
+static void settings_home_draw(int with_back)
 {
     overlay_bg_init(OVERLAY_BG_SETTINGS);
     overlay_topbar("设置", 8);
     g_set_back_x0 = 0; g_set_back_y0 = 0; g_set_back_x1 = 140; g_set_back_y1 = 76;
-    overlay_back_btn(660, 12, 116, 48, "返回",
-                     &g_overlay_back_x0, &g_overlay_back_y0,
-                     &g_overlay_back_x1, &g_overlay_back_y1);
+    if (with_back) {
+        overlay_back_btn(660, 12, 116, 48, "返回",
+                         &g_overlay_back_x0, &g_overlay_back_y0,
+                         &g_overlay_back_x1, &g_overlay_back_y1);
+    } else {
+        g_overlay_back_x0 = g_overlay_back_x1 = 0;
+    }
 
     char line[96];
     int ys[3] = {100, 216, 332};
@@ -3779,7 +3784,7 @@ static void settings_modal_step_row(int x, int y, int w, int h, int icon_id,
 /* 二级模态弹窗：暗化一级目录作底 + 居中 720×404 浮层 */
 static void settings_modal_draw(int cat)
 {
-    settings_home_draw(); /* 底图仍是一级目录，一眼可辨层级 */
+    settings_home_draw(0); /* 底图仍是一级目录，一眼可辨层级 */
     settings_dim_region(0, UI_H, ov_dark() ? 160 : 100);
     g_modal_x0 = 40; g_modal_y0 = 52; g_modal_x1 = 760; g_modal_y1 = 456;
     fb_round_rect(40, 52, 720, 404, 20, g_pal.edge);
@@ -3883,7 +3888,7 @@ static void settings_modal_draw(int cat)
 /* 设置中心统一绘制分发 */
 static void settings_draw(void)
 {
-    if (g_settings_cat == SET_CAT_HOME) { settings_home_draw(); return; }
+    if (g_settings_cat == SET_CAT_HOME) { settings_home_draw(1); return; }
     if (g_settings_cat == SET_CAT_DISPLAY || g_settings_cat == SET_CAT_LIGHT_VOICE ||
         g_settings_cat == SET_CAT_POWER) { settings_modal_draw(g_settings_cat); return; }
 }

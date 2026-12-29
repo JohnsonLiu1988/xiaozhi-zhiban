@@ -568,6 +568,16 @@ struct input_event { struct { long tv_sec; long tv_usec; } time;
 - **修复**：`overlay_back_btn()` 统一改为次级导航样式（`g_pal.muted` 弱化的 ‹ 与文字、顶栏底 + 细描边）；新增 `settings_power_entry_btn()` 作为内容入口（强调色淡底 + 电池图标 + `>` 箭头，文字 `电源与定时`，热区 `452..648, 12..60` 外扩 4/6px）。
 - **验收**：CI 52475998446 绿，热更 `2.3.54-dev.854+ac8d291` PID 207 连续；真机抓帧 `T5.62-settings-power-hierarchy.png`（主设置页层级清晰）与 `T5.62-power-subpage-hierarchy.png`（点新入口正常进入电源子页，返回按钮为弱化导航样式）。
 
+### 4.48 T5.63 设置中心层级重构：一级分类 + 二级模态弹窗（2026-12-29，2.3.54-dev.862+2cda916）
+
+- **根因**：800×480 逻辑画布原本塞 5 分区 9 控件，末行 `418+54=472` 距底仅 8px，扁平页无余量；T5.62 顶栏电源入口只是补丁，「电源」仍与「网络/灯光」不在同一信息层级。
+- **重构**：删除顶栏电源入口与 `g_settings_page`，改单一 `g_settings_cat` 枚举（`NONE/HOME/NETWORK/DISPLAY/LIGHT_VOICE/POWER/TIME/ABOUT`）+ `settings_cat_open()` / `settings_back_to_home()`。一级目录 6 分类 2×3 同权重网格（364×96，x=24/412，y=100/216/332，热区外扩 6px）；二级「声音与显示 / 灯光与语音 / 电源与定时」走统一居中模态弹窗（x=40,y=52,720×404，暗化一级目录作底），「网络 / 日期与时间 / 关于本机」复用原绘制函数但统一由同一状态机调度返回。
+- **踩坑**：
+  1. 首次抓帧抓到双缓冲 pan 进行中的半暗化中间帧，或设备 busybox `sleep` 不支持小数导致注入后抓帧过早；改为 `sleep 1` 后再抓帧，避免误判 UI 故障。
+  2. modal 底图复用 `settings_home_draw()` 时，一级目录右上返回按钮会与弹窗返回按钮在右上角上下紧贴；给 `settings_home_draw(int with_back)` 加参数，弹窗底图传 0 隐藏背景返回。
+  3. `wifi_page_tap()` 复用 `g_set_wifi_x0..` 热区，一级目录不要直接覆写该变量，单独使用 `g_shome_*` 数组以免串扰。
+- **验收**：CI `52478447692` 全绿，热更 `2.3.54-dev.862+2cda916` PID 207 连续；真机抓帧 `T5.63-settings-home.png`、六个分类弹窗 `T5.63-{power,display,lightvoice,network,time,about}.png`、`T5.63-back-by-mask.png` 全通过；电源弹窗定时关机 15→30 分钟循环与 `/api/services` 同步、遮罩返回一级目录、目录摘要同步刷新，验收后已恢复 `timed_shutdown=0`。设计详见 `docs/DESIGN-设置中心层级重构.md`。
+
 ---
 
 ## 附：本次音量键修复的教训一句话版
