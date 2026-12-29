@@ -133,101 +133,6 @@ static void timed_shutdown_clear_all(void)
     g_timed_shutdown_deadline = 0;
 }
 
-/* 定时开机：写 sysfs 节点（失败仅记日志，不致命） */
-static int tpo_write_sysfs(const char *path, const char *val)
-{
-    int fd = open(path, O_WRONLY);
-    if (fd < 0) {
-        XLOG_W(TAG, "定时开机: 无法写入 %s (%s)", path, strerror(errno));
-        return -1;
-    }
-    ssize_t n = write(fd, val, strlen(val));
-    close(fd);
-    return n > 0 ? 0 : -1;
-}
-
-/* 定时开机：武装 RTC alarm + 一次性待唤醒标记。
- * 采用原厂 poweron 应用同一路 /dev/rtc0 alarm：关机后若 USB/AC 仍在，
- * poweroff 会立刻进 charger 模式，poweron 读取到未来 alarm 后等待到点并
- * 通知 manager 正常挂载 udisk、拉起 launcher/sair；若真断电则 RTC 硬件在
- * 到期时唤醒上电，boot_watchdog 的 B0 兜底依据 pending 标记补拉桌面。 */
-static void timed_poweron_arm(long deadline)
-{
-    char val[32], mark[64];
-    tpo_write_sysfs(TPO_RTC_ALARM, "0"); /* 先清后设，RTC 驱动要求 */
-    snprintf(val, sizeof(val), "%ld", deadline);
-    tpo_write_sysfs(TPO_RTC_ALARM, val);
-    tpo_write_sysfs(TPO_WKEN_ALARM, "1");
-    snprintf(mark, sizeof(mark), "PENDING=%ld\n", deadline);
-    char tmp[128];
-    snprintf(tmp, sizeof(tmp), "%s.tmp", TPO_PENDING);
-    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-    if (fd >= 0) {
-        if (write(fd, mark, strlen(mark)) == (ssize_t)strlen(mark)) {
-            close(fd);
-            if (rename(tmp, TPO_PENDING) != 0) unlink(tmp);
-        } else {
-            close(fd);
-            unlink(tmp);
-        }
-    }
-    XLOG_I(TAG, "定时开机: 已武装 RTC alarm deadline=%ld", deadline);
-}
-
-static void timed_poweron_disarm(void)
-{
-    tpo_write_sysfs(TPO_RTC_ALARM, "0");
-    tpo_write_sysfs(TPO_WKEN_ALARM, "0");
-    unlink(TPO_PENDING);
-    XLOG_I(TAG, "定时开机: 已清除 RTC alarm 与 pending 标记");
-}
-
-/* charger 模式且桌面尚未拉起时，xwebd 不得重算/覆盖已到期的 alarm：
- * 原厂 poweron 应用正在等待该 alarm 触发，或 B0 兜底需要它判定唤醒来源。 */
-static int charger_mode_without_desktop(void)
-{
-    char cmd[1024] = "";
-    read_file_string("/proc/cmdline", cmd, sizeof(cmd));
-    if (strstr(cmd, "androidboot.mode=charger") == NULL) return 0;
-    return find_pid_by_name("launcher") <= 0;
-}
-
-/* 周期性重算与自愈：过期每日重复重算次日；一次性触发后清零；
- * alarm 被外部覆盖时重新武装。 */
-static void timed_poweron_resync(void)
-{
-    if (charger_mode_without_desktop()) return;
-    if (!g_persist_tpo_enabled) {
-        if (access(TPO_PENDING, F_OK) == 0) timed_poweron_disarm();
-        return;
-    }
-    time_t now = time(NULL);
-    if (now < (time_t)TSD_TIME_TRUST_EPOCH) return;
-    if (g_persist_tpo_deadline <= now) {
-        if (g_persist_tpo_repeat) {
-            long nd = timed_shutdown_compute_at(g_persist_tpo_at);
-            if (nd > 0) {
-                g_persist_tpo_deadline = nd;
-                timed_poweron_arm(nd);
-                save_persist_conf();
-            }
-        } else {
-            g_persist_tpo_enabled = 0;
-            g_persist_tpo_deadline = 0;
-            timed_poweron_disarm();
-            save_persist_conf();
-        }
-        return;
-    }
-    char cur[32] = "";
-    read_file_string(TPO_RTC_ALARM, cur, sizeof(cur));
-    if (atol(cur) != g_persist_tpo_deadline) {
-        timed_poweron_arm(g_persist_tpo_deadline);
-        XLOG_I(TAG, "定时开机: RTC alarm 被覆盖，已重武装 deadline=%ld",
-               g_persist_tpo_deadline);
-    }
-}
-
 static int g_persist_precache = 0;
 static char g_persist_custom_ws_url[512] = "";
 
@@ -237,7 +142,6 @@ static pthread_mutex_t g_plog_mutex = PTHREAD_MUTEX_INITIALIZER;
 static off_t g_plog_size = 0;
 static char g_plog_path[256] = XWEBD_LOG_PATH;
 static void save_persist_conf(void);
-static int read_file_string(const char *path, char *buf, int buf_size);
 static struct timespec g_plog_last_sync = {0, 0};
 
 static int g_watchdog_crash_count = 0;
@@ -688,6 +592,101 @@ static int read_file_string(const char *path, char *buf, int buf_size) {
     while (n > 0 && (buf[n - 1] == '\n' || buf[n - 1] == '\r' || buf[n - 1] == ' ')) n--;
     buf[n] = '\0';
     return n;
+}
+
+/* 定时开机：写 sysfs 节点（失败仅记日志，不致命） */
+static int tpo_write_sysfs(const char *path, const char *val)
+{
+    int fd = open(path, O_WRONLY);
+    if (fd < 0) {
+        XLOG_W(TAG, "定时开机: 无法写入 %s (%s)", path, strerror(errno));
+        return -1;
+    }
+    ssize_t n = write(fd, val, strlen(val));
+    close(fd);
+    return n > 0 ? 0 : -1;
+}
+
+/* 定时开机：武装 RTC alarm + 一次性待唤醒标记。
+ * 采用原厂 poweron 应用同一路 /dev/rtc0 alarm：关机后若 USB/AC 仍在，
+ * poweroff 会立刻进 charger 模式，poweron 读取到未来 alarm 后等待到点并
+ * 通知 manager 正常挂载 udisk、拉起 launcher/sair；若真断电则 RTC 硬件在
+ * 到期时唤醒上电，boot_watchdog 的 B0 兜底依据 pending 标记补拉桌面。 */
+static void timed_poweron_arm(long deadline)
+{
+    char val[32], mark[64];
+    tpo_write_sysfs(TPO_RTC_ALARM, "0"); /* 先清后设，RTC 驱动要求 */
+    snprintf(val, sizeof(val), "%ld", deadline);
+    tpo_write_sysfs(TPO_RTC_ALARM, val);
+    tpo_write_sysfs(TPO_WKEN_ALARM, "1");
+    snprintf(mark, sizeof(mark), "PENDING=%ld\n", deadline);
+    char tmp[128];
+    snprintf(tmp, sizeof(tmp), "%s.tmp", TPO_PENDING);
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd >= 0) {
+        if (write(fd, mark, strlen(mark)) == (ssize_t)strlen(mark)) {
+            close(fd);
+            if (rename(tmp, TPO_PENDING) != 0) unlink(tmp);
+        } else {
+            close(fd);
+            unlink(tmp);
+        }
+    }
+    XLOG_I(TAG, "定时开机: 已武装 RTC alarm deadline=%ld", deadline);
+}
+
+static void timed_poweron_disarm(void)
+{
+    tpo_write_sysfs(TPO_RTC_ALARM, "0");
+    tpo_write_sysfs(TPO_WKEN_ALARM, "0");
+    unlink(TPO_PENDING);
+    XLOG_I(TAG, "定时开机: 已清除 RTC alarm 与 pending 标记");
+}
+
+/* charger 模式且桌面尚未拉起时，xwebd 不得重算/覆盖已到期的 alarm：
+ * 原厂 poweron 应用正在等待该 alarm 触发，或 B0 兜底需要它判定唤醒来源。 */
+static int charger_mode_without_desktop(void)
+{
+    char cmd[1024] = "";
+    read_file_string("/proc/cmdline", cmd, sizeof(cmd));
+    if (strstr(cmd, "androidboot.mode=charger") == NULL) return 0;
+    return find_pid_by_name("launcher") <= 0;
+}
+
+/* 周期性重算与自愈：过期每日重复重算次日；一次性触发后清零；
+ * alarm 被外部覆盖时重新武装。 */
+static void timed_poweron_resync(void)
+{
+    if (charger_mode_without_desktop()) return;
+    if (!g_persist_tpo_enabled) {
+        if (access(TPO_PENDING, F_OK) == 0) timed_poweron_disarm();
+        return;
+    }
+    time_t now = time(NULL);
+    if (now < (time_t)TSD_TIME_TRUST_EPOCH) return;
+    if (g_persist_tpo_deadline <= now) {
+        if (g_persist_tpo_repeat) {
+            long nd = timed_shutdown_compute_at(g_persist_tpo_at);
+            if (nd > 0) {
+                g_persist_tpo_deadline = nd;
+                timed_poweron_arm(nd);
+                save_persist_conf();
+            }
+        } else {
+            g_persist_tpo_enabled = 0;
+            g_persist_tpo_deadline = 0;
+            timed_poweron_disarm();
+            save_persist_conf();
+        }
+        return;
+    }
+    char cur[32] = "";
+    read_file_string(TPO_RTC_ALARM, cur, sizeof(cur));
+    if (atol(cur) != g_persist_tpo_deadline) {
+        timed_poweron_arm(g_persist_tpo_deadline);
+        XLOG_I(TAG, "定时开机: RTC alarm 被覆盖，已重武装 deadline=%ld",
+               g_persist_tpo_deadline);
+    }
 }
 
 static int read_proc_line(const char *path, char *buf, int size) {
