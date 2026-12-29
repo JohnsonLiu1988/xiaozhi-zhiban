@@ -3366,6 +3366,7 @@ static void about_page_close(const char *why);
 static void about_page_draw(void);
 static void about_page_tap(int x, int y);
 static void settings_back_to_home(const char *why); /* T5.63: 二级 → 一级目录统一返回 */
+static void settings_back_one_level(const char *why); /* T5.64: 逐层返回（三级→二级→一级） */
 
 static void settings_close(const char *why)
 {
@@ -3959,8 +3960,6 @@ static void tsd_btn(int idx, int x, int y, int w, int h, const char *label, int 
     g_tsd_rx[idx][0] = x - 4; g_tsd_rx[idx][1] = y - 4;
     g_tsd_rx[idx][2] = x + w + 4; g_tsd_rx[idx][3] = y + h + 4;
 }
-
-static void settings_back_one_level(const char *why);
 
 /* T5.64 第三层弹窗：定时关机（关闭 / 相对时长 / 指定时间点 HH:MM + 一次性|每日重复） */
 static void settings_tsd_draw(void)
