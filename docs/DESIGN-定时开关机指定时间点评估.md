@@ -1,8 +1,8 @@
 # 设计评估：定时关机 / 开机支持指定时间点（如 22:15）
 
 - **日期**：2026-12-29
-- **状态**：✅ 方案 A 已实施并真机验收（2026-12-29，launcher `2.3.54-dev.878+bd536f8` / xwebd `1.6.0-dev.869+c48e0ac`）；方案 B 仍待 B0 charger 模式引导
-- **关联**：`PITFALLS.md` §4.45 / §4.46 / §4.47、`BUGFIX-charger模式启动阻塞定时开机-20261229.md`、`RESEARCH-开关机链与开源参考项目逆向.md` §9.5
+- **状态**：✅ 方案 A + 方案 B 均已实施并真机验收（2026-12-29，launcher `2.3.54-dev.884+dc653b1` / xwebd `1.6.0-dev.887+efb0a3c`）
+- **关联**：`PITFALLS.md` §4.45 / §4.46 / §4.49 / §4.50、`BUGFIX-charger模式启动阻塞定时开机-20261229.md`、`RESEARCH-开关机链与开源参考项目逆向.md` §9.5
 
 ---
 
@@ -71,17 +71,15 @@ timed_shutdown_deadline=<epoch>    # 已有，统一作为唯一执行依据
 
 ---
 
-## 3. 方案 B：定时开机支持指定时间点（需先解 charger 模式，中高风险）
+## 3. 方案 B：定时开机支持指定时间点（已实施）
 
-### 3.1 前置阻塞（B0，必须先做）
+### 3.1 前置阻塞（B0，实施后修正认知）
 
-实测已确认：断电后 RTC alarm 能唤醒上电，但 bootloader 以 `androidboot.mode=charger` 启动，原厂 `manager` 不挂 `/mnt/udisk`、不拉起 launcher/sair。**不做 B0，22:15 定时开机只会进入充电动画，无法进入桌面。**
+最初实测看到「断电后 RTC alarm 唤醒进入 `androidboot.mode=charger`、udisk 未挂载、launcher/sair 未自启」，因此规划自行改写 charger 引导。**深入排查后修正**：原厂 `manager` 在 charger 模式会拉起 `/usr/bin/poweron`，该应用通过 `/dev/rtc0` 的 `RTC_ALM_READ` 读取未来 alarm 并等待，到点后 `touch /tmp/alarm_pending` 退出，manager 随即挂载 udisk、拉起完整服务链与桌面。此前 P2 裸机失败是因为 alarm 在**真正断电期间**已到期清零，boot 后 `poweron` 读不到未来闹钟，才停在充电动画。
 
-B0 需在 `/var/upgrade/test.sh` 或 `boot_watchdog.sh` 增加 charger 模式引导：
-1. 用一次性标记（如 `/var/upgrade/.rtc_poweron_pending`）+ `wakealarm` 到期状态区分「RTC 唤醒」与「插充电器开机」，避免普通充电误启动桌面；
-2. 挂载 `/dev/nand0p6` 到 `/mnt/udisk`（`vfat,utf8`），确认 `LD_LIBRARY_PATH` 含 `/var/upgrade:/mnt/udisk`；
-3. 按正常启动链拉起 `launcher` 与 `sair`，真机验证 fb / applib / 音频可用；
-4. 成功后清标记与 alarm，失败不反复重启；详见 `BUGFIX-charger模式启动阻塞定时开机-20261229.md` §6。
+因此最终 B0 拆为两条路径（详见 §7）：
+1. **常规路径（USB/AC 常连）**：xwebd 武装 RTC alarm 到未来时间点；`poweroff -f` 后 PMIC 因 VBUS 立即进 charger，`poweron` 读到未来 alarm 并等到点自动进桌面，完全复用原厂链路；
+2. **真断电兜底（B0）**：`/var/upgrade/rtc_poweron_boot.sh` 由 `boot_watchdog.sh` 延迟 6s 调用，仅在「charger 模式 + pending 标记已到期 + 桌面未拉起」时补挂 udisk 与拉起 launcher/sair；alarm 仍在未来或桌面已启动时直接退出，不干预原厂与正常充电。
 
 ### 3.2 B1 时间点与 RTC alarm 管理
 
@@ -119,10 +117,11 @@ B0 需在 `/var/upgrade/test.sh` 或 `boot_watchdog.sh` 增加 charger 模式引
 - [x] 系统时间手动修改 / 网络对时后：launcher 检测到时间跳变 >120s 时通过 `/api/services/toggle` 重算 deadline；`time(NULL) < 2020` 拒绝按绝对时间点调度。
 - [x] 到期前 30s dashboard 提示、到期复用 `fx_shutdown_start()` 已由 P1 真机到点断电验证；低电危急关机优先，不破坏 RTC alarm。
 
-### 方案 B（待 B0 完成后验收）
+### 方案 B（已验收）
 
-- [ ] B0 专项：RTC 唤醒进入 charger 模式后自动挂载 udisk、拉起 launcher/sair；插充电器开机不被误引导；唤醒失败可按键恢复。
-- [ ] 22:15 定时开机：断电 → 到点自动开机进桌面；与原厂 `libsystime.so` 语音闹钟 alarm 互斥；面板与设备设置中心同步。
+- [x] B0 专项：实测发现原厂 `/usr/bin/poweron` 已实现 charger 模式等待 RTC alarm → `touch /tmp/alarm_pending` → manager 挂载 udisk 并拉起完整桌面链；无需改写 manager/charger 引导。另补 `rtc_poweron_boot.sh` 兜底真断电（USB/AC 拔除）后 RTC 唤醒但 alarm 已到期的场景。
+- [x] 22:15 类绝对时间点定时开机：xwebd 权威态武装 `/sys/class/rtc/rtc0/wakealarm` + `wken_alarm=1` + 一次性 pending 标记；一次性/每日重复、跨日与未对时保护；面板与设备设置中心同步。
+- [x] RTC alarm 互斥说明：与原厂 `libsystime.so` 语音闹钟共用同一路 `/dev/rtc0` alarm，以定时开机设置为准（UI 与面板提示）；完全掉电且电池耗尽时 RTC 掉电无法唤醒。
 
 ---
 
@@ -135,3 +134,24 @@ B0 需在 `/var/upgrade/test.sh` 或 `boot_watchdog.sh` 增加 charger 模式引
 | 面板 | `panel/static/app.js` 定时关机控件升级为模式选择 + 分钟下拉 + `<input type="time">` + 一次性/每日重复，`postTimedShutdown()` / `setTimedShutdownMode()` / `setTimedShutdown()` / `setTimedShutdownAt()` 共用 `/api/services/toggle` |
 
 **真机验收**：xwebd API 边界（`mode=2,at="22:15",repeat=0` → `deadline=1798582500`；`25:00` → 400；`mode=1,minutes=30` 互斥；旧 `minutes=15` → `mode=1`）全通过；CI `52481907656` / `52482379920` / `52483164066` / `52483933546` / `52484393337` 全绿；热更后 PID 207 连续、`.launcher_version` 与源码 SHA 一致；真机截图 `T5.64-home.png`（一级目录「定时ON」）、`T5.64-power-daily.png`（`ON 每天 22:15 关机 · 剩余 05:31:26 点按`）、`T5.64-tsd-at.png`（第三层每日 22:15 与预览）。过程踩坑详见 `PITFALLS.md` §4.49。
+
+---
+
+## 7. 方案 B 实施与验收记录（T5.65）
+
+| 层 | 落地内容 |
+|---|---|
+| xwebd 权威态 | 新增 `timed_poweron_enabled/at/repeat/deadline` 并持久化到 `/var/upgrade/xwebd_persist.conf`；`/api/services` 返回 `power.timed_poweron`；`/api/services/toggle` 的 `timed_poweron` 支持 `enable/disable`、`at="HH:MM"` 或 `HHMM`、`repeat=0|1`；`timed_poweron_arm()` 写 `/sys/class/rtc/rtc0/wakealarm` + `wken_alarm=1` + `/var/upgrade/.rtc_poweron_pending`；`timed_poweron_resync()` 在开机与每 30s 自愈（过期每日重复重算次日、一次性触发后清零、alarm 被覆盖时重武装），并在 `charger 模式且桌面未拉起` 时跳过以免破坏 `poweron` 等待；关闭/到期清空 config 与 pending |
+| B0 兜底 | `device/xwebd/scripts/rtc_poweron_boot.sh`（由 `boot_watchdog.sh` 延迟 6s 调用）处理「真断电 → RTC 唤醒进 charger 且 alarm 已到期」的边缘场景；仅补挂 udisk 与拉起 launcher/sair，不启动 base 服务、不触碰原厂 `poweron`；`panel/adb_manager.py` 在 `init_device` 同步该脚本及最新版 `boot_watchdog.sh` |
+| 设备端 UI | 电源弹窗「定时开机」卡从「未开放」升级为 `OFF 点按设置开机时间` / `ON 每天 HH:MM 开机 · 点按修改`；新增第三层 `SET_CAT_TSP`（关闭/指定时间点、时/分步进器、一次性/每日重复、预览、保存），`settings_back_one_level()` 纳入三级返回；`settings_led_poll()` 同步权威态并放大 resp 缓冲到 1400B |
+| 面板 | `panel/static/app.js` 新增定时开机开关 + `<input type="time">` + 一次性/每日重复 + 保存按钮，共用 `/api/services/toggle` |
+| 呼吸灯开机抑制（附带修复） | 用户反馈「呼吸灯已关但开机会亮一段时间」：`boot_watchdog.sh` 在 `led=0` 时开机忙写 `/sys/class/leds/led-power/brightness=0` 覆盖 800000 次（约到 uptime 24s），等 xwebd 在 `mqtt_custom_server` 就绪后下发 `0x2cec enable=0`；xwebd 重试间隔 3s/5s/10s 缩短为 1s/2s/3s |
+
+**真机验收**：
+
+- API：`at="18:03",repeat=0` → `deadline=1798567380`、`wakealarm=1798567380`、`wken_alarm=1`、pending 落盘；`25:00` → `400 Invalid at`；`at="00:01",repeat=1` → 跨日取明天 `00:01`；禁用后 alarm/pending/config 全清。
+- **定时开机全链路**：18:00:30 设 `18:03` 一次性开机后 `poweroff -f` → 立即进 charger 模式，dmesg `[U] Alarm time: 2026-12-29 18:03:00`，`poweron` 等待；18:03:00 `[U] [manager]app <poweron> exit`，manager 自动挂载 `/mnt/udisk` 并拉起 `launcher(898) + msg_server(900) + sair(974)`，18:03 桌面正常显示，xwebd 自动清理一次性配置与 pending。
+- **呼吸灯**：重启后每 0.3s 采样 `/sys/class/leds/led-power/brightness` 共 67 次（uptime 0–31s），`max=0`、0 次非零闪亮。
+- CI：`52495911181`（failed，辅助函数前移导致隐式声明）→ `52496105401`（`dc653b1` 绿）→ `52497954411`（`efb0a3c` 绿，禁用态清理与呼吸灯忙写压制）。
+- UI 截图：`T5.65-power-tpo.png`、`T5.65-tsp-at.png`、`T5.65-tpo-desktop.png`。
+- 过程踩坑与设备疑似死机排查详见 `PITFALLS.md` §4.50。

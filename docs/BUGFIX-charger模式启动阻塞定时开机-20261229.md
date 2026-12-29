@@ -1,9 +1,9 @@
 # BUGFIX：RTC alarm 断电唤醒进入 charger 模式，阻塞定时开机与首次重启恢复
 
 - **日期**：2026-12-29
-- **状态**：⚠️ 已定位根因，暂不开放定时开机 UI（验证驱动）
-- **关联版本**：launcher `2.3.54-dev.849+e640df6` / xwebd `1.6.0-dev.845`
-- **关联文档**：`PITFALLS.md` §4.45、`RESEARCH-开关机链与开源参考项目逆向.md` §9.5
+- **状态**：✅ 已解决（2026-12-29 方案 B 真机验收；原厂 `poweron` 等待未来 alarm 自动拉起桌面，另补 `rtc_poweron_boot.sh` 兜底真断电已到期场景；认知修正见 `PITFALLS.md` §4.50）
+- **关联版本**：问题发现时 launcher `2.3.54-dev.849+e640df6` / xwebd `1.6.0-dev.845`；解决后 launcher `2.3.54-dev.884+dc653b1` / xwebd `1.6.0-dev.887+efb0a3c`
+- **关联文档**：`PITFALLS.md` §4.45 / §4.46 / §4.50、`DESIGN-定时开关机指定时间点评估.md` §7、`RESEARCH-开关机链与开源参考项目逆向.md` §9.5
 
 ---
 

@@ -593,6 +593,21 @@ struct input_event { struct { long tv_sec; long tv_usec; } time;
 - **验收**：xwebd API 边界（`mode=2,at="22:15"` → `deadline=1798582500`；`25:00` → `400 Invalid at`；相对时长互斥；旧 `minutes=15` → `mode=1`）全通过；CI `52481907656` / `52482379920` / `52483164066` / `52483933546` / `52484393337` 全绿；热更 PID 207 连续，`/api/launcher/status` 与源码 SHA 一致；真机抓帧 `T5.64-home.png`（一级目录「定时ON」）、`T5.64-power-daily.png`（`ON 每天 22:15 关机 · 剩余 05:31:26 点按`）、`T5.64-tsd-at.png`（第三层每日 22:15 + 预览与权威 deadline 一致）。
 - **教训**：① 权威态 JSON 新增字段时，字符串偏移阈值要按「键名实际长度」留余量，不能沿用旧长度；② 分钟/秒/小时混算必须统一到同一量纲再格式化，且真机连续抓帧比单次截图更能发现时间跳变；③ 批量按行删除代码后用 `git diff` 校验函数头完整性，避免误删签名。
 
+### 4.50 T5.65 方案 B：指定时间点定时开机、原厂 `poweron` 认知修正与呼吸灯开机瞬闪 ✅（2026-12-29，launcher 2.3.54-dev.884+dc653b1 / xwebd 1.6.0-dev.887+efb0a3c）
+
+- **需求与反馈**：用户确认「可以，按方案 B 开始做」；设备离线物理恢复后反馈「已恢复，似乎是死机状态，请一并检查一下。同时还发现，虽然呼吸灯是关闭，但是开机会亮一段时间，请一起修复」。
+- **charger 模式认知修正（关键）**：此前 §4.45/§4.46 认为 RTC 断电唤醒进 `androidboot.mode=charger` 后必须自行改写 charger 引导。深挖原厂 `/usr/bin/manager` 发现其在 charger 模式会拉起 `/usr/bin/poweron`，后者通过 `/dev/rtc0` 的 `RTC_ALM_READ` 读取**未来** alarm 并等待到点，随后 `touch /tmp/alarm_pending` 退出，manager 随即挂载 `/mnt/udisk` 并拉起完整服务链与桌面。P2 裸机失败的根因是 alarm 在**真正断电期间**已到期清零，boot 后 `poweron` 读不到未来闹钟才停在充电动画；**常规 USB/AC 常连路径完全可复用原厂链路**。故 B0 收敛为 `device/xwebd/scripts/rtc_poweron_boot.sh`（`boot_watchdog.sh` 延迟 6s 调用），仅在「charger 模式 + pending 标记已到期 + launcher 未运行」时补挂 `/dev/nand0p6` 到 `/mnt/udisk` 并拉起 launcher/sair；alarm 仍在未来或桌面已启动时直接退出，不干预原厂 `poweron` 与正常插充。
+- **B1 落地**：xwebd 权威态新增 `timed_poweron_enabled/at/repeat/deadline`，`timed_poweron_arm()` 统一武装 `/sys/class/rtc/rtc0/wakealarm` + `/sys/power/wakeups/wken_alarm=1` + `/var/upgrade/.rtc_poweron_pending`，`timed_poweron_resync()` 在开机与每 30s 自愈（过期每日重复重算次日、一次性触发后清零、alarm 被外部覆盖重武装），charger 且桌面未起时跳过以免破坏 `poweron` 等待；launcher 电源弹窗「定时开机」卡 + 第三层 `SET_CAT_TSP`；面板 `panel/static/app.js` 定时开机控件；`panel/adb_manager.py` 的 `init_device()` 每次同步最新版 `boot_watchdog.sh` 与 `rtc_poweron_boot.sh`。
+- **踩坑**：
+  1. **CI 隐式声明与 static 冲突**：`52495911181` failed（`implicit declaration of 'XLOG_W'/'XLOG_I'/'read_file_string'/'find_pid_by_name'`、`static declaration of 'save_persist_conf' follows non-static declaration`）——新增定时开机辅助函数插在日志宏与前向声明之前。将辅助函数整体移到 `read_file_string()` 定义之后，`dc653b1` / `52496105401` 绿。
+  2. **呼吸灯 `led=0` 开机仍亮约 10s**：原厂 `mqtt_custom_server` 约开机 10s 才创建 `/tmp/service/mqtt_custom_server` 并默认点亮 `/sys/class/leds/led-power/brightness`，xwebd 只能等 socket 就绪后发 `0x2cec enable=0`。前两轮 `boot_watchdog.sh` 用 `sleep 1` 或 socket 存在判断退出，均留出呼吸线程写回窗口；改用 shell 循环调外部 `cut` 又因频繁 fork 过慢而压不住。最终改为 `800000` 次**纯 shell 忙写** `echo 0 > "$LED_BRIGHT"`（无外部命令 fork，覆盖到 uptime ≈24s），并把 xwebd 重试由 5s/10s 缩至 1s/2s/3s；重启后每 0.3s 采样 67 次（uptime 0–31s），`max=0`、0 次非零闪亮。
+  3. **charger 模式人工补拉 base 服务导致设备离线**：为排查曾手动挂载 udisk 并补拉 `msg_server`/`audio_service`/`wifiNetd`，设备随后断电离线、USB 枚举消失。用户物理恢复后 `/api/ping` 与全部核心服务均正常，`reboot_reason.log` 记 `abnormal_reboot last_uptime=64s short_run`，属人工干预导致的异常而非定时开机代码死机。**决策**：绝不在 charger 模式手动补拉 base 服务；B0 兜底脚本保守只拉 launcher/sair。
+  4. **充电/VBUS 唤醒干扰**：`wken_vbus=1`/`wken_wall=1` 时 `poweroff -f` 会迅速因 USB/AC 唤醒进 charger；常规场景无需关闭这两项，原厂 `poweron` 会等到未来 alarm 到点。
+  5. **禁用态 `at/repeat` 残留**：禁用 `timed_poweron` 后 `/api/services` 仍显示 `at:"00:01", repeat:1, deadline:0`。`efb0a3c` 在禁用与一次性到期分支均清零 `g_persist_tpo_at`、`g_persist_tpo_repeat`。
+  6. **RTC alarm 互斥**：定时开机与原厂 `libsystime.so` 语音闹钟共用同一路 `/dev/rtc0` alarm，UI/面板以定时开机设置为准；完全掉电且电池耗尽时 RTC 掉电无法唤醒。
+- **验收**：API 边界（`at="18:03",repeat=0` → `deadline=1798567380`、`wakealarm` 同步、`wken_alarm=1`、pending 落盘；`25:00` → 400；`00:01` 跨日取明天；禁用后 alarm/pending/config 全清）全通过；定时开机全链路 18:00:30 设 `18:03` 一次性后 `poweroff -f` → charger 模式 dmesg `[U] Alarm time: 2026-12-29 18:03:00` → 18:03:00 `[U] [manager]app <poweron> exit` → manager 拉起 `launcher(898)+msg_server(900)+sair(974)` 与桌面；CI `52496105401` / `52497954411` 绿；截图 `T5.65-power-tpo.png`、`T5.65-tsp-at.png`、`T5.65-tpo-desktop.png`。
+- **教训**：① 先读完原厂启动链再决定要不要自己改引导，原厂 `poweron` 已覆盖「未来 alarm 等待」；② 按「真正断电期间 alarm 是否到期」区分两类失败，别把时序问题误判为引导缺失；③ 开机抑制高频写回的 sysfs 必须用无 fork 的纯 shell 忙写覆盖到上游进程就绪，任何 `sleep` 窗口都会被呼吸线程抢占；④ 不在 charger 模式补拉 base 服务，避免破坏原厂 manager 的服务链与电源状态。
+
 ---
 
 ## 附：本次音量键修复的教训一句话版

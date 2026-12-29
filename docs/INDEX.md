@@ -1,7 +1,7 @@
 # 文档索引
 
 > 建立日期：2026-12-22　｜　用途：一页看清所有文档的分类、状态与用途，避免遗漏或重复踩坑。
-> 设备当前版本：**launcher 2.3.54-dev.878+bd536f8 / sair 4.1.6-dev / xwebd 1.6.0-dev.869+c48e0ac**（详见 `PITFALLS.md` §4.45/§4.46/§4.49）。
+> 设备当前版本：**launcher 2.3.54-dev.884+dc653b1 / sair 4.1.6-dev / xwebd 1.6.0-dev.887+efb0a3c**（详见 `PITFALLS.md` §4.45/§4.46/§4.49/§4.50）。
 
 ---
 
@@ -27,9 +27,9 @@
 
 | 文档 | 日期 | 状态 | 一句话摘要 |
 |---|---|---|---|
-| [PITFALLS.md](PITFALLS.md) | 12-29 更新 | 🔨 持续追加 | 实测坑集：键码、applib 失效、构建、部署、回退、音效、电源链、低电保护/定时关机（§4.45）与 charger 模式阻塞（§4.46） |
+| [PITFALLS.md](PITFALLS.md) | 12-29 更新 | 🔨 持续追加 | 实测坑集：键码、applib 失效、构建、部署、回退、音效、电源链、低电保护/定时关机（§4.45）、charger 模式（§4.46）、方案 A（§4.49）与方案 B/呼吸灯瞬闪（§4.50） |
 | [BUGFIX-待机唤醒黑屏-20261221.md](BUGFIX-待机唤醒黑屏-20261221.md) | 12-21 | ✅ 已修复验证 | 待机唤醒后永久黑屏的复盘（背光归属问题，commit 443d8b7） |
-| [BUGFIX-charger模式启动阻塞定时开机-20261229.md](BUGFIX-charger模式启动阻塞定时开机-20261229.md) | 12-29 | ⚠️ 已定位待解 | RTC alarm 断电唤醒进入 `androidboot.mode=charger`，udisk 未挂载/launcher 未自启；含证据链与 charger 引导方案 |
+| [BUGFIX-charger模式启动阻塞定时开机-20261229.md](BUGFIX-charger模式启动阻塞定时开机-20261229.md) | 12-29 | ✅ 已由原厂 poweron 链路解决（认知见 §4.50） | RTC alarm 断电唤醒进入 `androidboot.mode=charger` 的证据链；后续发现原厂 `poweron` 等待未来 alarm 后自动拉起桌面，另补 `rtc_poweron_boot.sh` 真断电兜底 |
 
 ## 三、设计文档（竞品分析 + 详细设计 + TODO）
 
@@ -40,7 +40,7 @@
 | [DESIGN-查单词与读音应用.md](DESIGN-查单词与读音应用.md) | 12-23 | ✅ **已完成（P1–P9）** | T5.12 dashboard 查词图标 + 语音查词（查完结束会话）+ 换词键盘 + 全屏热区扩大；24px IPA/字幕字库；回归 15/15（1.9.9） |
 | [DESIGN-识字应用.md](DESIGN-识字应用.md) | 12-23 | ✅ **已完成（P1–P4）** | T5.5 stub 自绘识字应用，复用 `glyphs.bin` 303 汉字 200×200 楷体 + 带声调拼音；CTIL 格式规范与验收（2.0.1） |
 | [DESIGN-设置中心层级重构.md](DESIGN-设置中心层级重构.md) | 12-29 | ✅ **已实施（2.3.54-dev.862+2cda916）** | T5.63 一级分类（2×3 网格，电源与网络/灯光平级）+ 二级模态弹窗 + 单一 `g_settings_cat` 状态机；方案 A 的前置重构 |
-| [DESIGN-定时开关机指定时间点评估.md](DESIGN-定时开关机指定时间点评估.md) | 12-29 | ✅ 方案 A 已实施（2.3.54-dev.878+bd536f8） | 22:15 类绝对时间点关机（xwebd 权威态 + 第三层弹窗 + 面板同步，已验收）与开机（方案 B 待 B0 charger 引导）分阶段方案 |
+| [DESIGN-定时开关机指定时间点评估.md](DESIGN-定时开关机指定时间点评估.md) | 12-29 | ✅ 方案 A + 方案 B 均已实施（2.3.54-dev.884+dc653b1 / xwebd 1.6.0-dev.887+efb0a3c） | 22:15 类绝对时间点关机与开机：xwebd 权威态 + RTC alarm 武装 + 第三层弹窗 + 面板同步，原厂 `poweron` 链路与 B0 兜底均已真机验收 |
 
 ## 四、调研资料
 
@@ -82,6 +82,7 @@
 | `T5.62-settings-power-hierarchy.png` / `T5.62-power-subpage-hierarchy.png` | T5.62 设置页「电源与定时」内容入口与次级「返回」层级区分及子页验收 |
 | `T5.63-settings-home.png` / `T5.63-{power,display,lightvoice,network,time,about}.png` / `T5.63-back-by-mask.png` / `T5.63-power-final.png` | T5.63 一级 6 分类目录、六类二级弹窗、遮罩返回与最终弹窗视觉验收 |
 | `T5.64-home.png` / `T5.64-power-daily.png` / `T5.64-tsd-at.png` / `T5.64-tsd-back-to-power.png` | T5.64 指定时间点定时关机：一级目录「定时ON」、电源弹窗每日 22:15 精确倒计时、第三层时间点设置与逐级返回 |
+| `T5.65-power-tpo.png` / `T5.65-tsp-at.png` / `T5.65-tpo-desktop.png` | T5.65 指定时间点定时开机：电源弹窗「定时开机」卡、第三层 `SET_CAT_TSP` 时间点设置、18:03 到点自动开机后桌面 |
 | [`design-src/`](screenshots/design-src/) | 设计稿源文件 `.miora`（非截图，供对照） |
 
 ---
