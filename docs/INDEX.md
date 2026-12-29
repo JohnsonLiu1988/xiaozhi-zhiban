@@ -77,6 +77,7 @@
 | `T5.36-dashboard-logs-udisk.png` | T5.36 全量日志外置与面板自动无线连接后 dashboard 真机验收 |
 | `T5.59-dash-wifi-aa.png` | T5.59 dashboard WiFi 图标 4×4 子像素抗锯齿 |
 | `T5.60-power-lowbat-guard.png` / `T5.61-power-timed-shutdown.png` / `T5.61-dash-countdown.png` | T5.60/T5.61 电源与定时子页低电保护、定时关机档位与 dashboard 到期前提示条 |
+| `T5.62-settings-power-hierarchy.png` / `T5.62-power-subpage-hierarchy.png` | T5.62 设置页「电源与定时」内容入口与次级「返回」层级区分及子页验收 |
 | [`design-src/`](screenshots/design-src/) | 设计稿源文件 `.miora`（非截图，供对照） |
 
 ---

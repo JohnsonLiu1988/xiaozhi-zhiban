@@ -562,6 +562,12 @@ struct input_event { struct { long tv_sec; long tv_usec; } time;
 - **证据链、对照实验、后续 charger 引导方案**：见独立复盘 `docs/BUGFIX-charger模式启动阻塞定时开机-20261229.md`。
 - **教训**：判断「重启后服务缺失」必须先读 `/proc/cmdline` 的 `androidboot.mode` 与 `dmesg` 的 bootmode，再谈文件系统脏位；`poweroff -f` 后的上电路径与普通开机不是同一条链。
 
+### 4.47 T5.62 设置页「电源」与「返回」层级混淆（2026-12-29，2.3.54-dev.854+ac8d291）
+
+- **问题**：主设置页顶栏「电源」按钮（`settings_step_button(536,12,112,48)`）与「返回」按钮（`overlay_back_btn(660,12,116,48)`）同尺寸、同描边、同字号并排，视觉上同级，容易把内容入口误读为导航动作。
+- **修复**：`overlay_back_btn()` 统一改为次级导航样式（`g_pal.muted` 弱化的 ‹ 与文字、顶栏底 + 细描边）；新增 `settings_power_entry_btn()` 作为内容入口（强调色淡底 + 电池图标 + `>` 箭头，文字 `电源与定时`，热区 `452..648, 12..60` 外扩 4/6px）。
+- **验收**：CI 52475998446 绿，热更 `2.3.54-dev.854+ac8d291` PID 207 连续；真机抓帧 `T5.62-settings-power-hierarchy.png`（主设置页层级清晰）与 `T5.62-power-subpage-hierarchy.png`（点新入口正常进入电源子页，返回按钮为弱化导航样式）。
+
 ---
 
 ## 附：本次音量键修复的教训一句话版
