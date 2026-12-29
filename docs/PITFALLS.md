@@ -611,6 +611,18 @@ struct input_event { struct { long tv_sec; long tv_usec; } time;
 - **设备端 UI 逐层点击复验（19:15–19:25，2.3.54-dev.895+c41a80f）**：从设置中心一级目录点「电源与定时」→ 点「定时开机」卡 → 点「指定时间点」→ 时/分步进调到 `22:15`、点「每日重复」→ 点「保存定时开机」，返回二级弹窗显示 `ON 每天 22:15 开机 · 点按修改`，`/api/services` 返回 `enabled=true, at="22:15", repeat=1, deadline=1798582500`，`wakealarm=1798582500`、`wken_alarm=1`、`pending` 一致；再次进入第三层点「关闭」后 `enabled=false, at="--:--", repeat=0, deadline=0` 且 alarm/pending 清除。截图 `T5.65-tsp-fixed-at.png`、`T5.65-tsp-2215-daily.png`、`T5.65-power-tpo-on.png`。
 - **教训**：① 先读完原厂启动链再决定要不要自己改引导，原厂 `poweron` 已覆盖「未来 alarm 等待」；② 按「真正断电期间 alarm 是否到期」区分两类失败，别把时序问题误判为引导缺失；③ 开机抑制高频写回的 sysfs 必须用无 fork 的纯 shell 忙写覆盖到上游进程就绪，任何 `sleep` 窗口都会被呼吸线程抢占；④ 不在 charger 模式补拉 base 服务，避免破坏原厂 manager 的服务链与电源状态。
 
+### 4.51 T5.66 定时设置时/分步进数字变化延时（647–775ms → 45–74ms）✅（2026-12-29，launcher 2.3.54-dev.901+8ea9054）
+
+- **用户反馈**：「为何调整时间，数字变化感觉有延时，定时关机设置也有同样的现象」。
+- **定量定位**：临时把 `/var/upgrade/.launcher_log_level` 设为 `log_level=INFO`，利用 `ui_thread` 的 `LOG_I("tap redraw ms=%u")` 实测：点一次时/分 `+` 后 `tap redraw ms=647 / 775 / 753 / 704`（稳定 0.65–0.78s），同步确认 `g_tap_dirty` 在同一轮 30ms 轮询内已触发重绘，**不是触摸上报延迟，而是 `draw_ui()` 单帧绘制太慢**。
+- **根因**：第三层 `settings_tsd_draw()` / `settings_tsp_draw()` 每帧都先 `settings_modal_draw(SET_CAT_POWER)`（内部含 `settings_home_draw(0)` 画一级目录 6 卡 + 6 个 RGBA 图标 + 全部文字），再连续做**两次全屏 800×480 逐像素暗化** `settings_dim_region()`，每像素 3 次整数除法（384k×2×3 ≈ 230 万次除法），叠加整帧点阵渲染，在 ARM9 上耗时 ~700ms；定时关机与定时开机共用同一绘制模式，故两者症状相同。
+- **修复（`device/launcher-stub/launcher_stub.c`）**：
+  1. `settings_dim_region()` 按 alpha 预计算 RGB565 三通道查表 `s_dim_r[32]/s_dim_g[64]/s_dim_b[32]`，每像素由 3 次整数除法降为 3 次查表，数值结果与原公式完全一致；
+  2. 新增 `g_tier3_bg` 整帧缓存（768KB）与 `settings_tier3_bg_prepare()`：从电源弹窗切入第三层时直接复用当前可见页（`FB_GET_VSCREENINFO_IOCTL` 读 `vi[5]` 判页 + `mmap` 拷贝），再叠一次暗化后缓存；编辑数字时命中缓存仅一次 `memcpy` + 画第三层卡片；
+  3. 失效时机：`settings_cat_open()` 进入第三层、`settings_close()`、主题/自动时段切换 `theme_reload_if_changed()` / `theme_apply_effective()`、xwebd 权威态变化；主题或权威态变化时兜底走完整 `settings_modal_draw()` 重建，保证一致性。
+- **实测**：CI `52510681891` / `52510998982` 全绿，热更 `2.3.54-dev.899+63a1ef3` → `2.3.54-dev.901+8ea9054`（PID 205 连续）。定时开机进入第三层 `581ms → 126ms`、时/分步进 `647–775ms → 45–67ms`；定时关机进入第三层 `136ms`、步进 `54–74ms`。设备恢复 `timed_shutdown.mode=0`、`timed_poweron.enabled=false`、`wakealarm=0`、`log_level=ERROR`。
+- **教训**：双缓冲整帧重绘的 UI 里，「点击后数字慢半拍」应先查 `tap redraw ms` 区分输入链路与绘制耗时；静态底图（弹窗背景/图标/文字）必须缓存复用，且全屏 alpha 混合绝不能在每像素做整数除法。
+
 ---
 
 ## 附：本次音量键修复的教训一句话版
