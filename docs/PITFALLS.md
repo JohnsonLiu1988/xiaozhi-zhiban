@@ -578,6 +578,21 @@ struct input_event { struct { long tv_sec; long tv_usec; } time;
   3. `wifi_page_tap()` 复用 `g_set_wifi_x0..` 热区，一级目录不要直接覆写该变量，单独使用 `g_shome_*` 数组以免串扰。
 - **验收**：CI `52478447692` 全绿，热更 `2.3.54-dev.862+2cda916` PID 207 连续；真机抓帧 `T5.63-settings-home.png`、六个分类弹窗 `T5.63-{power,display,lightvoice,network,time,about}.png`、`T5.63-back-by-mask.png` 全通过；电源弹窗定时关机 15→30 分钟循环与 `/api/services` 同步、遮罩返回一级目录、目录摘要同步刷新，验收后已恢复 `timed_shutdown=0`。设计详见 `docs/DESIGN-设置中心层级重构.md`。
 
+### 4.49 T5.64 方案 A：指定时间点定时关机（22:15、一次性/每日重复）✅（2026-12-29，launcher 2.3.54-dev.878+bd536f8 / xwebd 1.6.0-dev.869+c48e0ac）
+
+- **需求**：「定时开关机功能应该要支持某个时间点，比如22:15开机或者关机」，经 `docs/DESIGN-定时开关机指定时间点评估.md` 拆分后先落地低风险的方案 A（指定时间点关机）；方案 B（开机）受 charger 模式阻塞暂不开放。
+- **落地**：
+  1. xwebd `xwebd_persist.conf` 新增 `timed_shutdown_mode`（0 关闭 / 1 相对时长 / 2 指定时间点）、`timed_shutdown_at=HHMM`、`timed_shutdown_repeat`；`/api/services` 返回 `mode/minutes/at/repeat/deadline`，`/api/services/toggle` 统一计算并持久化 `deadline`（`timed_shutdown_compute_at()` 跨日取今天或明天、`TSD_TIME_TRUST_EPOCH 1577836800L` 拒绝未对时 RTC、过期每日重复自动重算次日、缺 `mode` 且 `min>0` 兼容旧配置为 `mode=1`）。
+  2. launcher 新增第三层 `SET_CAT_TSD` 弹窗：关闭/相对时长/指定时间点三选一、15/30/45/60 四档、时/分步进器、一次性/每日重复、预览与保存；`settings_back_one_level()` 实现三级→二级→一级逐层返回；`settings_led_poll()` 每 5s 同步权威态，并在系统时间跳变 >120s 时请求 xwebd 重算 deadline。
+  3. 面板 `panel/static/app.js` 定时关机控件升级为模式 + 分钟下拉 + `<input type="time">` + 一次性/每日重复，共用 `/api/services/toggle`。
+- **踩坑（真机抓帧发现 4 处）**：
+  1. **`settings_back_one_level()` 前向声明缺失**：CI `52481745737` failed（`implicit declaration` + `static declaration follows non-static declaration`）。补齐声明后 `52481907656` 绿。
+  2. **权威态 `mode` 解析偏移阈值过小**：launcher 用 `md - ts <= 16` 判断 `"mode":` 是否在 `"timed_shutdown":` 之后，但后者本身 17 字节，导致 `mode` 永远解析不到、UI 显示 OFF 而 `/api/services` 已是 `mode=2`。改为 `<= 24` 后 `52482379920` 绿，UI 正常同步。
+  3. **预览与倒计时把「分钟」当「秒」换算**：`left` 单位为分钟却按 `left/3600, (left%3600)/60` 输出，22:15 显示「约 0 小时 05 分后」。改用 `left/60, left%60` 并把电源弹窗统一为 `HH:MM:SS`。清理旧热区时 Python 按行删除误删 `static void stub_log_level_reload(void)` 函数头导致 CI `52482849330` failed；从父提交 `ee1582b` 恢复 `launcher_stub.c` 再用精确 `Edit` 重放修复，提交 `d2429da`（CI `52483164066` 绿）。
+  4. **预览分钟内剧烈跳变 + 一级目录摘要误显示「定时OFF」**：真机连续抓帧发现预览在 1 分钟内由「约 4 小时 41 分后」跳到「约 4 小时 50 分后」，根因是 `left` 以分钟为单位却减去 `tm.tm_sec`（0..59 秒被当作 0..59 分钟扣减）；改为统一按秒计算再除 3600/60。同时一级目录摘要仍用 `g_timed_min > 0` 判断定时开关，导致 `mode=2` 下显示「定时OFF」，改为 `g_tsd_mode != 0`，并在到期执行时清本地 `g_tsd_mode`。
+- **验收**：xwebd API 边界（`mode=2,at="22:15"` → `deadline=1798582500`；`25:00` → `400 Invalid at`；相对时长互斥；旧 `minutes=15` → `mode=1`）全通过；CI `52481907656` / `52482379920` / `52483164066` / `52483933546` / `52484393337` 全绿；热更 PID 207 连续，`/api/launcher/status` 与源码 SHA 一致；真机抓帧 `T5.64-home.png`（一级目录「定时ON」）、`T5.64-power-daily.png`（`ON 每天 22:15 关机 · 剩余 05:31:26 点按`）、`T5.64-tsd-at.png`（第三层每日 22:15 + 预览与权威 deadline 一致）。
+- **教训**：① 权威态 JSON 新增字段时，字符串偏移阈值要按「键名实际长度」留余量，不能沿用旧长度；② 分钟/秒/小时混算必须统一到同一量纲再格式化，且真机连续抓帧比单次截图更能发现时间跳变；③ 批量按行删除代码后用 `git diff` 校验函数头完整性，避免误删签名。
+
 ---
 
 ## 附：本次音量键修复的教训一句话版

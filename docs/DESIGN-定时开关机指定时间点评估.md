@@ -1,7 +1,7 @@
 # 设计评估：定时关机 / 开机支持指定时间点（如 22:15）
 
 - **日期**：2026-12-29
-- **状态**：📐 评估完成，待确认实施范围
+- **状态**：✅ 方案 A 已实施并真机验收（2026-12-29，launcher `2.3.54-dev.878+bd536f8` / xwebd `1.6.0-dev.869+c48e0ac`）；方案 B 仍待 B0 charger 模式引导
 - **关联**：`PITFALLS.md` §4.45 / §4.46 / §4.47、`BUGFIX-charger模式启动阻塞定时开机-20261229.md`、`RESEARCH-开关机链与开源参考项目逆向.md` §9.5
 
 ---
@@ -109,11 +109,29 @@ B0 需在 `/var/upgrade/test.sh` 或 `boot_watchdog.sh` 增加 charger 模式引
 
 ---
 
-## 5. 验收清单（若实施）
+## 5. 验收清单
 
-- [ ] 设定 `22:15` 一次性关机：当前 <22:15 显示今天，≥22:15 显示明天；deadline 落盘正确；重启 Still 有效；到期前 30s 提示；到点关机。
-- [ ] 每日重复：触发后自动重算次日同一时间；面板与设备设置中心状态一致。
-- [ ] 相对时长与指定时间点互斥，切换时清理旧 deadline。
-- [ ] 系统时间手动修改 / 网络对时后 deadline 重算正确。
-- [ ] 低电危急关机优先于定时关机，且不破坏 RTC alarm（若已启用定时开机）。
+### 方案 A（已验收）
+
+- [x] 设定 `22:15` 一次性 / 每日重复：当前 <22:15 取今天、≥22:15 取明天；deadline 落盘 `/var/upgrade/xwebd_persist.conf` 并重启有效；非法 `25:00` 返回 `400 Invalid at`。
+- [x] 每日重复：过期重启后由 xwebd 自动重算次日同一 HH:MM；面板与设备设置中心状态一致。
+- [x] 相对时长与指定时间点互斥，切换时清理旧 deadline；旧请求仅传 `minutes` 自动转为 `mode=1`。
+- [x] 系统时间手动修改 / 网络对时后：launcher 检测到时间跳变 >120s 时通过 `/api/services/toggle` 重算 deadline；`time(NULL) < 2020` 拒绝按绝对时间点调度。
+- [x] 到期前 30s dashboard 提示、到期复用 `fx_shutdown_start()` 已由 P1 真机到点断电验证；低电危急关机优先，不破坏 RTC alarm。
+
+### 方案 B（待 B0 完成后验收）
+
 - [ ] B0 专项：RTC 唤醒进入 charger 模式后自动挂载 udisk、拉起 launcher/sair；插充电器开机不被误引导；唤醒失败可按键恢复。
+- [ ] 22:15 定时开机：断电 → 到点自动开机进桌面；与原厂 `libsystime.so` 语音闹钟 alarm 互斥；面板与设备设置中心同步。
+
+---
+
+## 6. 方案 A 实施与验收记录（T5.64）
+
+| 层 | 落地内容 |
+|---|---|
+| xwebd 权威态 | `xwebd_persist.conf` 新增 `timed_shutdown_mode` / `timed_shutdown_at` / `timed_shutdown_repeat`；`/api/services` 返回 `mode/minutes/at/repeat/deadline`；`/api/services/toggle` 接受 `mode=0\|1\|2`（或 `off\|duration\|at`）、`at="HH:MM"` 或 `HHMM`、`repeat=0\|1`；`timed_shutdown_compute_at()` 统一跨日/日历计算，`TSD_TIME_TRUST_EPOCH=1577836800L` 保护未对时 RTC；旧配置无 `mode` 且 `min>0` 自动兼容为 `mode=1` |
+| 设备端 UI | 设置中心第三层 `SET_CAT_TSD` 弹窗：模式三选一（关闭/相对时长/指定时间点）、相对时长四档 15/30/45/60、时/分步进器、一次性/每日重复、预览与保存；`settings_back_one_level()` 实现三级→二级→一级逐层返回；一级目录摘要与电源弹窗均按 `g_tsd_mode` 判定并展示 `HH:MM:SS` 精确倒计时 |
+| 面板 | `panel/static/app.js` 定时关机控件升级为模式选择 + 分钟下拉 + `<input type="time">` + 一次性/每日重复，`postTimedShutdown()` / `setTimedShutdownMode()` / `setTimedShutdown()` / `setTimedShutdownAt()` 共用 `/api/services/toggle` |
+
+**真机验收**：xwebd API 边界（`mode=2,at="22:15",repeat=0` → `deadline=1798582500`；`25:00` → 400；`mode=1,minutes=30` 互斥；旧 `minutes=15` → `mode=1`）全通过；CI `52481907656` / `52482379920` / `52483164066` / `52483933546` / `52484393337` 全绿；热更后 PID 207 连续、`.launcher_version` 与源码 SHA 一致；真机截图 `T5.64-home.png`（一级目录「定时ON」）、`T5.64-power-daily.png`（`ON 每天 22:15 关机 · 剩余 05:31:26 点按`）、`T5.64-tsd-at.png`（第三层每日 22:15 与预览）。过程踩坑详见 `PITFALLS.md` §4.49。
