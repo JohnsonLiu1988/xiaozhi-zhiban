@@ -3223,9 +3223,11 @@ static void settings_dim_region(int y0, int y1, int a)
  * 缓存整帧后每次步进只需 memcpy + 画第三层卡片，避免重绘一级目录/图标/文字。 */
 static uint16_t *g_tier3_bg = NULL;
 static int g_tier3_bg_valid = 0;
+static int g_tier3_bg_fast = 0; /* 仅从电源弹窗切入第三层时允许复用可见页 */
 static void settings_tier3_bg_invalidate(void)
 {
     g_tier3_bg_valid = 0;
+    g_tier3_bg_fast = 0;
 }
 
 static int btn_pressed(int x, int y, int w, int h);
@@ -4054,7 +4056,8 @@ static void tsd_btn(int idx, int x, int y, int w, int h, const char *label, int 
 }
 
 /* T5.66: 准备第三层底图（二级电源弹窗 + 二次暗化）。
- * 编辑时底图不变，命中缓存只需一次 768KB memcpy；仅进入第三层、主题或权威态变化时重建。 */
+ * 从电源弹窗切入第三层时直接复用当前可见页（已是正确底图，且抬手无按下高亮），
+ * 省去重绘一级目录/6 个图标/全部文字；编辑时命中缓存只需一次 768KB memcpy。 */
 static void settings_tier3_bg_prepare(void)
 {
     if (!g_fb) return;
@@ -4063,7 +4066,30 @@ static void settings_tier3_bg_prepare(void)
         memcpy(g_fb, g_tier3_bg, FB_BYTES);
         return;
     }
-    settings_modal_draw(SET_CAT_POWER); /* 电源弹窗作暗化底图 */
+    int fast = g_tier3_bg_fast;
+    g_tier3_bg_fast = 0;
+    if (fast && g_tier3_bg) {
+        int fd = open("/dev/fb0", O_RDONLY);
+        if (fd >= 0) {
+            unsigned int vi[40];
+            memset(vi, 0, sizeof(vi));
+            int cur_page = 0;
+            if (ioctl(fd, FB_GET_VSCREENINFO_IOCTL, vi) == 0 &&
+                vi[5] >= (unsigned int)FB_PHYS_H) cur_page = 1;
+            void *vis = mmap(NULL, FB_BYTES * 2, PROT_READ, MAP_SHARED, fd, 0);
+            if (vis != MAP_FAILED) {
+                memcpy(g_fb, (char *)vis + cur_page * FB_BYTES, FB_BYTES);
+                munmap(vis, FB_BYTES * 2);
+                close(fd);
+                settings_dim_region(0, UI_H, ov_dark() ? 150 : 90);
+                memcpy(g_tier3_bg, g_fb, FB_BYTES);
+                g_tier3_bg_valid = 1;
+                return;
+            }
+            close(fd);
+        }
+    }
+    settings_modal_draw(SET_CAT_POWER); /* 兜底：完整重绘电源弹窗作暗化底图 */
     settings_dim_region(0, UI_H, ov_dark() ? 150 : 90);
     if (g_tier3_bg) memcpy(g_tier3_bg, g_fb, FB_BYTES);
     g_tier3_bg_valid = 1;
@@ -4353,6 +4379,7 @@ static void settings_cat_open(int cat)
         g_native_dialog_active = 1;
         settings_led_poll(); /* 进入弹窗前同步权威态 */
         settings_tier3_bg_invalidate(); /* T5.66: 每次进入三级页重建底图 */
+        if (cat == SET_CAT_TSD || cat == SET_CAT_TSP) g_tier3_bg_fast = 1;
         if (cat == SET_CAT_TSD) {
             g_tsd_edit_h = g_tsd_at ? g_tsd_at / 100 : 22;
             g_tsd_edit_m = g_tsd_at ? g_tsd_at % 100 : 15;
