@@ -1,7 +1,7 @@
 # 文档索引
 
 > 建立日期：2026-12-22　｜　用途：一页看清所有文档的分类、状态与用途，避免遗漏或重复踩坑。
-> 设备当前版本：**launcher 2.3.54-dev.710+135dd16.dirty / sair 4.1.6-dev.579+135dd16 / xwebd 1.6.0-dev.701+70d36b9.dirty**（见 `LAUNCHER_REPLACE_TODO.md`）。
+> 设备当前版本：**launcher 2.3.54-dev.849+e640df6 / sair 4.1.6-dev / xwebd 1.6.0-dev.845**（详见 `PITFALLS.md` §4.45/§4.46）。
 
 ---
 
@@ -27,8 +27,9 @@
 
 | 文档 | 日期 | 状态 | 一句话摘要 |
 |---|---|---|---|
-| [PITFALLS.md](PITFALLS.md) | 12-22 更新 | 🔨 持续追加 | 实测坑集：键码、applib 失效、构建、部署、回退、音效、电源链等 |
+| [PITFALLS.md](PITFALLS.md) | 12-29 更新 | 🔨 持续追加 | 实测坑集：键码、applib 失效、构建、部署、回退、音效、电源链、低电保护/定时关机（§4.45）与 charger 模式阻塞（§4.46） |
 | [BUGFIX-待机唤醒黑屏-20261221.md](BUGFIX-待机唤醒黑屏-20261221.md) | 12-21 | ✅ 已修复验证 | 待机唤醒后永久黑屏的复盘（背光归属问题，commit 443d8b7） |
+| [BUGFIX-charger模式启动阻塞定时开机-20261229.md](BUGFIX-charger模式启动阻塞定时开机-20261229.md) | 12-29 | ⚠️ 已定位待解 | RTC alarm 断电唤醒进入 `androidboot.mode=charger`，udisk 未挂载/launcher 未自启；含证据链与 charger 引导方案 |
 
 ## 三、设计文档（竞品分析 + 详细设计 + TODO）
 
@@ -43,7 +44,7 @@
 
 | 文档 | 日期 | 状态 | 一句话摘要 |
 |---|---|---|---|
-| [RESEARCH-开关机链与开源参考项目逆向.md](RESEARCH-开关机链与开源参考项目逆向.md) | 12-22 | 📐 调研完成 | 开关机链 + zhiban-ui / xiaohua-os 逆向，为 T5.7/T5.8 提供路径 |
+| [RESEARCH-开关机链与开源参考项目逆向.md](RESEARCH-开关机链与开源参考项目逆向.md) | 12-29 更新 | 📐 调研完成 | 开关机链 + zhiban-ui / xiaohua-os 逆向，§9.5 为 P0 低电保护/P1 定时关机/P2 定时开机优先级方案与 charger 阻塞结论 |
 | [RESEARCH-WiFi设置与表情交互规划.md](RESEARCH-WiFi设置与表情交互规划.md) | 12-22 | 📐 调研完成 | 原生 WiFi 固件 + 表情 SWF 资产调研（WiFi 已转 DESIGN，表情转 T5.9） |
 | [RESEARCH-系统架构瘦身与重构可行性.md](RESEARCH-系统架构瘦身与重构可行性.md) | 12-24 | 📐 调研完成 | 分区错配根因量化、zhiban-ui / 小花 OS 对照、路线 A（渐进纠偏）与路线 B（推倒重来）可行性评估 |
 
@@ -74,6 +75,8 @@
 | `T5.34-settings-clock-card.png` / `T5.34-time-page-light.png` / `T5.34-time-page-dark.png` / `T5.34-time-synced.png` | T5.34 设置页「日期与时间」卡 / 明暗主题时间设置子页 / 网络对时结果 |
 | `T5.35-dashboard-udisk.png` / `T5.35-dashboard-dark-udisk.png` / `T5.35-settings-udisk.png` / `T5.35-settings-dark-udisk.png` / `T5.35-time-udisk.png` / `T5.35-lit-udisk.png` / `T5.35-word-result-udisk.png` | T5.35 资源外置到 `/mnt/udisk/zhiban` 后明暗 dashboard、设置页、时间子页、识字与查词音标真机验收 |
 | `T5.36-dashboard-logs-udisk.png` | T5.36 全量日志外置与面板自动无线连接后 dashboard 真机验收 |
+| `T5.59-dash-wifi-aa.png` | T5.59 dashboard WiFi 图标 4×4 子像素抗锯齿 |
+| `T5.60-power-lowbat-guard.png` / `T5.61-power-timed-shutdown.png` / `T5.61-dash-countdown.png` | T5.60/T5.61 电源与定时子页低电保护、定时关机档位与 dashboard 到期前提示条 |
 | [`design-src/`](screenshots/design-src/) | 设计稿源文件 `.miora`（非截图，供对照） |
 
 ---

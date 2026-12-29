@@ -556,6 +556,12 @@ struct input_event { struct { long tv_sec; long tv_usec; } time;
   - **阻塞点**：该次上电 `/proc/cmdline` 含 `androidboot.mode=charger`（dmesg `owl bootmode: charger`），`/mnt/udisk` 未挂载、`/tmp/launcher_status.json` 不存在、launcher/sair 未自启，仅 `manager` + `xwebd` 存活；`adb shell reboot` 软重启后 `/proc/cmdline` 无 charger 参数、`/mnt/udisk` 正常挂载、launcher/sair 恢复。这也解释了此前 P1 到点后「首次重启 udisk 缺失」的同类现象。
   - 结论：要交付定时开机，还需 charger 模式引导（挂载 udisk + 拉起 launcher/sair，并区分 RTC 唤醒与插充电器开机），改动面与风险超出当前范围，按「验证驱动」原则暂不开放定时开机 UI；详见 `docs/RESEARCH-开关机链与开源参考项目逆向.md` §9.5。
 
+### 4.46 RTC alarm 断电唤醒进入 charger 模式（定时开机阻塞点，2026-12-29）
+
+- **一句话**：RTC alarm 断电唤醒上电可用，但 bootloader 以 `androidboot.mode=charger` 启动，原厂 `manager` 只挂 `/var/upgrade`、不挂 `/mnt/udisk` 且不拉起 launcher/sair，因此定时开机无法进入桌面；这也是 P1 到点后「首次重启 udisk 缺失」的真正根因，不是 VFAT 脏位或 `-f` 单独导致。
+- **证据链、对照实验、后续 charger 引导方案**：见独立复盘 `docs/BUGFIX-charger模式启动阻塞定时开机-20261229.md`。
+- **教训**：判断「重启后服务缺失」必须先读 `/proc/cmdline` 的 `androidboot.mode` 与 `dmesg` 的 bootmode，再谈文件系统脏位；`poweroff -f` 后的上电路径与普通开机不是同一条链。
+
 ---
 
 ## 附：本次音量键修复的教训一句话版
