@@ -674,6 +674,8 @@ static void timed_poweron_resync(void)
             }
         } else {
             g_persist_tpo_enabled = 0;
+            g_persist_tpo_at = 0;
+            g_persist_tpo_repeat = 0;
             g_persist_tpo_deadline = 0;
             timed_poweron_disarm();
             save_persist_conf();
@@ -1741,6 +1743,8 @@ static int handle_post_service_toggle(int fd, const char *body, const char *quer
         if (parse_json_int(body, "repeat", &repeat) != 0) repeat = 0;
         if (!enable) {
             g_persist_tpo_enabled = 0;
+            g_persist_tpo_at = 0;
+            g_persist_tpo_repeat = 0;
             g_persist_tpo_deadline = 0;
             timed_poweron_disarm();
             save_persist_conf();

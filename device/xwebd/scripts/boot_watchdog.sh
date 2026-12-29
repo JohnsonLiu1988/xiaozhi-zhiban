@@ -76,10 +76,13 @@ LED_PERSIST="/var/upgrade/xwebd_persist.conf"
 LED_BRIGHT="/sys/class/leds/led-power/brightness"
 if [ -f "$LED_PERSIST" ] && [ -w "$LED_BRIGHT" ] && grep -q '^led=0$' "$LED_PERSIST"; then
     (
+        # mqtt_custom_server 的呼吸线程在 socket 建好之后才启动，sleep 1 或按 socket
+        # 判断退出都会留出闪亮窗口；按 uptime 固定压制 20s（约到 uptime 24s，
+        # 覆盖 xwebd 下发 0x2cec enable=0 的 ~10s 时刻），之后不再介入。
+        # 纯 shell 忙写（无外部命令 fork），保证亚毫秒级覆盖呼吸线程写入
         i=0
-        while [ "$i" -lt 30 ]; do
+        while [ "$i" -lt 800000 ]; do
             echo 0 > "$LED_BRIGHT" 2>/dev/null
-            sleep 1
             i=$((i + 1))
         done
     ) &
