@@ -345,23 +345,29 @@ stub sound_fx.c ── audio_track_* ──> audio_service (pid 176) ──> spe
 | 底层兜底 | `xwplug_battery` 保留原 `≤3.35V` 连续 2×30s 写 `/tmp/sair_cmd.json`、150s 裸关机兜底；读同一 `low_bat_guard`，关闭时完全停发关机命令；检测到 `/tmp/.low_bat_shutting_down` 时跳过重复命令 |
 | 入口 | 主设置页顶栏「电源」按钮 → 「电源与定时」子页：电池实时状态（百分比/电压/充放电）+「低电保护」开关；面板「服务与功能」同步开关 |
 
-#### P1 定时关机（P0 验收后实施）
+#### P1 定时关机（已落地，2.3.54-dev.849+e640df6）
 
 - 与 P0 同一「电源与定时」子页，选项对齐原厂 `关闭 / 15 / 30 / 45 / 60 分钟`；
 - deadline（epoch 秒）持久化到 xwebd，重启仍在倒计时内则继续执行，过期自动复位；
-- 到期前 30s 在 dashboard 显示倒计时提示，到期复用 `fx_shutdown_start()`；升级/开机动画期间推迟；随时可选「关闭」取消；面板同步展示与取消。
+- 到期前 30s 在 dashboard 显示倒计时提示，到期复用 `fx_shutdown_start()`；升级/开机动画期间推迟；随时可选「关闭」取消；面板同步展示与取消；
+- 关机前先 `killall` 持有 `/mnt/udisk` 日志 fd 的后台进程并 `sync()` + `umount`/lazy detach，再走 `/sbin/poweroff -f`。
 
-#### P2 定时开机（验证驱动，未通过不做 UI）
+#### P2 定时开机（裸机实测：硬件 RTC 唤醒成功，但进入 charger 模式，暂不开放 UI）
 
-- 裸机实验：`echo 1 > /sys/power/wakeups/wken_alarm` + 写 `/sys/class/rtc/rtc0/wakealarm = now+120` + `hwclock -w` + `/sbin/poweroff -f`，观察 2 分钟后是否自动上电，以及开机后 `alrm_pending` / `wakealarm` 状态；
-- 通过后才提供「每日定时开机」时间设置，并要求 RTC 已对时（`time(NULL) >= TIME_UNSET_EPOCH`）；开机后清除一次性 alarm；与原厂语音闹钟共用 RTC alarm 的互斥须一并解决；
-- 不通过则记录硬件/内核限制并终止该项，不开放不可靠的 UI。
+2026-12-29 2 分钟档实测（定时关机 deadline = now+120s，RTC `wakealarm = now+140s`、`wken_alarm=1`）：
+
+| 观测项 | 结果 |
+|---|---|
+| 断电后自动上电 | ✅ 成功：定时关机断电后约 20s 设备自动上电，`wakealarm` 到期自动清零、`wken_alarm` 归 0 |
+| 启动模式 | ❌ `/proc/cmdline` 出现 `androidboot.mode=charger`，dmesg `owl bootmode: charger`；正常软重启无该参数 |
+| 文件系统与服务 | ❌ `/mnt/udisk`（nand0p6）未挂载、`/tmp/launcher_status.json` 不存在，launcher/sair 未自启，仅 `manager` + `xwebd` 存活 |
+| 结论 | 硬件 RTC alarm 在断电后仍可唤醒上电，但 bootloader 以 **charger 模式**启动，原厂不会正常进入桌面；要交付定时开机必须额外做 charger 模式引导（挂载 udisk + 拉起 launcher/sair，且需区分「RTC 唤醒」与「插充电器开机」），风险与改动面超出当前验证范围，故按「验证驱动」原则暂不开放 UI |
 
 ### 9.6 主要风险
 
 - 设备完全断电（拔市电且电池耗尽）时 RTC alarm 无法触发定时开机；
 - RTC 复位（2018-01-01）后定时开机时间不可信，须先完成网络对时；
-- `poweroff -f` 流程与 RTC alarm 唤醒的兼容性尚未实测，是定时开机的关键前置验证项；
+- **RTC alarm 唤醒上电进入 `androidboot.mode=charger`**，需 charger 模式引导才能恢复桌面，是 P2 当前阻塞点；
 - 关机动作若与热更新/升级重叠会破坏产物，必须加升级期守卫。
 
 ---

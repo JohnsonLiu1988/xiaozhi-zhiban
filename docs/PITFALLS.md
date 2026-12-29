@@ -547,10 +547,14 @@ struct input_event { struct { long tv_sec; long tv_usec; } time;
 - **踩坑**：
   1. `g_settings_page=2` 切换成功且日志有 `settings -> power subpage`，但 `draw_ui()` 仍固定调 `settings_draw()`，画面不变且热区错乱。教训：新增设置子页必须同时改绘制分发（`settings_draw()` 开头按 `g_settings_page` 分发）与点击分发。
   2. 顶栏 `dash_title_text()` 的 36px 大字集仅含「设置/查单词/识字」，写「电源与定时」会缺「源」「定」两字，显示为「电 与 时」。改用 18px 抗锯齿 `dash_text(80, 28, ...)` 自行绘制顶栏标题。
-  3. 定时关机到点触发 `/sbin/poweroff -f` 后，首次重启 `/mnt/udisk`（`/dev/nand0p6` VFAT）未挂载、launcher/sair 未自启，`reboot_reason` 记 `abnormal_reboot`、dmesg 有 `Volume was not properly unmounted`；软重启一次后恢复正常。`-f` 跳过正常 umount 是潜在诱因，后续可评估改为绝对路径 `/sbin/poweroff`（已绕过 `/var/upgrade/poweroff` 拦截脚本，无需 `-f`）。
+  3. 定时关机到点触发 `/sbin/poweroff -f` 后，首次重启 `/mnt/udisk`（`/dev/nand0p6` VFAT）未挂载、launcher/sair 未自启，`reboot_reason` 记 `abnormal_reboot`、dmesg 有 `Volume was not properly unmounted`；软重启一次后恢复正常。最初怀疑 `-f` 跳过 umount，遂在 `shutdown_execute_poweroff()` 增加「`killall` 日志持有进程 → `sync()` → `umount("/mnt/udisk")` / `umount2(MNT_DETACH)` → `sync()` → `/sbin/poweroff -f`」（`e640df6`，CI 52473623789 绿、热更 `2.3.54-dev.849+e640df6` PID 203 连续）。复验发现 dmesg 仍有 `FAT-fs (nand0p6): Volume was not properly unmounted`（launcher 常驻字库 mmap 导致普通 umount EBUSY，退化为 lazy detach），且**真正根因是 bootloader 以 `androidboot.mode=charger` 启动**（见下条），并非单纯 VFAT 脏位；设备 `/etc/inittab` 的 shutdown hook 亦已注释且 `/etc/safe_shutdown.sh` 不存在，单纯去掉 `-f` 不会改善。
   4. 设备侧 busybox `wget` 不支持 POST 传 JSON，取消定时关机须用 `nc` 并精确计算 `Content-Length`。
-- **验收**：CI 52468426967 / 52469510092 / 52471261328 绿、静态 23 PASS / 0 FAIL；热更 `2.3.54-dev.845+b7b8ab0`，PID 207 连续（重启后 203）；真机 `T5.60-power-lowbat-guard.png`（低电保护 ON/OFF 切换与 `/api/services`、`xwebd_persist.conf` 一致）、`T5.61-power-timed-shutdown.png`（15 分钟档 14:48 倒计时）、`T5.61-dash-countdown.png`（到期前 30s「即将关机 00:18」提示条）；档位循环 15→30→45→60→0 全通过，到点确已断电并重新上电；三路日志仍 ERROR、0 行。
-- **P2 定时开机预检**：`/sys/class/rtc/rtc0/wakealarm` 设 `now+10s` + `wken_alarm=1`，10s 后 `/proc/interrupts` 的 `193: atc2603c RTC alarm` 由 0 增至 1、到期自动清零 → **开机态 RTC alarm 中断可用**；断电后能否保留并唤醒上电仍需裸机实测（有需现场按电源键的风险，待用户确认后执行）。
+- **验收**：CI 52468426967 / 52469510092 / 52471261328 / 52473623789 绿、静态 23 PASS / 0 FAIL；热更 `2.3.54-dev.845+b7b8ab0` → `2.3.54-dev.849+e640df6`；真机 `T5.60-power-lowbat-guard.png`（低电保护 ON/OFF 切换与 `/api/services`、`xwebd_persist.conf` 一致）、`T5.61-power-timed-shutdown.png`（15 分钟档 14:48 倒计时）、`T5.61-dash-countdown.png`（到期前 30s「即将关机 00:18」提示条）；档位循环 15→30→45→60→0 全通过，到点确已断电并重新上电；三路日志仍 ERROR、0 行。
+- **P2 定时开机验证（2026-12-29 裸机 2 分钟档，结论：暂不开放 UI）**：
+  - 开机态预检：`/sys/class/rtc/rtc0/wakealarm` 设 `now+10s` + `wken_alarm=1`，10s 后 `/proc/interrupts` 的 `193: atc2603c RTC alarm` 由 0 增至 1、到期自动清零 → 开机态 RTC alarm 中断可用。
+  - 断电实测：定时关机 deadline = now+120s，RTC `wakealarm = now+140s`、`wken_alarm=1`；断电后约 20s 设备**确实自动上电**，`wakealarm` 到期清零、`wken_alarm` 归 0 → **断电后 RTC alarm 唤醒上电可用**。
+  - **阻塞点**：该次上电 `/proc/cmdline` 含 `androidboot.mode=charger`（dmesg `owl bootmode: charger`），`/mnt/udisk` 未挂载、`/tmp/launcher_status.json` 不存在、launcher/sair 未自启，仅 `manager` + `xwebd` 存活；`adb shell reboot` 软重启后 `/proc/cmdline` 无 charger 参数、`/mnt/udisk` 正常挂载、launcher/sair 恢复。这也解释了此前 P1 到点后「首次重启 udisk 缺失」的同类现象。
+  - 结论：要交付定时开机，还需 charger 模式引导（挂载 udisk + 拉起 launcher/sair，并区分 RTC 唤醒与插充电器开机），改动面与风险超出当前范围，按「验证驱动」原则暂不开放定时开机 UI；详见 `docs/RESEARCH-开关机链与开源参考项目逆向.md` §9.5。
 
 ---
 
