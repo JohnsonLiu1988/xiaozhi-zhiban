@@ -165,13 +165,21 @@ EOF
 fi
 
 TMP_FILE="$(mktemp)"
-awk -v section="$SECTION" '
-    BEGIN { inserted = 0 }
-    /^## / && !inserted { print section; inserted = 1 }
+SECTION_FILE="$(mktemp)"
+printf '%s\n' "$SECTION" > "$SECTION_FILE"
+# awk -v 在 BSD awk 下无法承载多行字符串，改为从临时文件读入
+awk -v section_file="$SECTION_FILE" '
+    BEGIN {
+        while ((getline line < section_file) > 0) section = section line "\n";
+        close(section_file);
+        inserted = 0;
+    }
+    /^## / && !inserted { printf "%s", section; inserted = 1 }
     { print }
-    END { if (!inserted) { print ""; print section } }
+    END { if (!inserted) { printf "\n%s", section } }
 ' CHANGELOG.md > "$TMP_FILE"
 mv "$TMP_FILE" CHANGELOG.md
+rm -f "$SECTION_FILE"
 
 # 写入版本、提交、打 tag
 printf '%s\n' "$TARGET" > "$VERSION_FILE"
