@@ -4,6 +4,10 @@
 
 > `assistant v4.1.5` 与 `xwebd v1.6.0` 之前的历史版本请查阅 git 提交记录。
 
+## assistant v4.1.7 (2026-12-30)
+
+- chore(release): 版本对齐维护发布 v4.1.7；`device/assistant/` 源码自 v4.1.6 起无功能或缺陷变更，sair 二进制能力与 4.1.6 一致
+
 ## xwebd v1.7.0 (2026-12-30)
 
 - feat(power): P0 低电保护两级预警/自动关机与权威态同步（20%/3.55V 预警、5%/3.35V 危急关机，`power.low_bat_guard`）
