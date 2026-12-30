@@ -2,8 +2,8 @@
 # 发布脚本：升版 → 更新 CHANGELOG → 提交 → 打 tag
 #
 # 用法：
-#   scripts/release.sh <assistant|xwebd|launcher> <major|minor|patch> [--push]
-#   scripts/release.sh <assistant|xwebd|launcher> <x.y.z>             [--push]
+#   scripts/release.sh <assistant|xwebd|launcher> <major|minor|patch> [--notes-file <path>] [--push]
+#   scripts/release.sh <assistant|xwebd|launcher> <x.y.z>             [--notes-file <path>] [--push]
 #   scripts/release.sh --help
 #
 # 示例：
@@ -26,13 +26,15 @@ usage() {
 发布脚本：升版 → 更新 CHANGELOG → 提交 → 打 tag
 
 用法：
-  scripts/release.sh <module> <bump> [--push]
+  scripts/release.sh <module> <bump> [--notes-file <path>] [--push]
   scripts/release.sh --help
 
 参数：
-  module   assistant | xwebd | launcher
-  bump     major | minor | patch | x.y.z（显式版本必须大于当前版本）
-  --push   提交后同时推送 develop 与 tag，由 CI 编译并创建 GitHub Release
+  module        assistant | xwebd | launcher
+  bump          major | minor | patch | x.y.z（显式版本必须大于当前版本）
+  --notes-file  使用人工整理的 release note 作为 CHANGELOG 条目（可选；
+                 默认仍按上次 tag 以来的提交自动生成）
+  --push        提交后同时推送 develop 与 tag，由 CI 编译并创建 GitHub Release
 
 示例：
   scripts/release.sh assistant patch          # 4.1.5 -> 4.1.6（问题修复）
@@ -65,10 +67,16 @@ for arg in "$@"; do
 done
 
 PUSH=0
+NOTES_FILE=""
 ARGS=()
-for arg in "$@"; do
+while [ "$#" -gt 0 ]; do
+    arg="$1"; shift
     if [ "$arg" = "--push" ]; then
         PUSH=1
+    elif [ "$arg" = "--notes-file" ]; then
+        [ "$#" -gt 0 ] || die "--notes-file 缺少文件路径"
+        NOTES_FILE="$1"; shift
+        [ -f "$NOTES_FILE" ] || die "找不到 release note 文件: $NOTES_FILE"
     else
         ARGS+=("$arg")
     fi
@@ -85,7 +93,9 @@ case "$MODULE" in
     *) die "未知模块 '$MODULE'（可选 assistant / xwebd / launcher）" ;;
 esac
 
-VERSION_FILE="device/$MODULE/.version"
+VERSION_DIR="$MODULE"
+[ "$MODULE" = "launcher" ] && VERSION_DIR="launcher-stub" # 目录名带 -stub
+VERSION_FILE="device/$VERSION_DIR/.version"
 [ -f "$VERSION_FILE" ] || die "找不到 $VERSION_FILE"
 CURRENT="$(tr -d '[:space:]' < "$VERSION_FILE")"
 [[ "$CURRENT" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "$VERSION_FILE 内容不是合法 SemVer: $CURRENT"
@@ -114,7 +124,8 @@ fi
 # 前置检查
 BRANCH="$(git rev-parse --abbrev-ref HEAD)"
 [ "$BRANCH" = "develop" ] || die "请在 develop 分支执行（当前: $BRANCH）"
-[ -z "$(git status --porcelain)" ] || die "工作区不干净，请先提交或暂存改动"
+# 与 scripts/version.sh 的 dirty 口径一致：只检查 tracked 改动，忽略工作区临时未跟踪文件
+[ -z "$(git status --porcelain --untracked-files=no)" ] || die "工作区有未提交改动，请先提交或暂存"
 
 TAG="${TAG_PREFIX}-v${TARGET}"
 git rev-parse -q --verify "refs/tags/$TAG" >/dev/null && die "tag $TAG 已存在"
@@ -132,9 +143,13 @@ else
         LOG_RANGE=(-n 30)
     fi
 fi
-NOTES="$(git log --no-merges --pretty=format:'- %s (%h)' "${LOG_RANGE[@]}" \
-    | grep -Ev '^- (chore\(ci\)|release):' || true)"
-[ -n "$NOTES" ] || NOTES="- 无新增提交"
+if [ -n "$NOTES_FILE" ]; then
+    NOTES="$(cat "$NOTES_FILE")"
+else
+    NOTES="$(git log --no-merges --pretty=format:'- %s (%h)' "${LOG_RANGE[@]}" \
+        | grep -Ev '^- (chore\(ci\)|release):' || true)"
+    [ -n "$NOTES" ] || NOTES="- 无新增提交"
+fi
 
 SECTION="## ${MODULE} v${TARGET} ($(date +%F))
 
